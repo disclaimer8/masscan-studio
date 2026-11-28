@@ -1,5 +1,13 @@
 # Benchmarks
 
+Current summary (2026-11-28): offline generation is measured under
+"Native-Rust phase 1, rmasscan-core" (x1.96 GEN / x2.10 CURSOR against the
+Stage 1 baseline on the oracle host); live-network throughput against C is
+measured under "rmasscan-net: нативный Rust, фаза 1 (Linux-стенд)" (task 18:
+steady_pps medians match C at 100/1k/10k/100k pps on the veth stand, U-TX
+about 3.26x C). Physical NICs are not measured on any OS (NOT RUN). The
+Stage 1 section below is historical.
+
 ## Stage 1 exit criterion: offline generation >= 80% of C
 
 Historical (Stage 1, 2026-10-23; superseded, see the summary under

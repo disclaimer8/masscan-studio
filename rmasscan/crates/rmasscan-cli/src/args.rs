@@ -22,7 +22,8 @@ use rmasscan_core::config::{
     parse_rate, parse_shard, parse_source_port,
 };
 use rmasscan_core::targets::{
-    TEMPL_ICMP_ECHO, TEMPL_SCTP, TEMPL_UDP, add_top_ports, parse_ports_with, range_parse_ipv4,
+    TEMPL_ICMP_ECHO, TEMPL_OPROTO_FIRST, TEMPL_SCTP, TEMPL_TCP, TEMPL_UDP, add_top_ports,
+    parse_ports_with, range_parse_ipv4,
 };
 
 use crate::conf::{FullConf, OutputConfPatch, apply_conf_key, banner_app, check_c_index};
@@ -108,6 +109,22 @@ pub struct Cli {
         help = "UDP ports to scan (same as -pU:PORTS)"
     )]
     pub udp_ports: Vec<String>,
+    // `--tcp-ports` (main-conf.c:2656-2662): порты TCP; сам по себе ставит `scan_type.tcp` для `--top-ports`.
+    #[arg(
+        long = "tcp-ports",
+        alias = "tcp-port",
+        value_name = "PORTS",
+        help = "TCP ports to scan (same as -pT:PORTS)"
+    )]
+    pub tcp_ports: Vec<String>,
+    // `--oprotos` (main-conf.c:2649-2655): номера прочих IP-протоколов и `scan_type.oproto`.
+    #[arg(
+        long = "oprotos",
+        alias = "oproto",
+        value_name = "PROTOS",
+        help = "Other IP protocol numbers to scan (same as -pO:PROTOS)"
+    )]
+    pub oprotos: Vec<String>,
     // `-sS`, `-sU`, `-sZ` (main-conf.c:3524-3549) приходят из [`preprocess_args`] как `--rmasscan-scan=S|U|Z`.
     #[arg(long = "rmasscan-scan", value_name = "S|U|Z", hide = true)]
     pub scan_types: Vec<String>,
@@ -152,6 +169,14 @@ pub struct Cli {
         help = "File with ranges to exclude, one per line, # starts a comment"
     )]
     pub excludefile: Vec<String>,
+    // main-conf.c:2698-2714: порты исключений; префикс по умолчанию от типа скана левее, как у `-p`.
+    #[arg(
+        long = "exclude-ports",
+        alias = "exclude-port",
+        value_name = "PORTS",
+        help = "Ports to exclude from the scan (repeatable)"
+    )]
+    pub exclude_ports: Vec<String>,
     #[arg(
         long,
         value_name = "N",
@@ -253,6 +278,35 @@ pub struct Cli {
         help = "IP time-to-live of the probes, 1-255 (default 255)"
     )]
     pub ttl: Option<String>,
+    // `SET_min_packet` (main-conf.c:1533-1543, таблица :2401): хранится и пишется в --echo; на пакеты не влияет,
+    // как в C.
+    #[arg(
+        long = "min-packet",
+        alias = "min-pkt",
+        value_name = "N",
+        help = "Minimum packet size (stored for --echo; no effect, as in masscan; default 60)"
+    )]
+    pub min_packet: Option<String>,
+    // main-conf.c:2770-2776: хранится без потребителя; >= 1460 отказывает.
+    #[arg(
+        long = "data-length",
+        value_name = "N",
+        help = "Bytes of random data to append (accepted and stored; no effect, as in masscan; must be < 1460)"
+    )]
+    pub data_length: Option<String>,
+    // main-conf.c:2768-2769: хранится без потребителя.
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "nmap data directory (accepted and stored; no effect, as in masscan)"
+    )]
+    pub datadir: Option<String>,
+    // `SET_randomize_hosts` (main-conf.c:1851-1860, F_BOOL :2374): no-op, порядок и так перемешивает BlackRock.
+    #[arg(
+        long = "randomize-hosts",
+        help = "Randomize the order of hosts (always on; accepted as a no-op, as in masscan)"
+    )]
+    pub randomize_hosts: bool,
     // Р9: `badsum` - singleton (main-conf.c:2758, :3074).
     #[arg(
         long,
@@ -803,6 +857,9 @@ enum PortEvent {
     Scan(char),
     Ports(String),
     UdpPorts(String),
+    TcpPorts(String),
+    OprotoPorts(String),
+    ExcludePorts(String),
 }
 
 /// Префикс по умолчанию для портов без префикса (main-conf.c:2670–2674): UDP важнее SCTP, иначе TCP (`0`).
@@ -818,7 +875,7 @@ fn port_default(udp: bool, sctp: bool) -> u32 {
 
 /// Идентификаторы clap опций, которые кладутся в `ScanConfig` позиционно (ключи правее `--resume` переопределяют
 /// файл, ключи левее переопределяются им, `masscan_set_parameter` вызывается в порядке argv).
-const POSITIONAL_KEYS: [&str; 29] = [
+const POSITIONAL_KEYS: [&str; 32] = [
     "pcap",
     "nmap_payloads",
     "pcap_payloads",
@@ -842,6 +899,9 @@ const POSITIONAL_KEYS: [&str; 29] = [
     "source_port",
     "interface",
     "ttl",
+    "min_packet",
+    "data_length",
+    "datadir",
     "badsum",
     "noreset",
     "tcp_mss",
@@ -1098,6 +1158,30 @@ where
         } else if a == "-iL" {
             // main-conf.c:3375-3377: nmap-стиль `-iL FILE` это `includefile`; clap прочёл бы его как `-i L`.
             out.push("--includefile".into());
+        } else if a == "-iR" {
+            // main-conf.c:3378-3382: `-iR` это `include 0.0.0.0/0`; склеенное `-iR<n>` у C уходит в `adapter`
+            // (:3388-3395) и здесь не разбирается.
+            out.push("0.0.0.0/0".into());
+        } else if a == "-W" {
+            // main-conf.c:3578-3580: `Operation_List_Adapters`, и C на этом прекращает разбор `argv`; здесь
+            // `--iflist` обычная операция, остальные аргументы разбираются и конфликтуют как у `--iflist`.
+            out.push("--iflist".into());
+        } else if let Some(v) = a.strip_prefix("-g") {
+            // main-conf.c:3360-3366: `-g<port>` или `-g <port>` это `adapter-port` (у нас `--source-port`).
+            let v = if v.is_empty() {
+                it.next().ok_or_else(|| format!("{a}: empty parameter"))?
+            } else {
+                v.to_string()
+            };
+            out.push(format!("--source-port={v}"));
+        } else if let Some(v) = a.strip_prefix("-S") {
+            // main-conf.c:3561-3567: `-S<ip>` или `-S <ip>` это `adapter-ip`.
+            let v = if v.is_empty() {
+                it.next().ok_or_else(|| format!("{a}: empty parameter"))?
+            } else {
+                v.to_string()
+            };
+            out.push(format!("--adapter-ip={v}"));
         } else if a.starts_with("-o") {
             let format = dash_o_format(&a)?;
             let file = it
@@ -1534,6 +1618,9 @@ impl Cli {
                 (|s: String| PortEvent::Ports(s)) as fn(String) -> PortEvent,
             ),
             ("udp_ports", |s| PortEvent::UdpPorts(s)),
+            ("tcp_ports", |s| PortEvent::TcpPorts(s)),
+            ("oprotos", |s| PortEvent::OprotoPorts(s)),
+            ("exclude_ports", |s| PortEvent::ExcludePorts(s)),
             ("scan_types", |s| {
                 PortEvent::Scan(s.chars().next().unwrap_or('S'))
             }),
@@ -1750,7 +1837,13 @@ impl Cli {
         for (_, ev) in self.port_events.iter().take_while(|(p, _)| *p < pos) {
             match ev {
                 PortEvent::Scan('U') | PortEvent::UdpPorts(_) => udp = true,
-                PortEvent::Scan('S') | PortEvent::Ports(_) => {}
+                // `scan_type.tcp`/`oproto` (main-conf.c:2649-2662) префикс по умолчанию не меняют: его дают только
+                // UDP и SCTP (:2670-2674); `--exclude-ports` сам префикс берёт отсюда же (:2702-2705).
+                PortEvent::Scan('S')
+                | PortEvent::Ports(_)
+                | PortEvent::TcpPorts(_)
+                | PortEvent::OprotoPorts(_)
+                | PortEvent::ExcludePorts(_) => {}
                 PortEvent::Scan(_) => sctp = true,
             }
         }
@@ -1776,6 +1869,21 @@ impl Cli {
                     parse_ports_with(cfg.targets.ports_mut(), p, TEMPL_UDP)
                         .map_err(|e| format!("bad --udp-ports {p:?}: {e}"))?;
                 }
+                // main-conf.c:2656-2662: фиксированный TCP; `scan_type.tcp` учитывает `apply_top_ports`.
+                PortEvent::TcpPorts(p) => {
+                    parse_ports_with(cfg.targets.ports_mut(), p, TEMPL_TCP)
+                        .map_err(|e| format!("bad --tcp-ports {p:?}: {e}"))?;
+                }
+                // main-conf.c:2649-2655: номера IP-протоколов со сдвигом `Templ_Oproto_first`.
+                PortEvent::OprotoPorts(p) => {
+                    parse_ports_with(cfg.targets.ports_mut(), p, TEMPL_OPROTO_FIRST)
+                        .map_err(|e| format!("bad --oprotos {p:?}: {e}"))?;
+                }
+                // main-conf.c:2698-2714: в `exclude`, префикс по умолчанию от типов левее, как у `-p`.
+                PortEvent::ExcludePorts(p) => {
+                    parse_ports_with(cfg.excludes.ports_mut(), p, port_default(udp, sctp))
+                        .map_err(|e| format!("bad --exclude-ports {p:?}: {e}"))?;
+                }
             }
         }
         // `SET_arpscan` кладёт порт, `router-mac` и флаг через тот же ключ, что `arpscan = ...` в файле (`apply_core_kv`).
@@ -1793,19 +1901,20 @@ impl Cli {
     /// Таблицы `--top-ports` в конце разбора по итоговым типам скана (main-conf.c:3609-3619), то есть после всех
     /// файлов конфигурации: ARP-скан, заданный файлом (`arpscan =`), тоже снимает TCP по умолчанию.
     fn apply_top_ports(&self, cfg: &mut ScanConfig) -> Result<(), String> {
-        let (mut tcp, mut udp, mut sctp) = (false, false, false);
+        let (mut tcp, mut udp, mut sctp, mut oproto) = (false, false, false, false);
         for (_, ev) in &self.port_events {
             match ev {
-                PortEvent::Scan('S') => tcp = true,
+                PortEvent::Scan('S') | PortEvent::TcpPorts(_) => tcp = true,
                 PortEvent::Scan('U') | PortEvent::UdpPorts(_) => udp = true,
                 PortEvent::Scan(_) => sctp = true,
-                PortEvent::Ports(_) => {}
+                PortEvent::OprotoPorts(_) => oproto = true,
+                PortEvent::Ports(_) | PortEvent::ExcludePorts(_) => {}
             }
         }
         // main-conf.c:3609-3612: без UDP, SCTP, ping, ARP и oproto по умолчанию TCP. `scan_type.arp` ставит только
-        // `SET_arpscan` (`--arp`, `--arpscan`, `arpscan =` в файле; `cfg.arpscan`), не `-pI:2`. oproto у rmasscan не
-        // задаётся ничем: нет ни `-sO`, ни ключа `oprotos` (main-conf.c:2649-2655, :3524), а `-pO:` его у C не ставит.
-        if !udp && !sctp && !self.ping && !cfg.arpscan {
+        // `SET_arpscan` (`--arp`, `--arpscan`, `arpscan =` в файле; `cfg.arpscan`), не `-pI:2`. `scan_type.oproto`
+        // ставит `--oprotos` (:2649-2655), но не `-pO:`; `-sO` (:3524) по-прежнему нет.
+        if !udp && !sctp && !self.ping && !cfg.arpscan && !oproto {
             tcp = true;
         }
         if let Some(v) = self.top_ports.last() {
@@ -1944,6 +2053,22 @@ impl Cli {
             && let Some(t) = &self.ttl
         {
             apply_core_kv(cfg, "ttl", t).map_err(|e| e.to_string())?;
+        }
+        // Хранимые без потребителя ключи C (`min-packet` ещё и печатается в эхо): разбор и проверки у ядра.
+        if take("min_packet")
+            && let Some(v) = &self.min_packet
+        {
+            apply_core_kv(cfg, "min-packet", v).map_err(|e| e.to_string())?;
+        }
+        if take("data_length")
+            && let Some(v) = &self.data_length
+        {
+            apply_core_kv(cfg, "data-length", v).map_err(|e| e.to_string())?;
+        }
+        if take("datadir")
+            && let Some(v) = &self.datadir
+        {
+            apply_core_kv(cfg, "datadir", v).map_err(|e| e.to_string())?;
         }
         if take("badsum") && self.badsum {
             cfg.badsum = true;
@@ -3501,6 +3626,93 @@ adapter-ip = 198.18.0.9\noutput-filename = base.xml\n",
             ports_of(&["--ping-sweep", "-p80"]),
             [(80, 80), (3 * U, 3 * U)]
         );
+    }
+
+    /// Ключи семейств портов старого стиля (main-conf.c:2642-2662) и `--exclude-ports` (:2698-2714):
+    /// фиксированные префиксы, `scan_type` для `--top-ports` (:3609-3612) и префикс исключений от типа левее.
+    #[test]
+    fn port_family_keys_and_exclude_ports_follow_c() {
+        assert_eq!(ports_of(&["--tcp-ports", "80"]), [(80, 80)]);
+        assert_eq!(ports_of(&["--oprotos", "47"]), [(3 * U + 303, 3 * U + 303)]);
+        // `--tcp-ports` не снимает UDP-префикс у `-p` правее: `scan_type.udp` от `-sU` остаётся.
+        assert_eq!(
+            ports_of(&["-sU", "--tcp-ports", "80", "-p53"]),
+            [(80, 80), (U + 53, U + 53)]
+        );
+        // Только oproto: TCP по умолчанию для `--top-ports` не включается (:3609-3612).
+        assert_eq!(
+            ports_of(&["--top-ports", "5", "--oprotos", "47"]),
+            [(3 * U + 303, 3 * U + 303)]
+        );
+        let excludes = |a: &[&str]| {
+            let mut cfg = parse(a).unwrap().to_config().unwrap();
+            cfg.excludes.ports_mut().sort_and_merge();
+            cfg.excludes
+                .ports()
+                .as_slice()
+                .iter()
+                .map(|r| (r.begin, r.end))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            excludes(&["-p80,443", "--exclude-ports", "443"]),
+            [(443, 443)]
+        );
+        assert_eq!(
+            excludes(&["-sU", "--exclude-ports", "53"]),
+            [(U + 53, U + 53)]
+        );
+        assert!(
+            parse(&["--exclude-ports", "99999"])
+                .unwrap()
+                .to_config()
+                .is_err()
+        );
+    }
+
+    /// Короткие nmap-флаги `-g`/`-S`/`-iR`/`-W` (main-conf.c:3360-3366, :3378-3382, :3561-3567, :3578-3580) и
+    /// хранимые ключи без потребителя (`--min-packet` :1533-1543, `--data-length`/`--datadir` :2768-2776,
+    /// `--randomize-hosts` :1851-1860).
+    #[test]
+    fn short_nmap_flags_and_stored_keys_follow_c() {
+        assert_eq!(
+            preprocess_args(["rmasscan", "-g40000", "-S", "10.0.0.9", "-iR", "-W"]).unwrap(),
+            [
+                "rmasscan",
+                "--source-port=40000",
+                "--adapter-ip=10.0.0.9",
+                "0.0.0.0/0",
+                "--iflist"
+            ]
+        );
+        assert!(parse(&["-W"]).unwrap().iflist);
+        let cfg = parse(&["-g", "40100", "-S10.0.0.8"])
+            .unwrap()
+            .to_config()
+            .unwrap();
+        assert_eq!(cfg.source_port, Some((40100, 40100)));
+        assert_eq!(cfg.adapter_ip, Some(0x0a00_0008));
+        let cfg = parse(&[
+            "--min-packet",
+            "100",
+            "--data-length",
+            "20",
+            "--datadir",
+            "/tmp/x",
+            "--randomize-hosts",
+        ])
+        .unwrap()
+        .to_config()
+        .unwrap();
+        assert_eq!((cfg.min_packet_size, cfg.data_length), (100, 20));
+        assert_eq!(cfg.datadir.as_deref(), Some("/tmp/x"));
+        assert!(
+            parse(&["--data-length", "1460"])
+                .unwrap()
+                .to_config()
+                .is_err()
+        );
+        assert!(parse(&["--min-packet", "x"]).unwrap().to_config().is_err());
     }
 
     #[test]

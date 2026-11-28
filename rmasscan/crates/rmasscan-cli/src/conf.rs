@@ -13,7 +13,7 @@ use rmasscan_core::config::{
     echo_with, normalize_key, parse_bool,
 };
 use rmasscan_core::ranges::RangeList;
-use rmasscan_core::targets::parse_ports_with;
+use rmasscan_core::targets::{TEMPL_OPROTO_FIRST, TEMPL_TCP, TEMPL_UDP, parse_ports_with};
 
 use crate::output::Format;
 
@@ -266,6 +266,20 @@ pub fn apply_conf_key(
         // (`FullConf::port_default`), а не всегда TCP.
         "ports" | "port" => {
             parse_ports_with(base.scan.targets.ports_mut(), value, base.port_default)
+                .map_err(|e| ConfigError::from(e).to_string())?
+        }
+        // main-conf.c:2642-2662: фиксированный префикс ключа, как у ядра; `exclude-ports` (:2698-2714) берёт
+        // префикс типа скана левее файла, как `ports` выше (`FullConf::port_default`).
+        "tcpports" | "tcpport" => parse_ports_with(base.scan.targets.ports_mut(), value, TEMPL_TCP)
+            .map_err(|e| ConfigError::from(e).to_string())?,
+        "udpports" | "udpport" => parse_ports_with(base.scan.targets.ports_mut(), value, TEMPL_UDP)
+            .map_err(|e| ConfigError::from(e).to_string())?,
+        "oprotos" | "oproto" => {
+            parse_ports_with(base.scan.targets.ports_mut(), value, TEMPL_OPROTO_FIRST)
+                .map_err(|e| ConfigError::from(e).to_string())?
+        }
+        "excludeports" | "excludeport" => {
+            parse_ports_with(base.scan.excludes.ports_mut(), value, base.port_default)
                 .map_err(|e| ConfigError::from(e).to_string())?
         }
         "pcapfilename" | "pcap" => base.pcap_filename = Some(value.to_string()),
@@ -593,6 +607,32 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    /// Семейства портов в файле (main-conf.c:2642-2662, :2698-2714): фиксированные префиксы ключей и
+    /// `exclude-ports` с префиксом типа скана левее файла (`port_default`), как у `ports =`.
+    #[test]
+    fn port_family_keys_in_conf_follow_c() {
+        let mut base = FullConf {
+            port_default: rmasscan_core::targets::TEMPL_UDP,
+            ..FullConf::default()
+        };
+        parse_conf_str(
+            "tcp-ports = 80\nudp-ports = 53\noprotos = 47\nexclude-ports = 53\n",
+            &mut base,
+            &mut no_include,
+            0,
+        )
+        .unwrap();
+        // Порты целей лежат сдвигами семейств; исключение 53 при UDP-умолчании это UDP 53, а не TCP 53:
+        // после применения исключений остаются TCP 80 и oproto 47.
+        base.scan.seed = 1;
+        rmasscan_core::targets::add_target_string(base.scan.targets.ipv4_mut(), "10.0.0.1")
+            .unwrap();
+        let eff =
+            rmasscan_core::config::validate(&base.scan, rmasscan_core::config::Operation::List)
+                .unwrap();
+        assert_eq!(eff.range(), 2);
     }
 
     fn sample() -> FullConf {

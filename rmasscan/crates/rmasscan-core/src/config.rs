@@ -240,6 +240,14 @@ pub struct ScanConfig {
     pub connection_timeout: u32,
     /// `--http-*` (`masscan->http`, `src/main-conf.c:1300-1505`): значения как даны, CRLF включительно.
     pub http: HttpConfig,
+    /// `--min-packet`/`--min-pkt` (`min_packet_size`, `src/main-conf.c:1533-1543`, таблица :2401): C только
+    /// хранит значение и печатает его в эхо; потребителя у него в C нет. Умолчание 60 (`src/main.c:1603`).
+    pub min_packet_size: u32,
+    /// `--data-length` (`nmap.data_length`, `src/main-conf.c:2770-2776`): C хранит без потребителя и без эхо.
+    /// Значение >= 1460 C отвергает строкой в stderr и продолжает без записи; здесь отказ, как у `--ttl` (Р9).
+    pub data_length: u32,
+    /// `--datadir` (`nmap.datadir`, `src/main-conf.c:2768-2769`): хранится без потребителя и без эхо, как в C.
+    pub datadir: Option<String>,
 }
 
 /// Значения `--http-*` одного скана (`struct Masscan::http`, `src/main-conf.c:1300-1505`). Одиночные опции
@@ -324,6 +332,9 @@ impl Default for ScanConfig {
             hello_strings: Vec::new(),
             connection_timeout: 0,
             http: HttpConfig::default(),
+            min_packet_size: 60,
+            data_length: 0,
+            datadir: None,
         }
     }
 }
@@ -893,7 +904,7 @@ pub struct EchoExtras<'a> {
 /// Порядок как у `config_parameters[]` (main-conf.c:2369-2422): resume,
 /// seed, rate, shard, `banners`, `rawudp`, retries, `noreset`, offline, `pcap-filename`, `hello`,
 /// `hello-string`, `hello-timeout`, `http-cookie`, `http-header`, `http-method`, `http-version`, `http-url`,
-/// `http-user-agent`, `http-host`, `http-payload`, `ndjson-status`, двойной capture, `SPACE`, секция вывода, `SPACE`,
+/// `http-user-agent`, `http-host`, `http-payload`, `ndjson-status`, `min-packet`, двойной capture, `SPACE`, секция вывода, `SPACE`,
 /// затем `ttl`, `badsum` (их C не печатает, это расширение rmasscan, читаемое
 /// и C: `masscan_set_parameter` знает оба ключа) и `tcp-mss`, `tcp-wscale`,
 /// `tcp-tsecho`, `tcp-sackok` (:2141-2345), после этого адаптеры.
@@ -987,6 +998,11 @@ pub fn echo_with(cfg: &ScanConfig, echo_all: bool, extras: &EchoExtras<'_>, out:
     }
     if extras.ndjson_status {
         out.push_str("ndjson-status = true\n"); // :1507-1514
+    }
+    // :1533-1543 (`min-packet`, место в таблице :2401 между `json-status` и `capture`): только значение,
+    // отличное от умолчания 60, или безусловно при `echo_all`.
+    if cfg.min_packet_size != 60 || echo_all {
+        let _ = writeln!(out, "min-packet = {}", cfg.min_packet_size);
     }
     // SET_capture (main-conf.c:1132-1146) стоит в таблице дважды ("capture" и "nocapture", :2402-2403), поэтому
     // блок печатается дважды. cert и servername печатаются, когда выключены, остальные, когда включены; умолчания C:
@@ -1946,6 +1962,33 @@ pub fn apply_core_kv(cfg: &mut ScanConfig, key: &str, val: &str) -> Result<bool,
         // Здесь всегда TCP по умолчанию. Строку `ports =` файла конфигурации CLI разбирает сам, с префиксом типа скана,
         // заданного в `argv` левее файла (rmasscan-cli `conf.rs`, main-conf.c:2663–2674).
         "ports" | "port" => targets::parse_ports(cfg.targets.ports_mut(), value)?,
+        // main-conf.c:2642-2662: те же списки с фиксированным префиксом; слой CLI разбирает строки файла сам, здесь
+        // префикс ключа. `exclude-ports` (:2698-2714) здесь тоже с TCP по умолчанию, как `ports` выше.
+        "tcpports" | "tcpport" => {
+            targets::parse_ports_with(cfg.targets.ports_mut(), value, targets::TEMPL_TCP)?
+        }
+        "udpports" | "udpport" => {
+            targets::parse_ports_with(cfg.targets.ports_mut(), value, targets::TEMPL_UDP)?
+        }
+        "oprotos" | "oproto" => {
+            targets::parse_ports_with(cfg.targets.ports_mut(), value, targets::TEMPL_OPROTO_FIRST)?
+        }
+        "excludeports" | "excludeport" => targets::parse_ports(cfg.excludes.ports_mut(), value)?,
+        // `SET_min_packet` (main-conf.c:1533-1543): `parseInt` в поле без потребителя.
+        "minpacket" | "minpkt" => cfg.min_packet_size = parse_u32(name, value)?,
+        // main-conf.c:2770-2776: `strtoul(value, 0, 0)`; >= 1460 C не записывает (у нас отказ `BadValue`).
+        "datalength" => {
+            let n = strtoul0(value).ok_or_else(bad)?;
+            if n >= 1460 {
+                return Err(bad());
+            }
+            cfg.data_length = n as u32;
+        }
+        // main-conf.c:2768-2769: строка без потребителя.
+        "datadir" => cfg.datadir = Some(value.to_string()),
+        // `SET_randomize_hosts` (main-conf.c:1851-1860): значение игнорируется, эхо пусто; порядок хостов и так
+        // перемешивает BlackRock.
+        "randomizehosts" => {}
         // massip.c:72-100: адреса IPv4 и IPv6.
         "range" => cfg.targets.add_target_string(value)?,
         "exclude" => cfg.excludes.add_target_string(value)?,
@@ -2694,6 +2737,46 @@ mod tests {
         assert_eq!(cfg.excludes.ipv4().len(), 1);
     }
 
+    /// Ключи семейств портов и хранимые без потребителя ключи C: `tcp-ports`/`udp-ports`/`oprotos`
+    /// (main-conf.c:2642-2662), `exclude-ports` (:2698-2714, применение massip.c:8-13), `min-packet`
+    /// (:1533-1543, эхо между `ndjson-status` и capture), `data-length`/`datadir` (:2768-2776),
+    /// `randomize-hosts` (:1851-1860, значение игнорируется).
+    #[test]
+    fn read_port_family_and_stored_keys_follow_c() {
+        let cfg = read_paused_conf(
+            "seed = 1\nrange = 10.0.0.1\nports = 443\ntcp-ports = 80\nudp-ports = 53\n\
+             oprotos = 47\nexclude-ports = 443\nmin-packet = 100\ndata-length = 20\n\
+             datadir = /tmp/x\nrandomize-hosts = false\n",
+        )
+        .unwrap();
+        assert_eq!((cfg.min_packet_size, cfg.data_length), (100, 20));
+        assert_eq!(cfg.datadir.as_deref(), Some("/tmp/x"));
+        // 443 вырезан исключением; остались TCP 80, UDP 53 и oproto 47 (сдвиги `targets::TEMPL_*`).
+        let eff = validate(&cfg, Operation::List).unwrap();
+        assert_eq!(eff.range, 3);
+        assert_eq!(eff.massip.pick(0), (0x0a00_0001, 80));
+        assert_eq!(eff.massip.pick(1), (0x0a00_0001, 65536 + 53));
+        assert_eq!(eff.massip.pick(2), (0x0a00_0001, 65536 * 3 + 256 + 47));
+        // `data-length` >= 1460 не записывается (у нас `BadValue`, у C строка в stderr и ход дальше).
+        assert_eq!(
+            read_paused_conf("data-length = 1460\n").unwrap_err(),
+            ConfigError::BadValue {
+                key: "data-length".into(),
+                value: "1460".into()
+            }
+        );
+        // Эхо: неумолчание печатается, умолчание 60 - только с `echo_all`.
+        let mut s = String::new();
+        echo(&cfg, false, &mut s);
+        assert!(s.contains("min-packet = 100\n"), "{s}");
+        let mut d = String::new();
+        echo(&ScanConfig::default(), false, &mut d);
+        assert!(!d.contains("min-packet"), "{d}");
+        let mut all = String::new();
+        echo(&ScanConfig::default(), true, &mut all);
+        assert!(all.contains("min-packet = 60\n"), "{all}");
+    }
+
     #[test]
     fn echo_zero_based_ranges_print_valid_cidr() {
         // Исправление бага B2: все CIDR от 0.0.0.0 печатаются валидно и читаются обратно.
@@ -2796,7 +2879,14 @@ mod tests {
         assert_eq!(cfg.seed, 8);
         // `hello` больше не пример: задача 13 его переносит (`src/main-conf.c:1181-1210`).
         assert!(read_paused_conf("hello = ssl\n").unwrap().hello_ssl);
-        for key in ["min-packet", "top-ports", "script"] {
+        // `min-packet` больше не пример: перенесён (`src/main-conf.c:1533-1543`, хранится для эхо).
+        assert_eq!(
+            read_paused_conf("min-packet = 100\n")
+                .unwrap()
+                .min_packet_size,
+            100
+        );
+        for key in ["top-ports", "script"] {
             assert_eq!(
                 read_paused_conf(&format!("{key} = 1\n")).unwrap_err(),
                 ConfigError::UnknownKey(key.into())

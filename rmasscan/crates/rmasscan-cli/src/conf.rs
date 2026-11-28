@@ -319,19 +319,22 @@ pub fn apply_conf_key(
             o.stylesheet = Some(value.to_string());
             o.touch("style");
         }
-        // Ротация вывода не поддерживается: ключи принимаются и не действуют.
-        "rotate"
-        | "outputrotate"
-        | "rotateoutput"
-        | "rotatetime"
-        | "rotatedir"
-        | "outputrotatedir"
-        | "rotatedirectory"
-        | "rotateoffset"
-        | "outputrotateoffset"
-        | "rotatesize"
-        | "outputrotatefilesize"
-        | "rotatefilesize" => {}
+        // Ротация вывода не поддерживается: отказ тем же текстом, что у ключей argv
+        // (`Cli::output_options`), а не молчаливое игнорирование. Смягчённый читатель
+        // `read_paused_conf` в core эти ключи по-прежнему пропускает: paused.conf от C
+        // может их нести, а на содержание скана они не влияют.
+        "rotate" | "outputrotate" | "rotateoutput" | "rotatetime" => {
+            return Err("--rotate is not supported (output files are not rotated)".into());
+        }
+        "rotatedir" | "outputrotatedir" | "rotatedirectory" => {
+            return Err("--rotate-dir is not supported (output files are not rotated)".into());
+        }
+        "rotateoffset" | "outputrotateoffset" => {
+            return Err("--rotate-offset is not supported (output files are not rotated)".into());
+        }
+        "rotatesize" | "outputrotatefilesize" | "rotatefilesize" => {
+            return Err("--rotate-size is not supported (output files are not rotated)".into());
+        }
         _ => {
             let taken = match line {
                 Some(line) => apply_core_conf_kv(&mut base.scan, name, value, line),
@@ -564,6 +567,32 @@ mod tests {
         assert!(output_section(&base.output).contains("output-format = certs\n"));
         let mut other = FullConf::default();
         assert!(parse_conf_str("output-format = redis\n", &mut other, &mut no_include, 0).is_err());
+    }
+
+    /// Ротация в файле конфигурации отказывает тем же текстом, что ключи argv
+    /// (`redis_and_rotate_are_refused` в args.rs), а не молча игнорируется.
+    #[test]
+    fn rotate_keys_in_conf_are_refused_like_argv() {
+        for (key, canonical) in [
+            ("rotate", "--rotate"),
+            ("output-rotate", "--rotate"),
+            ("rotate-time", "--rotate"),
+            ("rotate-dir", "--rotate-dir"),
+            ("output-rotate-dir", "--rotate-dir"),
+            ("rotate-directory", "--rotate-dir"),
+            ("rotate-offset", "--rotate-offset"),
+            ("rotate-size", "--rotate-size"),
+            ("output-rotate-filesize", "--rotate-size"),
+        ] {
+            let mut base = FullConf::default();
+            let err = parse_conf_str(&format!("{key} = 3600\n"), &mut base, &mut no_include, 0)
+                .unwrap_err();
+            assert_eq!(
+                err,
+                format!("{canonical} is not supported (output files are not rotated)"),
+                "{key}"
+            );
+        }
     }
 
     fn sample() -> FullConf {

@@ -117,6 +117,10 @@ pub enum ConfigError {
     HttpHeaderNeedsNameValue,
     #[error("{0}")]
     Parse(#[from] ParseError),
+    /// nmap-заглушка C: `nmap(<имя>): ...` в stderr и `exit(1)` (`src/main-conf.c:2781-3024`); здесь отказ с
+    /// тем же текстом, имя как набрано.
+    #[error("nmap({name}): {text}")]
+    NmapUnsupported { name: String, text: &'static str },
 }
 
 /// Максимум адаптеров `nic[0..8)` (masscan.h `nic[8]`). Индекс `>= 8` в C
@@ -1213,6 +1217,61 @@ fn is_c_space(c: char) -> bool {
 
 /// main-conf.c:833 `EQUALS`: регистр и символы `-`, `.`, `_` не важны, суффикс
 /// `[N]` (массив адаптеров) отбрасывается.
+/// Судьба nmap-ключа старого стиля в `masscan_set_parameter` (`src/main-conf.c:2781-3024`): отказ с текстом
+/// после `nmap(<имя>): ` и `exit(1)`, предупреждение тем же форматом без выхода или молчаливый no-op.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NmapStub {
+    Refuse(&'static str),
+    Warn {
+        text: &'static str,
+        /// Ключ не singleton (`is_singleton`, `src/main-conf.c:3072-3094`): командная строка C берёт следующее
+        /// слово значением (`:3293`).
+        takes_value: bool,
+    },
+    Silent,
+}
+
+/// Таблица [`NmapStub`] по нормализованному ключу ([`normalize_key`]). Функциональные ключи того же блока C
+/// (`pfring`, `sendq`, `vlan`, `reason`, операции `selftest`/`benchmark`/...) сюда не входят: у них в C есть
+/// поведение, а не заглушка.
+pub fn nmap_stub(normalized_key: &str) -> Option<NmapStub> {
+    use NmapStub::{Refuse, Silent, Warn};
+    Some(match normalized_key {
+        "dnsservers" => Refuse("unsupported: DNS lookups too synchronous"),
+        "hosttimeout" => Refuse("unsupported: this is an asynchronous tool, so no timeouts"),
+        "ipoptions" | "logerrors" => Refuse("unsupported: maybe soon"),
+        "minhostgroup" | "maxhostgroup" => Refuse("unsupported: we randomize all the groups!"),
+        "minparallelism" | "maxparallelism" => Refuse("unsupported: we all the parallel!"),
+        "minrtttimeout" | "maxrtttimeout" | "initialrtttimeout" => {
+            Refuse("unsupported: we are asynchronous, so no timeouts, no RTT tracking!")
+        }
+        "mtu" => Refuse("fragmentation not yet supported"),
+        "osscanlimit" | "osscanguess" => Refuse("OS scanning unsupported"),
+        "privileged" | "unprivileged" | "portratio" | "traceroute" | "versionintensity"
+        | "versionlight" | "versionall" | "versiontrace" => Refuse("unsupported"),
+        "scandelay" | "maxscandelay" => Refuse("unsupported: we do timing VASTLY differently!"),
+        "scanflags" => Refuse("TCP scan flags not yet supported"),
+        "sendip" => Refuse("unsupported, we only do --send-eth"),
+        "systemdns" => Refuse("DNS lookups will never be supported by this code"),
+        // `/* no exit here, since it's just info */` (`src/main-conf.c:2861-2864`).
+        "minrate" => Warn {
+            text: "unsupported, we go as fast as --max-rate allows",
+            takes_value: true,
+        },
+        "releasememory" => Warn {
+            text: "this is our default option",
+            takes_value: false,
+        },
+        "sendeth" => Warn {
+            text: "unnecessary, we always do --send-eth",
+            takes_value: false,
+        },
+        // `;` (`src/main-conf.c:2981-2983`): принимается молча.
+        "backtrace" | "nobacktrace" => Silent,
+        _ => return None,
+    })
+}
+
 pub fn normalize_key(name: &str) -> String {
     name.split('[')
         .next()
@@ -1697,6 +1756,17 @@ pub fn apply_core_kv(cfg: &mut ScanConfig, key: &str, val: &str) -> Result<bool,
         key: name.into(),
         value: value.into(),
     };
+    // nmap-заглушки C (`nmap_stub`): отказ с текстом C; предупреждение и молчаливый no-op здесь принимаются без
+    // строки (канала stderr у ядра нет, строку предупреждения печатает слой CLI из `argv`).
+    if let Some(stub) = nmap_stub(&normalize_key(name)) {
+        return match stub {
+            NmapStub::Refuse(text) => Err(ConfigError::NmapUnsupported {
+                name: name.into(),
+                text,
+            }),
+            NmapStub::Warn { .. } | NmapStub::Silent => Ok(true),
+        };
+    }
     match normalize_key(name).as_str() {
         "resumeindex" => cfg.resume_index = parse_int(name, value)?,
         "resumecount" => {
@@ -2891,6 +2961,34 @@ mod tests {
                 read_paused_conf(&format!("{key} = 1\n")).unwrap_err(),
                 ConfigError::UnknownKey(key.into())
             );
+        }
+    }
+
+    /// nmap-заглушки старого стиля (`src/main-conf.c:2781-3024`): отказ несёт текст C с набранным именем,
+    /// предупреждения без `exit(1)` и молчаливый `backtrace` принимаются.
+    #[test]
+    fn read_nmap_stubs_refuse_warn_or_pass_like_c() {
+        assert_eq!(
+            read_paused_conf("DNS-Servers = 1.1.1.1\n").unwrap_err(),
+            ConfigError::NmapUnsupported {
+                name: "DNS-Servers".into(),
+                text: "unsupported: DNS lookups too synchronous"
+            }
+        );
+        assert_eq!(
+            read_paused_conf("traceroute = 1\n")
+                .unwrap_err()
+                .to_string(),
+            "nmap(traceroute): unsupported"
+        );
+        for text in [
+            "min-rate = 5\n",
+            "release-memory = true\n",
+            "send-eth = true\n",
+            "backtrace = true\n",
+            "nobacktrace = true\n",
+        ] {
+            read_paused_conf(text).unwrap_or_else(|e| panic!("{text:?}: {e}"));
         }
     }
 

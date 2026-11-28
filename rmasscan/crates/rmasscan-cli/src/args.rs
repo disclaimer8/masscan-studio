@@ -18,8 +18,8 @@ use std::path::Path;
 
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
 use rmasscan_core::config::{
-    NicConfig, ScanConfig, apply_core_kv, is_boolean, is_integer, normalize_key, parse_mac,
-    parse_rate, parse_shard, parse_source_port,
+    NicConfig, NmapStub, ScanConfig, apply_core_kv, is_boolean, is_integer, nmap_stub,
+    normalize_key, parse_mac, parse_rate, parse_shard, parse_source_port,
 };
 use rmasscan_core::targets::{
     TEMPL_ICMP_ECHO, TEMPL_OPROTO_FIRST, TEMPL_SCTP, TEMPL_TCP, TEMPL_UDP, add_top_ports,
@@ -125,8 +125,8 @@ pub struct Cli {
         help = "Other IP protocol numbers to scan (same as -pO:PROTOS)"
     )]
     pub oprotos: Vec<String>,
-    // `-sS`, `-sU`, `-sZ` (main-conf.c:3524-3549) приходят из [`preprocess_args`] как `--rmasscan-scan=S|U|Z`.
-    #[arg(long = "rmasscan-scan", value_name = "S|U|Z", hide = true)]
+    // `-sS`, `-sU`, `-sZ`, `-sO` (main-conf.c:3524-3549) приходят из [`preprocess_args`] как `--rmasscan-scan=...`.
+    #[arg(long = "rmasscan-scan", value_name = "S|U|Z|O", hide = true)]
     pub scan_types: Vec<String>,
     // `--ping`, `--ping-sweep` (main-conf.c:2721-2729): добавляет `I:0`.
     #[arg(
@@ -1115,6 +1115,31 @@ where
             continue;
         }
         let a = equals_option(&raw)?.unwrap_or(raw);
+        // nmap-заглушки старого стиля (`nmap_stub`, `src/main-conf.c:2781-3024`): отказ это текст C как есть
+        // (exit 1), предупреждение уходит в `notes` и разбор продолжается, молчаливый ключ просто исчезает.
+        // Имя в тексте набранное, значение не-singleton берётся из следующего слова, как у C (:3293); без
+        // следующего слова C печатает `<имя>: empty parameter` и прекращает разбор (:3300-3303), здесь та же
+        // строка уходит в `notes` без предупреждения ключа.
+        if let Some(rest) = a.strip_prefix("--") {
+            let (typed, inline) = match rest.find('=').or_else(|| rest.find(':')) {
+                Some(i) => (&rest[..i], true),
+                None => (rest, false),
+            };
+            if let Some(stub) = nmap_stub(&normalize_key(typed)) {
+                match stub {
+                    NmapStub::Refuse(text) => return Err(format!("nmap({typed}): {text}")),
+                    NmapStub::Warn { text, takes_value } => {
+                        if takes_value && !inline && it.next().is_none() {
+                            notes.push(format!("{typed}: empty parameter"));
+                        } else {
+                            notes.push(format!("nmap({typed}): {text}"));
+                        }
+                        continue;
+                    }
+                    NmapStub::Silent => continue,
+                }
+            }
+        }
         // Свободный текст семи `--http-*` (`src/main-conf.c:3286-3294`: `value = argv[++i]`): следующее слово это
         // значение, с чего бы оно ни начиналось, как у типизированных опций баннеров выше. Слово с `-` clap принял бы за
         // опцию, поэтому оно уходит формой `--имя=значение`, которую clap читает как есть (финальное ревью, M2).
@@ -1150,18 +1175,60 @@ where
         } else if a.starts_with("-6") {
             // main-conf.c:3321-3324 (`case '6'` on `argv[i][1]`): "Silently ignore this: IPv6 features enabled
             // all the time". Тоже для `-6x`: C смотрит только вторую букву.
-        } else if a == "-sL" {
-            out.push("--list".into());
-        } else if let Some(t @ ("S" | "U" | "Z")) = a.strip_prefix("-s") {
-            // main-conf.c:3524-3549: `-sS`, `-sU`, `-sZ` (ровно одна буква) выбирают типы скана.
-            out.push(format!("--rmasscan-scan={t}"));
+        } else if let Some(rest) = a.strip_prefix("-s") {
+            // main-conf.c:3499-3559: ровно одна нецифровая буква после `-s`, иначе `unknown parameter`. Отказы и
+            // предупреждение `-sT` это тексты C как есть; `-sY` у C молча ничего не делает (:3546-3547).
+            let mut letters = rest.chars();
+            match (letters.next(), letters.next()) {
+                (Some('L'), None) => out.push("--list".into()),
+                (Some(t @ ('S' | 'U' | 'Z' | 'O')), None) => {
+                    out.push(format!("--rmasscan-scan={t}"))
+                }
+                (Some('T'), None) => {
+                    notes.push(format!(
+                        "nmap({a}): connect() is too synchronous for cool kids"
+                    ));
+                    notes.push("WARNING: doing SYN scan (-sS) anyway, ignoring (-sT)".into());
+                }
+                (Some('Y'), None) => {}
+                (Some(c), None) if !c.is_ascii_digit() => {
+                    let text = match c {
+                        'A' => "ACK scan not yet supported",
+                        'C' => "unsupported",
+                        'F' => "FIN scan not yet supported",
+                        'I' => "Zombie scans will never be supported",
+                        'M' => "Maimon scan not yet supported",
+                        'n' => "ping-sweeps not yet supported",
+                        'N' => "NULL scan not yet supported",
+                        'V' => "unlikely this will be supported",
+                        'W' => "Windows scan not yet supported",
+                        'X' => "Xmas scan not yet supported",
+                        _ => "unsupported option",
+                    };
+                    return Err(format!("nmap({a}): {text}"));
+                }
+                _ => return Err(format!("{a}: unknown parameter")),
+            }
         } else if a == "-iL" {
             // main-conf.c:3375-3377: nmap-стиль `-iL FILE` это `includefile`; clap прочёл бы его как `-i L`.
             out.push("--includefile".into());
         } else if a == "-iR" {
-            // main-conf.c:3378-3382: `-iR` это `include 0.0.0.0/0`; склеенное `-iR<n>` у C уходит в `adapter`
-            // (:3388-3395) и здесь не разбирается.
+            // main-conf.c:3378-3382: `-iR` это `include 0.0.0.0/0`.
             out.push("0.0.0.0/0".into());
+        } else if let Some(rest) = a.strip_prefix("-i") {
+            // main-conf.c:3371-3395: `-i` с одной нецифровой буквой кроме L/R это отказ nmap, иначе `adapter`
+            // склеенно или следующим словом (у нас `--interface`); голое `-i` берёт следующее слово.
+            let mut letters = rest.chars();
+            if matches!(letters.next(), Some(c) if !c.is_ascii_digit()) && letters.next().is_none()
+            {
+                return Err(format!("nmap({a}): unsupported option"));
+            }
+            let v = if rest.is_empty() {
+                it.next().ok_or_else(|| format!("{a}: empty parameter"))?
+            } else {
+                rest.to_string()
+            };
+            out.push(format!("--interface={v}"));
         } else if a == "-W" {
             // main-conf.c:3578-3580: `Operation_List_Adapters`, и C на этом прекращает разбор `argv`; здесь
             // `--iflist` обычная операция, остальные аргументы разбираются и конфликтуют как у `--iflist`.
@@ -1190,6 +1257,43 @@ where
                 .ok_or_else(|| "missing output filename".to_string())?;
             out.push(format!("--output-format={format}"));
             out.push(format!("--output-filename={file}"));
+        } else if a.starts_with("-A") {
+            // main-conf.c:3326-3328: переключатель смотрит только вторую букву, текст с токеном целиком.
+            return Err(format!(
+                "nmap({a}): unsupported: this tool only does SYN scan"
+            ));
+        } else if a.starts_with("-b") {
+            return Err(format!(
+                "nmap({a}): FTP bounce scans will never be supported"
+            ));
+        } else if a.starts_with("-f") {
+            return Err(format!("nmap({a}): fragmentation not yet supported"));
+        } else if a.starts_with("-F") {
+            return Err(format!("nmap({a}): unsupported, no slow/fast mode"));
+        } else if a.starts_with("-O") {
+            return Err(format!(
+                "nmap({a}): unsupported, OS detection is too complex"
+            ));
+        } else if a.starts_with("-P") {
+            // main-conf.c:3476-3486: `-Pn` молча (мы и так не пингуем), остальное `unsupported option`.
+            if !a.starts_with("-Pn") {
+                return Err(format!("nmap({a}): unsupported option, maybe in future"));
+            }
+        } else if a.starts_with("-r") {
+            return Err(format!(
+                "nmap({a}): wat? randomization is our raison d'etre!! rethink prease"
+            ));
+        } else if a.starts_with("-R") {
+            return Err(format!(
+                "nmap({a}): unsupported. This code will never do DNS lookups."
+            ));
+        } else if a.starts_with("-T") {
+            return Err(format!(
+                "nmap({a}): unsupported, we do timing WAY different than nmap"
+            ));
+        } else if a.starts_with("-n") || a.starts_with("-v") || a.starts_with("-d") {
+            // main-conf.c:3397-3400 (`-n`: DNS не делается никогда), :3336-3342 и :3568-3574 (`-d`/`-v`: только
+            // уровень лога C, на конфигурацию не влияет). Все три молча исчезают.
         } else {
             out.push(a);
         }
@@ -1839,7 +1943,7 @@ impl Cli {
                 PortEvent::Scan('U') | PortEvent::UdpPorts(_) => udp = true,
                 // `scan_type.tcp`/`oproto` (main-conf.c:2649-2662) префикс по умолчанию не меняют: его дают только
                 // UDP и SCTP (:2670-2674); `--exclude-ports` сам префикс берёт отсюда же (:2702-2705).
-                PortEvent::Scan('S')
+                PortEvent::Scan('S' | 'O')
                 | PortEvent::Ports(_)
                 | PortEvent::TcpPorts(_)
                 | PortEvent::OprotoPorts(_)
@@ -1857,7 +1961,7 @@ impl Cli {
         let (mut udp, mut sctp) = (false, false);
         for (_, ev) in &self.port_events {
             match ev {
-                PortEvent::Scan('S') => {}
+                PortEvent::Scan('S' | 'O') => {}
                 PortEvent::Scan('U') => udp = true,
                 PortEvent::Scan(_) => sctp = true,
                 PortEvent::Ports(p) => {
@@ -1906,14 +2010,14 @@ impl Cli {
             match ev {
                 PortEvent::Scan('S') | PortEvent::TcpPorts(_) => tcp = true,
                 PortEvent::Scan('U') | PortEvent::UdpPorts(_) => udp = true,
+                PortEvent::Scan('O') | PortEvent::OprotoPorts(_) => oproto = true,
                 PortEvent::Scan(_) => sctp = true,
-                PortEvent::OprotoPorts(_) => oproto = true,
                 PortEvent::Ports(_) | PortEvent::ExcludePorts(_) => {}
             }
         }
         // main-conf.c:3609-3612: без UDP, SCTP, ping, ARP и oproto по умолчанию TCP. `scan_type.arp` ставит только
         // `SET_arpscan` (`--arp`, `--arpscan`, `arpscan =` в файле; `cfg.arpscan`), не `-pI:2`. `scan_type.oproto`
-        // ставит `--oprotos` (:2649-2655), но не `-pO:`; `-sO` (:3524) по-прежнему нет.
+        // ставит `--oprotos` (:2649-2655) или `-sO` (:3524-3526), но не `-pO:`.
         if !udp && !sctp && !self.ping && !cfg.arpscan && !oproto {
             tcp = true;
         }
@@ -3713,6 +3817,88 @@ adapter-ip = 198.18.0.9\noutput-filename = base.xml\n",
                 .is_err()
         );
         assert!(parse(&["--min-packet", "x"]).unwrap().to_config().is_err());
+    }
+
+    /// nmap-заглушки: длинные ключи старого стиля (`src/main-conf.c:2781-3024`) и короткие флаги
+    /// (:3326-3590) отказывают текстами C как есть (exit 1 через `ParseError::Masscan`), предупреждения
+    /// уходят в `parse_notes` и разбор продолжается, молчаливые ключи исчезают.
+    #[test]
+    fn nmap_stub_texts_and_codes_follow_c() {
+        // Длинные отказы: имя в тексте набранное, значение не-singleton съедено до отказа, как у C.
+        assert_eq!(
+            masscan_err(&["--dns-servers", "1.1.1.1"]),
+            "nmap(dns-servers): unsupported: DNS lookups too synchronous"
+        );
+        assert_eq!(
+            masscan_err(&["--DNS-Servers=1.1.1.1"]),
+            "nmap(DNS-Servers): unsupported: DNS lookups too synchronous"
+        );
+        assert_eq!(
+            masscan_err(&["--traceroute"]),
+            "nmap(traceroute): unsupported"
+        );
+        assert_eq!(
+            masscan_err(&["--min-parallelism", "1"]),
+            "nmap(min-parallelism): unsupported: we all the parallel!"
+        );
+        // Предупреждения без выхода: `min-rate` берёт значение, singleton `send-eth` следующее слово не трогает.
+        let cli = parse(&["--min-rate", "5", "10.0.0.1", "-p80"]).unwrap();
+        assert_eq!(
+            cli.parse_notes(),
+            ["nmap(min-rate): unsupported, we go as fast as --max-rate allows"]
+        );
+        assert_eq!(cli.targets, ["10.0.0.1"]);
+        let cli = parse(&["--send-eth", "10.0.0.1", "-p80"]).unwrap();
+        assert_eq!(
+            cli.parse_notes(),
+            ["nmap(send-eth): unnecessary, we always do --send-eth"]
+        );
+        assert_eq!(cli.targets, ["10.0.0.1"]);
+        let cli = parse(&["--release-memory", "--backtrace", "-p80"]).unwrap();
+        assert_eq!(
+            cli.parse_notes(),
+            ["nmap(release-memory): this is our default option"]
+        );
+        // Короткие отказы и молчаливые флаги.
+        assert_eq!(
+            masscan_err(&["-A"]),
+            "nmap(-A): unsupported: this tool only does SYN scan"
+        );
+        assert_eq!(
+            masscan_err(&["-sA"]),
+            "nmap(-sA): ACK scan not yet supported"
+        );
+        assert_eq!(masscan_err(&["-sQ"]), "nmap(-sQ): unsupported option");
+        assert_eq!(masscan_err(&["-sSU"]), "-sSU: unknown parameter");
+        assert_eq!(
+            masscan_err(&["-T4"]),
+            "nmap(-T4): unsupported, we do timing WAY different than nmap"
+        );
+        assert_eq!(
+            masscan_err(&["-PA"]),
+            "nmap(-PA): unsupported option, maybe in future"
+        );
+        assert_eq!(masscan_err(&["-iX"]), "nmap(-iX): unsupported option");
+        // `-sT`: две строки предупреждения и обычный SYN-скан дальше.
+        let cli = parse(&["-sT", "10.0.0.1", "-p80"]).unwrap();
+        assert_eq!(
+            cli.parse_notes(),
+            [
+                "nmap(-sT): connect() is too synchronous for cool kids",
+                "WARNING: doing SYN scan (-sS) anyway, ignoring (-sT)"
+            ]
+        );
+        assert_eq!(ports_of(&["-sT", "-p80"]), [(80, 80)]);
+        // Молчаливые `-n`/`-Pn`/`-v`/`-d`/`-sY` и `-i` как адаптер.
+        let cli = parse(&["-n", "-Pn", "-vv", "-d", "-sY", "-ieth9", "-p80"]).unwrap();
+        assert!(cli.parse_notes().is_empty());
+        assert_eq!(cli.interface.as_deref(), Some("eth9"));
+        // `-sO` ставит `scan_type.oproto`: TCP-умолчание `--top-ports` снято, префикс `-p` не тронут.
+        assert_eq!(
+            ports_of(&["--top-ports", "5", "-sO", "-pO:47"]),
+            [(3 * U + 303, 3 * U + 303)]
+        );
+        assert_eq!(ports_of(&["-sO", "-p80"]), [(80, 80)]);
     }
 
     #[test]

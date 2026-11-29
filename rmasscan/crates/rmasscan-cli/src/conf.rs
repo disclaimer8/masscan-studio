@@ -330,6 +330,8 @@ pub fn apply_conf_key(
             o.flush = Some(parse_bool(value));
             o.touch("flush");
         }
+        // main-conf.c:2888-2890: `is_reason` в C никто не читает и эхо не печатает — принимается без эффекта.
+        "reason" => {}
         "stylesheet" => {
             if o.format.is_none() {
                 o.format = Some(Format::Xml);

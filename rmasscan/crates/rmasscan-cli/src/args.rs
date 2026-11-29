@@ -770,6 +770,13 @@ pub struct Cli {
         help = "Print the Discovered lines on stdout also with a file format"
     )]
     pub interactive: bool,
+    // main-conf.c:2888-2890: ставит `output.is_reason`, который в C никто не читает и эхо не печатает:
+    // принимается без эффекта, как в C (причины в записях rmasscan пишет всегда).
+    #[arg(
+        long,
+        help = "Accepted as a no-op, as in masscan (its is_reason flag has no reader)"
+    )]
+    pub reason: bool,
     #[arg(
         long,
         overrides_with_all = ["interactive", "nointeractive"],

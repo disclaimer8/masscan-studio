@@ -1594,6 +1594,14 @@ mod tests {
             text.ends_with("SEE (https://github.com/robertdavidgraham/masscan) FOR MORE HELP\n\n")
         );
         assert!(log.is_empty());
+        // `--reason` (main-conf.c:2888-2890): бит без читателя в C — вывод с ним и без него одинаков.
+        let plain = run_args(&["rmasscan", "--echo", "10.0.0.1", "-p80", "--seed", "1"]).unwrap();
+        let with = run_args(&[
+            "rmasscan", "--echo", "10.0.0.1", "-p80", "--seed", "1", "--reason",
+        ])
+        .unwrap();
+        assert_eq!(plain, with);
+        assert!(!with.contains("reason"), "{with}");
     }
 
     #[test]

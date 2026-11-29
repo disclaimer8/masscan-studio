@@ -1520,6 +1520,7 @@ pub fn read_paused_conf(text: &str) -> Result<ScanConfig, ConfigError> {
             | "outputrotatefilesize"
             | "rotatefilesize"
             | "stylesheet"
+            | "reason"
             | "ndjsonstatus"
             | "statusndjson"
             | "jsonstatus"

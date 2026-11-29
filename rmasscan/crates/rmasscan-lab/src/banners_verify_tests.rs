@@ -1173,7 +1173,14 @@ fn tcp_plus_for_tests(c: &TcpCase) -> Vec<(&'static str, String)> {
             "02-aa-00-00-00-02 (given)".into(),
         ),
         ("seed", "1 (given)".into()),
-        ("source-port", "40000 (given)".into()),
+        (
+            "source-port",
+            if c.source_ports.0 == c.source_ports.1 {
+                format!("{} (given)", c.source_ports.0)
+            } else {
+                format!("{}-{} (given)", c.source_ports.0, c.source_ports.1)
+            },
+        ),
     ]
 }
 impl Sim {

@@ -4700,7 +4700,17 @@ fn tcp_plus(c: &TcpCase) -> Vec<(&'static str, String)> {
         format!("{PEER_MAC_ARG} (given)"),
     ));
     w.push(("seed", "1 (given)".to_owned()));
-    w.push(("source-port", "40000 (given)".to_owned()));
+    // rmasscan prints the given range as `first-last` when it is one (`--source-port 40000-40015` of the
+    // second-connection cases), the single port otherwise.
+    let (lo, hi) = c.source_ports;
+    w.push((
+        "source-port",
+        if lo == hi {
+            format!("{lo} (given)")
+        } else {
+            format!("{lo}-{hi} (given)")
+        },
+    ));
     w
 }
 fn tcp_rmasscan_step(r: &mut Run, c: &TcpCase, s: &Side<BView>, doc: Option<&Document>) {

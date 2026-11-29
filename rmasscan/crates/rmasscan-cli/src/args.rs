@@ -302,6 +302,27 @@ pub struct Cli {
         help = "Randomize the order of hosts (always on; accepted as a no-op, as in masscan)"
     )]
     pub randomize_hosts: bool,
+    // main-conf.c:3025-3027: тег 802.1Q адаптера; кадры с тегом порт не строит — живой скан отказывает в validate.
+    #[arg(
+        long,
+        alias = "adapter-vlan",
+        value_name = "ID",
+        help = "802.1Q VLAN id of the adapter (stored; a live scan with it is refused: tagged frames are not supported)"
+    )]
+    pub vlan: Option<String>,
+    // main-conf.c:2882-2884: бэкенда PF_RING нет; живой скан отказывает в validate текстом C.
+    #[arg(
+        long,
+        help = "Use PF_RING instead of libpcap (not supported: no PF_RING backend; a live scan is refused)"
+    )]
+    pub pfring: bool,
+    // main-conf.c:2967: в C действует только на Windows (sendqueue), который бэкенд Windows и так использует.
+    #[arg(
+        long,
+        alias = "sendqueue",
+        help = "Use the Windows send queue (already used on Windows; no effect elsewhere, as in masscan)"
+    )]
+    pub sendq: bool,
     // Р9: `badsum` - singleton (main-conf.c:2758, :3074).
     #[arg(
         long,
@@ -919,7 +940,7 @@ fn port_default(udp: bool, sctp: bool) -> u32 {
 
 /// Идентификаторы clap опций, которые кладутся в `ScanConfig` позиционно (ключи правее `--resume` переопределяют
 /// файл, ключи левее переопределяются им, `masscan_set_parameter` вызывается в порядке argv).
-const POSITIONAL_KEYS: [&str; 32] = [
+const POSITIONAL_KEYS: [&str; 35] = [
     "pcap",
     "nmap_payloads",
     "pcap_payloads",
@@ -946,6 +967,9 @@ const POSITIONAL_KEYS: [&str; 32] = [
     "min_packet",
     "data_length",
     "datadir",
+    "vlan",
+    "pfring",
+    "sendq",
     "badsum",
     "noreset",
     "tcp_mss",
@@ -1453,7 +1477,7 @@ pub fn clap_exit_code(kind: clap::error::ErrorKind) -> u8 {
 }
 
 /// Ключи, которые C хранит в `nic[i]` (`masscan_set_parameter`, main-conf.c:2470-2641), в нормализованном виде.
-const NIC_KEYS: [&str; 27] = [
+const NIC_KEYS: [&str; 29] = [
     "adapter",
     "if",
     "interface",
@@ -1481,6 +1505,8 @@ const NIC_KEYS: [&str; 27] = [
     "routermacipv6",
     "routeripv6",
     "routerip",
+    "vlan",
+    "adaptervlan",
 ];
 
 /// `--имя[i]`, `--имя[i]=v` или `--имя[i]:v` для ключа массива адаптеров: имя с индексом и встроенное значение.
@@ -2281,6 +2307,17 @@ impl Cli {
             && let Some(v) = &self.datadir
         {
             apply_core_kv(cfg, "datadir", v).map_err(|e| e.to_string())?;
+        }
+        if take("vlan")
+            && let Some(v) = &self.vlan
+        {
+            apply_core_kv(cfg, "vlan", v).map_err(|e| e.to_string())?;
+        }
+        if take("pfring") && self.pfring {
+            cfg.pfring = true;
+        }
+        if take("sendq") && self.sendq {
+            cfg.sendq = true;
         }
         if take("badsum") && self.badsum {
             cfg.badsum = true;

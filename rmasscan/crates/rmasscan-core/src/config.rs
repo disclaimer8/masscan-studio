@@ -121,6 +121,15 @@ pub enum ConfigError {
     /// тем же текстом, имя как набрано.
     #[error("nmap({name}): {text}")]
     NmapUnsupported { name: String, text: &'static str },
+    /// Кадры с тегом 802.1Q порт не строит и не разбирает (`receive::Unsupported::Vlan`); живой скан
+    /// с `--vlan` отказывает до первого кадра вместо тихого скана без тега.
+    #[error("VLAN-tagged frames are not supported")]
+    VlanUnsupported,
+    /// `--pfring` без бэкенда PF_RING: строка C при недоступном адаптере (`rawsock.c:642-645`).
+    #[error(
+        "No pfring adapter available. Please install pfring or run masscan without the --pfring option."
+    )]
+    PfringUnsupported,
 }
 
 /// Максимум адаптеров `nic[0..8)` (masscan.h `nic[8]`). Индекс `>= 8` в C
@@ -148,6 +157,10 @@ pub struct NicConfig {
     pub router_mac_ipv4: Option<[u8; 6]>,
     pub router_mac_ipv6: Option<[u8; 6]>,
     pub source_port: Option<(u16, u16)>,
+    /// `--vlan N`/`--adapter-vlan N` (`nic.is_vlan/vlan_id`, main-conf.c:3025-3027): хранится как есть
+    /// (C пишет в кадр два байта без маски 12 бит и в эхо не печатает). Кадры с тегом порт не строит и не
+    /// разбирает: живой скан с заданным VLAN отказывает в [`validate`].
+    pub vlan_id: Option<u32>,
     /// `adapter-port = A-B` шириной 17, как пишет сам C из-за ошибки на единицу (main.c:1318, port_mask 0x10).
     /// Спека Р6: поблажка только для `last - first == 16` и только у этого адаптера, порядок ключей не важен.
     pub legacy_c_17_port_mask: bool,
@@ -252,6 +265,13 @@ pub struct ScanConfig {
     pub data_length: u32,
     /// `--datadir` (`nmap.datadir`, `src/main-conf.c:2768-2769`): хранится без потребителя и без эхо, как в C.
     pub datadir: Option<String>,
+    /// `--pfring` (`is_pfring`, main-conf.c:2882-2884): бэкенда PF_RING у порта нет; живой скан отказывает
+    /// в [`validate`] текстом C (`rawsock.c:642-645`), остальные операции флаг игнорируют, как C.
+    pub pfring: bool,
+    /// `--sendq`/`--sendqueue` (`is_sendq`, main-conf.c:2967): в C действует только на Windows
+    /// (pcap_sendqueue); бэкенд Windows у порта очередь отправки использует и без флага, поэтому
+    /// хранится без эффекта и без эхо.
+    pub sendq: bool,
 }
 
 /// Значения `--http-*` одного скана (`struct Masscan::http`, `src/main-conf.c:1300-1505`). Одиночные опции
@@ -339,6 +359,8 @@ impl Default for ScanConfig {
             min_packet_size: 60,
             data_length: 0,
             datadir: None,
+            pfring: false,
+            sendq: false,
         }
     }
 }
@@ -654,6 +676,17 @@ pub fn validate(cfg: &ScanConfig, op: Operation) -> Result<EffectiveConfig, Conf
     // `infinite` приходит и из файла `-c`/`--resume` (`infinite = true`), поэтому clap `conflicts_with` его не ловит.
     if op == Operation::List && cfg.infinite {
         return Err(ConfigError::InfiniteWithList);
+    }
+    // Живой скан (включая --offline с построением кадров) с VLAN или PF_RING отказывает до первого кадра:
+    // теги 802.1Q порт не строит и не разбирает, бэкенда PF_RING нет. -sL/--echo кадров не строят и,
+    // как у C, ключи просто хранят.
+    if op == Operation::Scan {
+        if cfg.pfring {
+            return Err(ConfigError::PfringUnsupported);
+        }
+        if cfg.nics.iter().any(|n| n.vlan_id.is_some()) {
+            return Err(ConfigError::VlanUnsupported);
+        }
     }
     check_shard(cfg.shard)?;
     if op != Operation::Echo && cfg.blackrock_rounds >= 64 {
@@ -1232,6 +1265,7 @@ fn legacy_nic(cfg: &ScanConfig) -> NicConfig {
         router_mac_ipv4: cfg.router_mac,
         router_mac_ipv6: cfg.router_mac,
         source_port: cfg.source_port,
+        vlan_id: None,
         legacy_c_17_port_mask: false,
     }
 }
@@ -2146,6 +2180,13 @@ pub fn apply_core_kv(cfg: &mut ScanConfig, key: &str, val: &str) -> Result<bool,
             nic.legacy_c_17_port_mask = quirk;
             sync_legacy_nic(cfg);
         }
+        // main-conf.c:3025-3027: `vlan_id = parseInt(value)` у адаптера по индексу; одиночного поля нет,
+        // `sync_legacy_nic` не нужен.
+        "vlan" | "adaptervlan" => {
+            let idx = nic_index(name, value)?;
+            let id = parse_u32(name, value)?;
+            nic_mut(cfg, idx).vlan_id = Some(id);
+        }
         // Здесь всегда TCP по умолчанию. Строку `ports =` файла конфигурации CLI разбирает сам, с префиксом типа скана,
         // заданного в `argv` левее файла (rmasscan-cli `conf.rs`, main-conf.c:2663–2674).
         "ports" | "port" => targets::parse_ports(cfg.targets.ports_mut(), value)?,
@@ -2173,6 +2214,10 @@ pub fn apply_core_kv(cfg: &mut ScanConfig, key: &str, val: &str) -> Result<bool,
         }
         // main-conf.c:2768-2769: строка без потребителя.
         "datadir" => cfg.datadir = Some(value.to_string()),
+        // main-conf.c:2882-2884, :2967: значение игнорируется, флаг ставится; отказывает живой скан
+        // в [`validate`] (pfring) либо хранится без эффекта (sendq вне Windows у C эффекта нет).
+        "pfring" => cfg.pfring = true,
+        "sendq" | "sendqueue" => cfg.sendq = true,
         // `SET_randomize_hosts` (main-conf.c:1851-1860): значение игнорируется, эхо пусто; порядок хостов и так
         // перемешивает BlackRock.
         "randomizehosts" => {}
@@ -2399,6 +2444,37 @@ mod tests {
         let cfg = cfg_with("", "80");
         assert_eq!(err(&cfg, Operation::Scan), ConfigError::EmptyTargets);
         assert_eq!(err(&cfg, Operation::List), ConfigError::EmptyTargets);
+    }
+
+    #[test]
+    /// `--vlan`/`--pfring` хранятся, но живой скан отказывает до первого кадра; `-sL` и `--echo`
+    /// ключи просто хранят (кадров не строят), `--sendq` ничему не мешает.
+    #[test]
+    fn validate_refuses_vlan_and_pfring_for_scan_only() {
+        let mut cfg =
+            read_paused_conf("seed = 1\nrange = 10.0.0.1\nports = 80\nvlan = 7\n").unwrap();
+        assert_eq!(cfg.nics[0].vlan_id, Some(7));
+        assert_eq!(
+            validate(&cfg, Operation::Scan).unwrap_err(),
+            ConfigError::VlanUnsupported
+        );
+        assert!(validate(&cfg, Operation::List).is_ok());
+        assert!(validate(&cfg, Operation::Echo).is_ok());
+        cfg.nics[0].vlan_id = None;
+        cfg.pfring = true;
+        assert_eq!(
+            validate(&cfg, Operation::Scan).unwrap_err(),
+            ConfigError::PfringUnsupported
+        );
+        assert!(validate(&cfg, Operation::List).is_ok());
+        cfg.pfring = false;
+        cfg.sendq = true;
+        assert!(validate(&cfg, Operation::Scan).is_ok());
+        // Индексированный ключ файла: `vlan[1]` создаёт второй адаптер.
+        let cfg =
+            read_paused_conf("seed = 1\nrange = 10.0.0.1\nports = 80\nvlan[1] = 9\n").unwrap();
+        assert_eq!(cfg.nics.len(), 2);
+        assert_eq!(cfg.nics[1].vlan_id, Some(9));
     }
 
     #[test]

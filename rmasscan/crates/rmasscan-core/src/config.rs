@@ -2446,7 +2446,6 @@ mod tests {
         assert_eq!(err(&cfg, Operation::List), ConfigError::EmptyTargets);
     }
 
-    #[test]
     /// `--vlan`/`--pfring` хранятся, но живой скан отказывает до первого кадра; `-sL` и `--echo`
     /// ключи просто хранят (кадров не строят), `--sendq` ничему не мешает.
     #[test]

@@ -33,7 +33,12 @@ use args::{Cli, SeedPolicy, seed_policy};
 use output::{
     Format, OPEN_FAILURE_PREFIX, OutputEnv, OutputOptions, Pipeline, ServiceNames, io_fail,
 };
-use rmasscan_core::config::{ConfigError, EchoExtras, Operation, ScanConfig, echo_with, validate};
+use rmasscan_core::config::{
+    ConfigError, EchoExtras, Operation, ScanConfig, echo_cidr, echo_with, readrange, validate,
+};
+
+/// Текст `print_nmap_help` C дословно (main-conf.c:182-239), вывод `--nmap`.
+const NMAP_HELP: &str = include_str!("nmap_help.txt");
 use rmasscan_core::scan::{format_list_line_v46, list_scan_v46};
 
 /// Ошибка [`run`], строки которой уже записаны в `log` (`[-] FAIL: --readscan`, `[-] <файл>: …`, `[-] file
@@ -252,7 +257,29 @@ pub fn run(
     for note in cli.parse_notes() {
         let _ = writeln!(log, "{note}");
     }
-    let other_op = cli.list || cli.echo || cli.echo_all || cli.offline || cli.iflist;
+    // `--nmap` (main-conf.c:2868-2871): справка в stdout и exit(1) прямо при разборе; `LOGGED` глушит
+    // повторную печать ошибки в stderr.
+    if cli.nmap {
+        write_out(out, NMAP_HELP)?;
+        return Err(LOGGED.into());
+    }
+    // `--selftest`/`--regress` (main.c:1816-1862): итог в stderr, код по результату проверок ядра.
+    if cli.selftest {
+        return if rmasscan_core::selftest() {
+            let _ = writeln!(log, "regression test: success!");
+            finish(out)
+        } else {
+            let _ = writeln!(log, "regression test: failed :( ");
+            Err(LOGGED.into())
+        };
+    }
+    let other_op = cli.list
+        || cli.echo
+        || cli.echo_all
+        || cli.echo_cidr
+        || cli.readrange
+        || cli.offline
+        || cli.iflist;
     if cli.output_flags_given() && other_op {
         return Err(OUTPUT_OUTSIDE_SCAN.into());
     }
@@ -298,6 +325,22 @@ pub fn run(
             ..EchoExtras::default()
         };
         echo_with(&cfg, false, &extras, &mut s);
+        write_out(out, &s)?;
+        return finish(out);
+    }
+    if cli.echo_cidr {
+        // main.c:1808-1811: те же цели после исключений, крупнейшими CIDR-блоками.
+        validate(&cfg, Operation::Echo).map_err(|e| e.to_string())?;
+        let mut s = String::new();
+        echo_cidr(&cfg, &mut s);
+        write_out(out, &s)?;
+        return finish(out);
+    }
+    if cli.readrange {
+        // main.c:1760-1762: нормализованные диапазоны целей построчно.
+        validate(&cfg, Operation::Echo).map_err(|e| e.to_string())?;
+        let mut s = String::new();
+        readrange(&cfg, &mut s);
         write_out(out, &s)?;
         return finish(out);
     }
@@ -1502,6 +1545,55 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(out.lines().count(), 256 * 3);
+    }
+
+    /// Операции `--echo-cidr`/`--readrange`/`--selftest`/`--nmap`: вывод и коды как у C
+    /// (main.c:1760-1762, :1808-1811, :1816-1862; main-conf.c:2868-2871).
+    #[test]
+    fn echo_cidr_readrange_selftest_and_nmap_follow_c() {
+        let out = run_args(&[
+            "rmasscan",
+            "--echo-cidr",
+            "10.0.0.5-10.0.0.9",
+            "192.168.0.0/24",
+        ])
+        .unwrap();
+        assert_eq!(
+            out,
+            "10.0.0.5/32\n10.0.0.6/31\n10.0.0.8/31\n192.168.0.0/24\n"
+        );
+        let out = run_args(&[
+            "rmasscan",
+            "--readrange",
+            "10.0.0.5-10.0.0.9",
+            "192.168.0.0/24",
+        ])
+        .unwrap();
+        assert_eq!(out, "10.0.0.5-10.0.0.9\n192.168.0.0/24\n");
+        // Операции взаимоисключающие.
+        assert!(Cli::try_parse_masscan(["rmasscan", "--echo", "--echo-cidr"]).is_err());
+        assert!(Cli::try_parse_masscan(["rmasscan", "--readrange", "-sL"]).is_err());
+        // --selftest: успех в stderr, exit 0 (Ok).
+        let cli = Cli::try_parse_masscan(["rmasscan", "--selftest"]).unwrap();
+        let (mut out, mut log) = (Vec::new(), Vec::new());
+        run(&cli, &FakeBackend::default(), &mut out, &mut log).unwrap();
+        assert_eq!(
+            String::from_utf8(log).unwrap(),
+            "regression test: success!\n"
+        );
+        assert!(out.is_empty());
+        // --nmap: справка в stdout, пустая ошибка (exit 1 в main), stderr пуст.
+        let cli = Cli::try_parse_masscan(["rmasscan", "--nmap"]).unwrap();
+        let (mut out, mut log) = (Vec::new(), Vec::new());
+        let err = run(&cli, &FakeBackend::default(), &mut out, &mut log).unwrap_err();
+        assert_eq!(err, LOGGED);
+        assert_eq!(error_text(&err), "");
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("Masscan (https://github.com/robertdavidgraham/masscan)\n"));
+        assert!(
+            text.ends_with("SEE (https://github.com/robertdavidgraham/masscan) FOR MORE HELP\n\n")
+        );
+        assert!(log.is_empty());
     }
 
     #[test]

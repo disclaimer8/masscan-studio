@@ -1068,6 +1068,122 @@ pub fn echo_with(cfg: &ScanConfig, echo_all: bool, extras: &EchoExtras<'_>, out:
     }
 }
 
+/// Цели после исключений и сортировки, как в конце [`echo_with`] (main.c:1673, :1684).
+fn effective_targets(cfg: &ScanConfig) -> crate::massip::MassIp {
+    let mut targets = cfg.targets.clone();
+    let mut excludes = cfg.excludes.clone();
+    targets.apply_excludes(&mut excludes);
+    targets.optimize();
+    targets
+}
+
+/// Наибольший CIDR-блок в начале диапазона (`range_first_cidr`,
+/// massip-rangesv4.c:120-150): `(конец блока, биты префикса)`.
+fn first_cidr_v4(begin: u32, end: u32) -> (u32, u32) {
+    if begin == 0 && end == u32::MAX {
+        return (end, 0);
+    }
+    // Число младших нулевых бит begin (32 при begin == 0), затем блок ужимается, пока не влезет в end.
+    let mut zbits = begin.trailing_zeros();
+    loop {
+        let size = 1u64 << zbits;
+        if u64::from(begin) + size - 1 <= u64::from(end) || zbits == 0 {
+            return ((u64::from(begin) + size - 1) as u32, 32 - zbits);
+        }
+        zbits -= 1;
+    }
+}
+
+/// `--echo-cidr` (`masscan_echo_cidr`, main-conf.c:3799-3864): каждый диапазон целей
+/// раскладывается в наибольшие CIDR-блоки, по одному на строку, IPv4 затем IPv6.
+pub fn echo_cidr(cfg: &ScanConfig, out: &mut String) {
+    let targets = effective_targets(cfg);
+    for r in targets.ipv4().as_slice() {
+        let mut begin = r.begin;
+        loop {
+            let (cidr_end, prefix) = first_cidr_v4(begin, r.end);
+            let _ = writeln!(out, "{}/{prefix}", std::net::Ipv4Addr::from(begin));
+            if cidr_end >= r.end {
+                break;
+            }
+            begin = cidr_end + 1;
+        }
+    }
+    for r in targets.ipv6().as_slice() {
+        let mut begin = r.begin;
+        loop {
+            if begin == r.end {
+                let _ = writeln!(out, "{}/128", format_ipv6_c(begin));
+                break;
+            }
+            let (bits, exact) = count_cidr6_bits(begin, r.end);
+            let _ = writeln!(out, "{}/{bits}", format_ipv6_c(begin));
+            if exact {
+                break;
+            }
+            // C двигает begin на начало следующего блока (`count_cidr6_bits` с побочным эффектом):
+            // при bits == 128 это +1, иначе +mask+1.
+            begin = if bits >= 128 {
+                begin.wrapping_add(1)
+            } else {
+                begin.wrapping_add((u128::MAX >> bits).wrapping_add(1))
+            };
+            if begin > r.end {
+                break;
+            }
+        }
+    }
+}
+
+/// `count_cidr6_bits` из main-readrange.c: только младшие 64 бита и кляп
+/// `begin.hi != begin.lo` (тогда 0 — печать через дефис). Порт как есть.
+fn readrange_cidr6_bits(begin: u128, end: u128) -> u32 {
+    let (begin_hi, begin_lo) = ((begin >> 64) as u64, begin as u64);
+    let end_lo = end as u64;
+    if begin_hi != begin_lo {
+        return 0;
+    }
+    for i in 0..64u32 {
+        let mask = u64::MAX >> i;
+        if begin_lo & !mask == end_lo & !mask && begin_lo & mask == 0 && end_lo & mask == mask {
+            return i;
+        }
+    }
+    0
+}
+
+/// `--readrange` (`main_readrange`, main-readrange.c): нормализованные диапазоны целей
+/// по одному на строку — одиночный адрес, CIDR или `begin-end`; IPv4 затем IPv6.
+pub fn readrange(cfg: &ScanConfig, out: &mut String) {
+    let targets = effective_targets(cfg);
+    for r in targets.ipv4().as_slice() {
+        if r.begin == r.end {
+            let _ = writeln!(out, "{}", std::net::Ipv4Addr::from(r.begin));
+        } else if let Some(prefix) = crate::ranges::range_is_cidr(*r) {
+            let _ = writeln!(out, "{}/{prefix}", std::net::Ipv4Addr::from(r.begin));
+        } else {
+            let _ = writeln!(
+                out,
+                "{}-{}",
+                std::net::Ipv4Addr::from(r.begin),
+                std::net::Ipv4Addr::from(r.end)
+            );
+        }
+    }
+    for r in targets.ipv6().as_slice() {
+        out.push_str(&format_ipv6_c(r.begin));
+        if r.begin != r.end {
+            let bits = readrange_cidr6_bits(r.begin, r.end);
+            if bits != 0 {
+                let _ = write!(out, "/{bits}");
+            } else {
+                let _ = write!(out, "-{}", format_ipv6_c(r.end));
+            }
+        }
+        out.push('\n');
+    }
+}
+
 /// main-conf.c:245-285 `count_cidr6_bits`: сколько бит префикса у диапазона и точен ли он.
 /// Побайтно как C: первый `i`, у которого `begin` кратен блоку; если `end` лежит в том же блоке
 /// и заполняет его, префикс точен; если `end` в другом блоке, `exact = false`. Если `end` в
@@ -2502,6 +2618,33 @@ mod tests {
         let mut s2 = String::new();
         echo(&back, false, &mut s2);
         assert_eq!(s, s2);
+    }
+
+    /// `--echo-cidr` (main-conf.c:3799-3864) и `--readrange` (main-readrange.c): разложение в крупнейшие
+    /// CIDR-блоки против нормализованных диапазонов; значения сверены с C-бинарником на тех же целях.
+    #[test]
+    fn echo_cidr_and_readrange_match_c() {
+        let cfg = read_paused_conf(
+            "range = 10.0.0.5-10.0.0.9\nrange = 192.168.0.0/24\nrange = 2001:db8::1-2001:db8::6\n",
+        )
+        .unwrap();
+        let mut s = String::new();
+        echo_cidr(&cfg, &mut s);
+        assert_eq!(
+            s,
+            "10.0.0.5/32\n10.0.0.6/31\n10.0.0.8/31\n192.168.0.0/24\n2001:db8::1/128\n2001:db8::2/127\n2001:db8::4/127\n2001:db8::6/128\n"
+        );
+        let mut s = String::new();
+        readrange(&cfg, &mut s);
+        assert_eq!(
+            s,
+            "10.0.0.5-10.0.0.9\n192.168.0.0/24\n2001:db8::1-2001:db8::6\n"
+        );
+        // Полный диапазон IPv4 это /0 и в echo-cidr, и в readrange.
+        let cfg = read_paused_conf("range = 0.0.0.0/0\nrange = 10.0.0.1\n").unwrap();
+        let mut s = String::new();
+        echo_cidr(&cfg, &mut s);
+        assert_eq!(s, "0.0.0.0/0\n");
     }
 
     #[test]

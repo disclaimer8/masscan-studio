@@ -463,6 +463,35 @@ pub struct Cli {
     pub iflist: bool,
     #[arg(long, conflicts_with_all = ["echo_all", "packet_trace"], help = "Print the configuration and exit")]
     pub echo: bool,
+    // `Operation_EchoCidr` (main.c:1808-1811): цели наибольшими CIDR-блоками, по одному на строку.
+    #[arg(
+        long = "echo-cidr",
+        conflicts_with_all = ["list", "echo", "echo_all", "offline", "iflist", "readscan", "packet_trace"],
+        help = "Print the targets as CIDR blocks and exit"
+    )]
+    pub echo_cidr: bool,
+    // `Operation_ReadRange` (main.c:1760-1762, main-readrange.c): нормализованные диапазоны целей построчно.
+    #[arg(
+        long = "readrange",
+        alias = "readranges",
+        conflicts_with_all = ["list", "echo", "echo_all", "echo_cidr", "offline", "iflist", "readscan", "packet_trace"],
+        help = "Print the normalized target ranges and exit"
+    )]
+    pub readrange: bool,
+    // `Operation_Selftest` (main.c:1816-1862): регрессионные проверки ядра, `regression test: success!`.
+    #[arg(
+        long = "selftest",
+        aliases = ["self-test", "regress"],
+        conflicts_with_all = ["list", "echo", "echo_all", "echo_cidr", "readrange", "offline", "iflist", "readscan", "packet_trace"],
+        help = "Run the built-in regression checks and exit (alias: --regress)"
+    )]
+    pub selftest: bool,
+    // `--nmap` (main-conf.c:2868-2871): справка в стиле nmap в stdout и exit 1, как у C.
+    #[arg(
+        long = "nmap",
+        help = "Print the nmap-style help and exit (with status 1, as in masscan)"
+    )]
+    pub nmap: bool,
     #[arg(
         long = "echo-all",
         conflicts_with = "packet_trace",
@@ -1316,7 +1345,7 @@ const HTTP_FREE_TEXT: [&str; 7] = [
 /// Таблица `EQUALS` (`src/main-conf.c:833-849`): ключ [`normalize_key`] каждого длинного имени и синонима clap (вместе
 /// с `--help` и `--version`) и длинное имя его опции. Внутренние опции `--rmasscan-…`, которые пишет сам
 /// [`preprocess_args`], в неё не входят: скрытая опция, которую пользователь набирать не должен, обязана начинаться с
-/// `rmasscan-`. Совпадение двух имён после нормализации одно, `nocapture`/`no-capture`, и это одна опция (как у C,
+/// `rmasscan-`. Совпадения имён после нормализации два — `nocapture`/`no-capture` и `selftest`/`self-test`, оба одна опция (как у C,
 /// `:2403`); тест `equals_table_has_one_option_per_key` держит это для всей таблицы.
 struct EqualsTable(HashMap<String, String>);
 
@@ -4011,7 +4040,10 @@ adapter-ip = 198.18.0.9\noutput-filename = base.xml\n",
             })
             .collect();
         pairs.sort();
-        assert_eq!(pairs, [["no-capture", "nocapture"]]);
+        assert_eq!(
+            pairs,
+            [["no-capture", "nocapture"], ["self-test", "selftest"]]
+        );
         for name in [
             "help",
             "version",

@@ -292,8 +292,12 @@ pub fn apply_conf_key(
             crate::banner_settings::apply_hello_file(&mut base.scan, name, value)?;
         }
         "ndjsonstatus" | "statusndjson" => base.ndjson_status = parse_bool(value),
+        // `SET_status_json` (main-conf.c:1519-1531): две строки C; C отбрасывает CONF_ERR и продолжает,
+        // здесь отказ (Р17), как у argv в `refuse_json_status`.
         "jsonstatus" | "statusjson" => {
-            return Err(format!("{name} not supported, use --ndjson-status"));
+            return Err(format!(
+                "[-] FAIL: {name} not supported, use --status-ndjson\n    hint: new-line delimited JSON status is what we use"
+            ));
         }
         "outputfilename" | "outputfile" => {
             if o.format.is_none() {

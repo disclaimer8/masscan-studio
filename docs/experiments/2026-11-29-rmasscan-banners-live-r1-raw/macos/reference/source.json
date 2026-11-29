@@ -1,0 +1,13 @@
+{
+  "source_dir": "out",
+  "case": "t01_tcp4",
+  "step": "oracle-list",
+  "run_verdict": "PASS",
+  "overall": "INVALID",
+  "verdict_sha256": "624573354de0a4d08cbde30244f9c5fef7260eb3b946a04bdfdced03f7ab2c93",
+  "files": {
+    "argv.json": "21ed7a8471714cfd421a1d42b49da0be1bfa4cb5084eebe8467af0786b6a59dd",
+    "output.txt": "b33078941030a018e0ae5b7ef553cbd111e999eddd9dbc16ff84ade57f3d5054",
+    "peer.pcap": "9da642090a0b37d51e3210bee3b591966f5f8db477ba0c39e4b827bb6a3ebbd6"
+  }
+}

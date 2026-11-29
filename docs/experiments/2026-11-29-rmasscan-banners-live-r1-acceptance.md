@@ -44,12 +44,23 @@ overall: INVALID {"FAIL":0,"INVALID":2,"NOT RUN":0,"PASS":13}
 (`t11`); записи rmasscan в обоих кейсах судятся против провода и оракула без
 единого FAIL.
 
+## Окно macOS (тот же вечер)
+
+Стенд `feth4201/feth4202` поднят пользователем (`macos-lab up` + `bpf-access --grant`,
+run-id `m1`), статус sealed, `raw_run_allowed: true`. `macos-suite --plan banners`
+(кейс `mb01_banners`: CLI TCP-баннеры, HTTP на 8080 и SSH на 2222, референс — записи C
+кейса `t01_tcp4` из Linux-окна выше) исполнен, `macos-verify` — **overall PASS**
+(manifest, reference, mb01_banners). Evidence: `macos/` в raw-каталоге.
+Бинарники собраны из чистого дерева `fdc37463` на этом Маке.
+
 ## Что это доказывает и что нет
 
 - Доказано живьём против C-оракула на проводе: TLS-баннеры IPv4 и IPv6
   (включая второе соединение TLS 1.3 на следующем исходном порту),
   heartbleed-зонд, плюс регрессии всех прежних кейсов окна (UDP, TCP,
   teardown, noreset x2, stateless RST, resolve ARP/NDP, quiet timers).
-- Не доказано: SMB живьём (в Linux-окне нет SMB-кейса; 4d по-прежнему только
-  golden), окна Windows VM (стенд `n2` на home-pc) и macOS feth (нужен sudo
-  пользователя), физические NIC на всех ОС.
+  На macOS живьём: TCP-баннеры CLI на запечатанной паре feth сверены с
+  записями C Linux-референса.
+- Не доказано: SMB живьём (в Linux-окне нет SMB-кейса, в macOS-кейсе только
+  HTTP/SSH; 4d по-прежнему только golden), окно Windows VM (стенд `n2`),
+  физические NIC на всех ОС.

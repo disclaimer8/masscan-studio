@@ -28,6 +28,7 @@ pub enum Format {
     Hostonly,
     Unicornscan,
     Certs,
+    Redis,
     None,
 }
 
@@ -78,6 +79,7 @@ pub fn formatter(f: Format) -> Option<Box<dyn Formatter>> {
         Format::Grepable => Some(Box::new(Grepable)),
         Format::Unicornscan => Some(Box::new(Unicornscan)),
         Format::Certs => Some(Box::new(Certs)),
+        Format::Redis => Some(Box::new(Redis)),
         Format::Default | Format::Interactive | Format::None => None,
     }
 }
@@ -461,6 +463,47 @@ impl Formatter for Certs {
     }
 }
 
+/// `src/out-redis.c`: на запись статуса три `SADD` (RESP): `host` <- ip, ip <- `port/proto`,
+/// `ip:port/proto` <- `timestamp:status:reason:ttl` (статус числом C: open 1, closed 2, arp 3).
+/// Рукопожатие AUTH/PING, дренирование ответов и QUIT делает конвейер (сокет, а не файл);
+/// `redis_out_banner` в C пустой — баннеры молча теряются.
+struct Redis;
+
+impl Formatter for Redis {
+    fn header(&mut self, _: &mut dyn Write, _: &FileCtx) -> io::Result<()> {
+        Ok(())
+    }
+    fn record(&mut self, w: &mut dyn Write, _: &FileCtx, r: &Record) -> io::Result<()> {
+        let ip = CIp(r.ip).to_string();
+        let port = format!("{}/{}", r.port, proto_str(r.proto));
+        let status = match r.status {
+            Status::Open => 1,
+            Status::Closed => 2,
+            Status::Arp => 3,
+        };
+        let values = format!("{}:{}:{}:{}", ts_u32(r), status, r.reason, r.ttl);
+        for (key, value) in [
+            ("host", ip.as_str()),
+            (ip.as_str(), port.as_str()),
+            (format!("{ip}:{port}").as_str(), values.as_str()),
+        ] {
+            write!(
+                w,
+                "*3\r\n$4\r\nSADD\r\n${}\r\n{key}\r\n${}\r\n{value}\r\n",
+                key.len(),
+                value.len()
+            )?;
+        }
+        Ok(())
+    }
+    fn banner(&mut self, _: &mut dyn Write, _: &FileCtx, _: &BannerRecord) -> io::Result<()> {
+        Ok(())
+    }
+    fn footer(&mut self, _: &mut dyn Write, _: &FileCtx) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,6 +564,22 @@ mod tests {
 
     fn s(b: &[u8]) -> String {
         String::from_utf8(b.to_vec()).unwrap()
+    }
+
+    /// `out-redis.c`: три SADD на запись, статус числом C (open 1, closed 2), баннер пуст.
+    #[test]
+    fn redis_sadd_bytes_match_c() {
+        let sv = services::empty();
+        let out = render(Format::Redis, &cx(&sv), &[open_rec(), closed_rec()]);
+        assert_eq!(
+            s(&out),
+            "*3\r\n$4\r\nSADD\r\n$4\r\nhost\r\n$7\r\n1.2.3.4\r\n\
+             *3\r\n$4\r\nSADD\r\n$7\r\n1.2.3.4\r\n$6\r\n80/tcp\r\n\
+             *3\r\n$4\r\nSADD\r\n$14\r\n1.2.3.4:80/tcp\r\n$18\r\n1700000000:1:18:57\r\n\
+             *3\r\n$4\r\nSADD\r\n$4\r\nhost\r\n$10\r\n10.0.0.255\r\n\
+             *3\r\n$4\r\nSADD\r\n$10\r\n10.0.0.255\r\n$7\r\n443/tcp\r\n\
+             *3\r\n$4\r\nSADD\r\n$18\r\n10.0.0.255:443/tcp\r\n$18\r\n1700000000:2:20:64\r\n"
+        );
     }
 
     #[test]

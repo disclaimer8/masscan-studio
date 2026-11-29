@@ -9,7 +9,7 @@
 //! Опции вывода (`SET_output_*`, main-conf.c:1616–1806, `-o<буква>` :3401–3459) разбираются с семантикой C:
 //! `-o<буква> FILE` переводится в длинные опции до clap, повтор опции вывода побеждает последним (Р17), `--show`,
 //! `--noshow` и `--open` применяются в порядке командной строки. Отклонения от C: неизвестный `--output-format` -
-//! ошибка (Р6); redis и ротация отклоняются с причиной (Р1).
+//! ошибка (Р6); ротация отклоняется с причиной (Р1), redis поддержан (`out-redis.c`).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -27,19 +27,14 @@ use rmasscan_core::targets::{
 };
 
 use crate::conf::{FullConf, OutputConfPatch, apply_conf_key, banner_app, check_c_index};
-use crate::output::{Format, OutputOptions};
+use crate::output::{Format, OutputOptions, RedisDest};
 use crate::status::StatusMode;
 
 /// `--webxml` (main-conf.c:3033–3034).
 const NMAP_XSL: &str = "http://nmap.org/svn/docs/nmap.xsl";
 
 /// Допустимые значения `--output-format` в тексте отказа (Р6).
-const FORMAT_NAMES: &str =
-    "list, json, ndjson, grepable, xml, binary, hostonly, unicornscan, certs, interactive, none";
-
-/// Отказы Р1 с причиной.
-const REDIS_REFUSAL: &str =
-    "--output-format redis is not supported (rmasscan writes results only to a file or stdout)";
+const FORMAT_NAMES: &str = "list, json, ndjson, grepable, xml, binary, hostonly, unicornscan, certs, redis, interactive, none";
 
 // Опции v1. Значения, у которых в C своя грамматика (`--rate`, `--shard`,
 // MAC, `--source-port`), хранятся строками и разбираются функциями ядра.
@@ -702,9 +697,22 @@ pub struct Cli {
         value_name = "FORMAT",
         value_parser = output_format_value,
         overrides_with = "output_format",
-        help = "list, json, ndjson, grepable, xml, binary, hostonly, unicornscan, certs, interactive or none"
+        help = "list, json, ndjson, grepable, xml, binary, hostonly, unicornscan, certs, redis, interactive or none"
     )]
     pub output_format: Option<String>,
+    // main-conf.c:2891-2922: ставит формат redis и имя файла `<redis>`; порт по умолчанию 6379.
+    #[arg(
+        long,
+        value_name = "IP[:PORT]",
+        help = "Send the results to this Redis server as SADD commands (sets the redis output format)"
+    )]
+    pub redis: Option<String>,
+    #[arg(
+        long = "redis-pwd",
+        value_name = "PASSWORD",
+        help = "Redis AUTH password"
+    )]
+    pub redis_pwd: Option<String>,
     // main-conf.c:1643–1657: без формата значит XML.
     #[arg(
         long = "output-filename",
@@ -999,7 +1007,7 @@ struct FileMarker {
 const OUTPUT_GROUPS: [(&str, &[&str]); 6] = [
     // Только `--output-format` ставит формат безусловно; имя файла и таблица стилей лишь подставляют XML
     // при формате 0 (main-conf.c:1643, 2100), `--no-stylesheet` формат не трогает (:2983).
-    ("format", &["output_format"]),
+    ("format", &["output_format", "redis"]),
     ("filename", &["output_filename"]),
     ("append", &["append_output"]),
     ("flush", &["output_flush"]),
@@ -1088,8 +1096,8 @@ fn dash_o_format(arg: &str) -> Result<&'static str, String> {
         Some(b'B') => Ok("binary"),
         Some(b'H') => Ok("hostonly"),
         Some(b'U') => Ok("unicornscan"),
-        // `-oR` это redis (Р1).
-        Some(b'A' | b'N' | b'S' | b'R') => Err(format!("nmap({arg}): unsupported output format")),
+        Some(b'R') => Ok("redis"),
+        Some(b'A' | b'N' | b'S') => Err(format!("nmap({arg}): unsupported output format")),
         _ => Err(format!("nmap({arg}): unknown output format")),
     }
 }
@@ -1287,6 +1295,15 @@ where
             out.push(format!("--adapter-ip={v}"));
         } else if a.starts_with("-o") {
             let format = dash_o_format(&a)?;
+            if format == "redis" {
+                // main-conf.c:3425-3429: следующее слово без `-` это адрес redis, а не файл; без него адрес
+                // остаётся 0.0.0.0:0 и connect падает при открытии, как у C.
+                out.push("--output-format=redis".into());
+                if let Some(addr) = it.next_if(|f| !(f.starts_with('-') && f.len() > 1)) {
+                    out.push(format!("--redis={addr}"));
+                }
+                continue;
+            }
             let file = it
                 .next()
                 .filter(|f| !(f.starts_with('-') && f.len() > 1))
@@ -1677,12 +1694,47 @@ fn parse_format(name: &str) -> Result<Format, String> {
         "hostonly" => Format::Hostonly,
         // `main-conf.c:1701`: буквы `-o` у certs нет; баннеры печатаются PEM в stdout (`src/out-certs.c`).
         "certs" => Format::Certs,
-        "redis" => return Err(REDIS_REFUSAL.into()),
+        "redis" => Format::Redis,
         other => {
             return Err(format!(
                 "FAIL: unknown output-format: {other}\n  hint: {FORMAT_NAMES}"
             ));
         }
+    })
+}
+
+/// Значение `--redis IP[:PORT]` (main-conf.c:2891-2916): один адрес IPv4 (`range_parse_ipv4`, диапазон это
+/// ошибка), затем пробелы и `:порт` цифрой (`strtoul` базы 0, по умолчанию 6379; хвост после цифр C игнорирует,
+/// как и `:` без цифры). Тексты отказов C дословно (у IP два пробела после `FAIL:`).
+pub(crate) fn parse_redis_dest(value: &str) -> Result<RedisDest, String> {
+    let (ip_part, port_part) = match value.split_once(':') {
+        Some((ip, port)) => (ip.trim_end(), Some(port)),
+        None => (value, None),
+    };
+    let range = range_parse_ipv4(ip_part)
+        .ok()
+        .filter(|r| r.begin == r.end && r.begin != 0)
+        .ok_or_else(|| format!("FAIL:  bad redis IP address: {value}"))?;
+    let mut port: u32 = 6379;
+    if let Some(p) = port_part.filter(|p| p.as_bytes().first().is_some_and(u8::is_ascii_digit)) {
+        // `strtoul(..., 0)`: `0x` это hex, ведущий `0` — восьмеричное, дальше мусор игнорируется.
+        port = if let Some(hex) = p.strip_prefix("0x").or_else(|| p.strip_prefix("0X")) {
+            let d: String = hex.chars().take_while(char::is_ascii_hexdigit).collect();
+            u32::from_str_radix(&d, 16).unwrap_or(u32::MAX)
+        } else if p.len() > 1 && p.starts_with('0') {
+            let d: String = p.chars().take_while(|c| ('0'..='7').contains(c)).collect();
+            u32::from_str_radix(&d, 8).unwrap_or(u32::MAX)
+        } else {
+            let d: String = p.chars().take_while(char::is_ascii_digit).collect();
+            d.parse::<u32>().unwrap_or(u32::MAX)
+        };
+        if port == 0 || port > 65535 {
+            return Err(format!("FAIL: bad redis port: {p}"));
+        }
+    }
+    Ok(RedisDest {
+        addr: std::net::SocketAddrV4::new(range.begin.into(), port as u16),
+        password: None,
     })
 }
 
@@ -1887,14 +1939,34 @@ impl Cli {
             ));
         }
         let stylesheet = self.style.clone();
-        let format = match &self.output_format {
+        let mut format = match &self.output_format {
             Some(f) => parse_format(f)?,
             None if self.output_filename.is_some() || self.style_sets_xml => Format::Xml,
             None => Format::Default,
         };
+        // `--redis` (main-conf.c:2891-2922) разбирается всегда (ошибка адреса фатальна, как у C), а формат и
+        // имя `<redis>` ставит, только если `--output-format` не задан явно: у C ключи идут по позиции argv и
+        // последний побеждает; здесь позиции формата и redis не сравниваются.
+        let redis = match &self.redis {
+            Some(v) => {
+                let mut d = parse_redis_dest(v)?;
+                d.password.clone_from(&self.redis_pwd);
+                Some(d)
+            }
+            None => None,
+        };
+        if redis.is_some() && self.output_format.is_none() {
+            format = Format::Redis;
+        }
+        let filename = if format == Format::Redis && self.output_filename.is_none() {
+            Some("<redis>".to_string())
+        } else {
+            self.output_filename.clone()
+        };
         let mut o = OutputOptions {
             format,
-            filename: self.output_filename.clone(),
+            filename,
+            redis,
             append: self.append_output.last().is_some_and(|v| parse_boolean(v)),
             flush: self.output_flush.last().is_some_and(|v| parse_boolean(v)),
             interactive: self.interactive,
@@ -2390,6 +2462,10 @@ fn merge_file_output(o: &mut OutputOptions, file: &OutputConfPatch, cli: &Cli) {
     {
         o.format = f;
     }
+    // Адрес и пароль redis из файла идут той же группой, что формат: ключ `redis =` в C ставит все три сразу.
+    if !right("format") && file.redis.is_some() {
+        o.redis.clone_from(&file.redis);
+    }
     if !right("filename") && file.filename.is_some() {
         o.filename.clone_from(&file.filename);
     }
@@ -2531,7 +2607,7 @@ mod tests {
             assert_eq!(masscan_err(a), "missing output filename", "{a:?}");
         }
         // Неподдерживаемая или неизвестная буква сообщается до проверки имени файла (main-conf.c:3401–3452).
-        for f in ["-oA", "-oN", "-oS", "-oR"] {
+        for f in ["-oA", "-oN", "-oS"] {
             let want = format!("nmap({f}): unsupported output format");
             assert_eq!(masscan_err(&[f]), want);
             assert_eq!(masscan_err(&[f, "x"]), want);
@@ -2594,12 +2670,13 @@ mod tests {
             ("hostonly", Format::Hostonly),
             ("unicornscan", Format::Unicornscan),
             ("interactive", Format::Interactive),
+            ("redis", Format::Redis),
             ("none", Format::None),
         ] {
             assert_eq!(opts(&["--output-format", name]).format, f, "{name}");
         }
         let want = "FAIL: unknown output-format: nmap\n  hint: list, json, ndjson, grepable, xml, binary, \
-                    hostonly, unicornscan, certs, interactive, none";
+                    hostonly, unicornscan, certs, redis, interactive, none";
         assert_eq!(masscan_err(&["--output-format", "nmap"]), want);
         // Каждое вхождение проверяется, даже перекрытое последним (Р6 при Р17).
         assert_eq!(masscan_err(&["--output-format", "nmap", "-oL", "x"]), want);
@@ -2618,14 +2695,14 @@ mod tests {
         );
         assert_eq!(parse_format("certs"), Ok(Format::Certs));
         assert!(
-            masscan_err(&["--output-format", "nmap"]).contains("unicornscan, certs, interactive")
+            masscan_err(&["--output-format", "nmap"])
+                .contains("unicornscan, certs, redis, interactive")
         );
     }
 
     #[test]
-    fn redis_and_rotate_are_refused() {
+    fn rotate_is_refused() {
         for (a, name) in [
-            (&["--output-format", "redis"][..], "--output-format redis"),
             (&["--rotate", "3600"][..], "--rotate"),
             (&["--output-rotate", "hourly"][..], "--rotate"),
             (&["--rotate-dir", "x"][..], "--rotate-dir"),
@@ -2639,6 +2716,47 @@ mod tests {
             );
         }
         assert!(masscan_err(&["--rotate", "3600"]).contains("rotat"));
+    }
+
+    /// `--redis IP[:PORT]`/`-oR` (`main-conf.c:2891-2922`, `:3425-3429`): адрес, порт по умолчанию 6379,
+    /// тексты отказов C; `-oR` без адреса формат ставит, адрес остаётся `0.0.0.0:0`.
+    #[test]
+    fn redis_dest_parsing_follows_c() {
+        let o = opts(&["--redis", "127.0.0.1"]);
+        assert_eq!(o.format, Format::Redis);
+        assert_eq!(o.filename.as_deref(), Some("<redis>"));
+        assert_eq!(
+            o.redis
+                .as_ref()
+                .map(|d| (d.addr.to_string(), d.password.clone())),
+            Some(("127.0.0.1:6379".into(), None))
+        );
+        let o = opts(&["-oR", "10.0.0.2:6380", "--redis-pwd", "s3cret"]);
+        assert_eq!(
+            o.redis
+                .as_ref()
+                .map(|d| (d.addr.to_string(), d.password.clone())),
+            Some(("10.0.0.2:6380".into(), Some("s3cret".into())))
+        );
+        let o = opts(&["-oR"]);
+        assert_eq!((o.format, o.redis.is_none()), (Format::Redis, true));
+        // Плохой адрес фатален уже при разборе, как у C в `masscan_set_parameter`.
+        assert_eq!(
+            masscan_err(&["--redis", "999.1.1.1"]),
+            "FAIL:  bad redis IP address: 999.1.1.1"
+        );
+        assert_eq!(
+            masscan_err(&["--redis", "10.0.0.0/24"]),
+            "FAIL:  bad redis IP address: 10.0.0.0/24"
+        );
+        assert_eq!(
+            masscan_err(&["--redis", "127.0.0.1:99999"]),
+            "FAIL: bad redis port: 99999"
+        );
+        assert_eq!(
+            parse_redis_dest("127.0.0.1:0x18eb").unwrap().addr.port(),
+            6379
+        );
     }
 
     #[test]

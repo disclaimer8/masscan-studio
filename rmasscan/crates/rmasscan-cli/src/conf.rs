@@ -22,6 +22,9 @@ use crate::output::Format;
 pub struct OutputConfPatch {
     pub format: Option<Format>,
     pub filename: Option<String>,
+    /// Адрес и пароль redis из ключей `redis`/`redis-pwd` файла; в `paused.conf` C их не пишет
+    /// (только `output-format`/`output-filename`), поэтому в секцию вывода они не попадают.
+    pub redis: Option<crate::output::RedisDest>,
     pub append: Option<bool>,
     pub flush: Option<bool>,
     pub stylesheet: Option<String>,
@@ -101,6 +104,7 @@ fn format_name(f: Format) -> Option<&'static str> {
         Format::Hostonly => "hostonly",
         Format::Unicornscan => "unicornscan",
         Format::Certs => "certs",
+        Format::Redis => "redis",
         Format::None => "none",
     })
 }
@@ -170,7 +174,7 @@ fn parse_format(value: &str) -> Result<Format, String> {
         "none" => Format::None,
         "hostonly" => Format::Hostonly,
         "certs" => Format::Certs,
-        "redis" => return Err(format!("unsupported output-format: {value}")),
+        "redis" => Format::Redis,
         _ => return Err(format!("FAIL: unknown output-format: {value}")),
     })
 }
@@ -309,6 +313,25 @@ pub fn apply_conf_key(
         "outputformat" => {
             o.format = Some(parse_format(value)?);
             o.touch("format");
+        }
+        // main-conf.c:2891-2922: адрес ставит формат redis и имя `<redis>`, пароль хранится для AUTH.
+        "redis" => {
+            let mut dest = crate::args::parse_redis_dest(value)?;
+            if let Some(prev) = &o.redis {
+                dest.password.clone_from(&prev.password);
+            }
+            o.redis = Some(dest);
+            o.format = Some(Format::Redis);
+            o.filename = Some("<redis>".to_string());
+            o.touch("format");
+            o.touch("filename");
+        }
+        "redispwd" => {
+            let dest = o.redis.get_or_insert_with(|| crate::output::RedisDest {
+                addr: std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 0),
+                password: None,
+            });
+            dest.password = Some(value.to_string());
         }
         "outputshow" | "outputstatus" | "show" => {
             apply_show(o, value, true, "show")?;
@@ -571,8 +594,8 @@ mod tests {
         Err("no includes in this test".into())
     }
 
-    /// `output-format = certs` читается (`main-conf.c:1701`) и пишется обратно (`main-conf.c:1676`); redis по-прежнему
-    /// отказывает.
+    /// `output-format = certs` читается (`main-conf.c:1701`) и пишется обратно (`main-conf.c:1676`); redis
+    /// читается, пишется обратно и разбирает адрес с текстами отказов C.
     #[test]
     fn certs_output_format_roundtrips() {
         let mut base = FullConf::default();
@@ -585,12 +608,32 @@ mod tests {
         .unwrap();
         assert_eq!(base.output.format, Some(Format::Certs));
         assert!(output_section(&base.output).contains("output-format = certs\n"));
+        // redis читается и пишется обратно; адрес из `redis =` ставит формат и имя `<redis>`.
         let mut other = FullConf::default();
-        assert!(parse_conf_str("output-format = redis\n", &mut other, &mut no_include, 0).is_err());
+        parse_conf_str(
+            "redis = 127.0.0.1:6380\nredis-pwd = secret\n",
+            &mut other,
+            &mut no_include,
+            0,
+        )
+        .unwrap();
+        assert_eq!(other.output.format, Some(Format::Redis));
+        assert_eq!(other.output.filename.as_deref(), Some("<redis>"));
+        let dest = other.output.redis.as_ref().unwrap();
+        assert_eq!(dest.addr.to_string(), "127.0.0.1:6380");
+        assert_eq!(dest.password.as_deref(), Some("secret"));
+        assert!(output_section(&other.output).contains("output-format = redis\n"));
+        assert!(output_section(&other.output).contains("output-filename = <redis>\n"));
+        // Плохой адрес — текст C (main-conf.c:2899, два пробела после `FAIL:`).
+        let mut bad = FullConf::default();
+        assert_eq!(
+            parse_conf_str("redis = 999.1.1.1\n", &mut bad, &mut no_include, 0).unwrap_err(),
+            "FAIL:  bad redis IP address: 999.1.1.1"
+        );
     }
 
     /// Ротация в файле конфигурации отказывает тем же текстом, что ключи argv
-    /// (`redis_and_rotate_are_refused` в args.rs), а не молча игнорируется.
+    /// (`rotate_is_refused` в args.rs), а не молча игнорируется.
     #[test]
     fn rotate_keys_in_conf_are_refused_like_argv() {
         for (key, canonical) in [

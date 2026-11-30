@@ -14,6 +14,7 @@
 //! ([`MassIp::pick`]). Порты хранятся со смещениями протоколов
 //! (`targets::TEMPL_*`, massip-port.h); для TCP смещение 0.
 
+use crate::blackrock::InvariantDiv;
 use crate::ranges::RangeList;
 use crate::ranges6::Range6List;
 use crate::targets::{ParseError, add_target_string_v46};
@@ -59,6 +60,12 @@ pub struct MassIp {
     /// massip.c:21 `range6list_count(...).lo`: младшие 64 бита счёта.
     count_ipv6s: u64,
     ipv4_index_threshold: u64,
+    /// Делитель на `count_ipv4s` умножением: в горячем `pick` `%` и `/` на переменную
+    /// заменены на `InvariantDiv` (одно умножение вместо деления процессором).
+    /// `None` до первого `optimize` — там `pick` всё равно паникует.
+    ipv4_div: Option<InvariantDiv>,
+    /// То же для `count_ipv6s` (ветка IPv6 в `pick_list`/`pick_transmit`).
+    ipv6_div: Option<InvariantDiv>,
 }
 
 impl MassIp {
@@ -124,6 +131,8 @@ impl MassIp {
         self.count_ipv4s = self.ipv4.count();
         self.count_ipv6s = self.ipv6.count_u128() as u64;
         self.ipv4_index_threshold = self.count_ipv4s.wrapping_mul(self.ports.count());
+        self.ipv4_div = Some(InvariantDiv::new(self.count_ipv4s.max(1)));
+        self.ipv6_div = Some(InvariantDiv::new(self.count_ipv6s.max(1)));
         self.optimized = true;
     }
 
@@ -218,6 +227,13 @@ impl MassIp {
         if self.count_ports == 1 {
             return (self.ipv4.pick(index), self.ports.pick(0));
         }
+        // Деление на фиксированный `count_ipv4s` — умножением через инвариантный делитель.
+        if let Some(d) = &self.ipv4_div {
+            let q = d.div(index);
+            let ip = self.ipv4.pick(index - q * self.count_ipv4s);
+            let port = self.ports.pick(q);
+            return (ip, port);
+        }
         let ip = self.ipv4.pick(index % self.count_ipv4s);
         let port = self.ports.pick(index / self.count_ipv4s);
         (ip, port)
@@ -239,6 +255,12 @@ impl MassIp {
         // massip.c:38-41
         let index = index - self.ipv4_index_threshold;
         assert!(index < self.range_ipv6(), "massip pick: index out of range");
+        if let Some(d) = &self.ipv6_div {
+            let q = d.div(index);
+            let ip = self.ipv6.pick(index - q * self.count_ipv6s);
+            let port = self.ports.pick(q);
+            return (TargetIp::V6(ip), port);
+        }
         let ip = self.ipv6.pick(index % self.count_ipv6s);
         let port = self.ports.pick(index / self.count_ipv6s);
         (TargetIp::V6(ip), port)
@@ -253,6 +275,12 @@ impl MassIp {
     pub fn pick_transmit(&self, xxx: u64) -> (TargetIp, u32, u64) {
         let range_ipv6 = self.range_ipv6();
         if xxx < range_ipv6 {
+            if let Some(d) = &self.ipv6_div {
+                let q = d.div(xxx);
+                let ip = self.ipv6.pick(xxx - q * self.count_ipv6s);
+                let port = self.ports.pick(q);
+                return (TargetIp::V6(ip), port, xxx);
+            }
             let ip = self.ipv6.pick(xxx % self.count_ipv6s);
             let port = self.ports.pick(xxx / self.count_ipv6s);
             (TargetIp::V6(ip), port, xxx)

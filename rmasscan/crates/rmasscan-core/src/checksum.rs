@@ -15,18 +15,34 @@ fn be16(buf: &[u8], i: usize) -> u32 {
     byte(buf, i) << 8 | byte(buf, i + 1)
 }
 
-/// `_checksum_calculate`, util-checksum.c:23. Сумма 16-битных слов; нечётный
-/// хвост дополняется нулевым байтом справа. `unsigned` в C -> `wrapping_add`.
-fn checksum_calculate(buf: &[u8]) -> u32 {
-    let mut sum = 0u32;
-    let (pairs, rest) = buf.as_chunks::<2>();
+/// Сумма 16-битных big-endian слов буфера в `u64` (RFC 1071, нечётный хвост — нулевой байт справа).
+/// 8 байт за одну загрузку: `u64::from_le_bytes` + `swap_bytes` даёт слова пар (b6,b7), (b4,b5), (b2,b3),
+/// (b0,b1) — сумма коммутативна, порядок слов не важен. Результат равен побайтовой сумме.
+#[inline(always)]
+fn sum_be_words(buf: &[u8]) -> u64 {
+    let mut sum = 0u64;
+    let mut chunks = buf.chunks_exact(8);
+    for c in &mut chunks {
+        let w = u64::from_le_bytes(c.try_into().unwrap()).swap_bytes();
+        sum += (w & 0xFFFF) + ((w >> 16) & 0xFFFF) + ((w >> 32) & 0xFFFF) + (w >> 48);
+    }
+    let rem = chunks.remainder();
+    let (pairs, rest) = rem.as_chunks::<2>();
     for c in pairs {
-        sum = sum.wrapping_add(u32::from(c[0]) << 8 | u32::from(c[1]));
+        sum += u64::from(u16::from_be_bytes(*c));
     }
     if let [last] = rest {
-        sum = sum.wrapping_add(u32::from(*last) << 8);
+        sum += u64::from(*last) << 8;
     }
     sum
+}
+
+/// `_checksum_calculate`, util-checksum.c:23. Сумма 16-битных слов; нечётный
+/// хвост дополняется нулевым байтом справа. `unsigned` в C -> `wrapping_add`.
+/// Буфер кадра не длиннее 2^16 байт, поэтому `u64`-сумма не переполняется и
+/// младшие 32 бита равны `wrapping`-сумме в `u32`.
+fn checksum_calculate(buf: &[u8]) -> u32 {
+    sum_be_words(buf) as u32
 }
 
 /// Частичная сумма IP-заголовка без инверсии, templ-pkt.c:184.
@@ -42,14 +58,7 @@ pub fn ip_header_checksum(px: &[u8], offset_ip: usize, max: usize) -> u16 {
     let span = end.saturating_sub(offset_ip);
     let start = offset_ip.min(px.len());
     let stop = (offset_ip + 2 * span.div_ceil(2)).min(px.len());
-    let (pairs, rest) = px[start..stop].as_chunks::<2>();
-    let mut xsum = 0u32;
-    for c in pairs {
-        xsum = xsum.wrapping_add(u32::from(c[0]) << 8 | u32::from(c[1]));
-    }
-    if let [last] = rest {
-        xsum = xsum.wrapping_add(u32::from(*last) << 8);
-    }
+    let mut xsum = sum_be_words(&px[start..stop]) as u32;
     // Три свёртки, как в C (:200-202).
     for _ in 0..3 {
         xsum = (xsum & 0xFFFF) + (xsum >> 16);
@@ -90,15 +99,7 @@ pub fn tcp_ipv4_partial(px: &[u8], offset_ip: usize, offset_tcp: usize, offset_a
 /// Сумма 16-битных слов big-endian без свёртки и инверсии (RFC 1071): нечётный хвост дополняется нулевым байтом справа.
 /// Общая основа проверок и расчётов ICMP и UDP; `u64` не переполняется на любом кадре.
 pub fn word_sum(buf: &[u8]) -> u64 {
-    let (pairs, rest) = buf.as_chunks::<2>();
-    let mut sum: u64 = pairs
-        .iter()
-        .map(|c| u64::from(u16::from_be_bytes(*c)))
-        .sum();
-    if let [last] = rest {
-        sum += u64::from(*last) << 8;
-    }
-    sum
+    sum_be_words(buf)
 }
 
 /// Сумма псевдозаголовка IPv4 для UDP (RFC 768): адреса, протокол 17 и длина датаграммы.

@@ -4,7 +4,7 @@ use super::ifinfo;
 use crate::adapter_common::errno_msg;
 use crate::network_plan::{InterfaceObservation, check_observation};
 use crate::route_parse::{
-    LO0, RtReply, defaults_from_rt, defaults6_from_rt, lookup_from_rt, lookup6_from_rt,
+    LO0, RtReply, lookup_from_rt, lookup6_from_rt, merge_defaults_rt, merge_defaults6_rt,
     parse_rt_reply, rt_get_request, rt_get_request6,
 };
 use crate::unix_sys::{last_errno, poll_one, socket};
@@ -12,11 +12,14 @@ use crate::{
     NetError,
     discover::{Iface, Interfaces, Route, RouteTable, RouteV6},
 };
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 const BUF_LEN: usize = 4096;
+/// `NET_RT_DUMP2` (`sys/socket.h` Darwin): дамп таблицы маршрутов, включая scoped-маршруты (`RTF_IFSCOPE`).
+const NET_RT_DUMP2: libc::c_int = 7;
 static SEQ: AtomicI32 = AtomicI32::new(1);
 fn sys(op: &str, e: i32) -> NetError {
     NetError::System(errno_msg(op, e))
@@ -154,6 +157,64 @@ fn exchange(
     })
     .map(Some)
 }
+/// Дамп таблицы маршрутов семейства `family` через `sysctl([CTL_NET, PF_ROUTE, 0, family, NET_RT_DUMP2, 0])`:
+/// без привилегий, возвращает в том числе привязанные к интерфейсу маршруты (`RTF_IFSCOPE`, например `default` на
+/// `en0` при активном VPN на `utun`). При росте таблицы между двумя вызовами повторяет до 4 раз.
+fn sysctl_rt_dump2(family: libc::c_int) -> Result<Vec<u8>, NetError> {
+    let mut mib = [libc::CTL_NET, libc::PF_ROUTE, 0, family, NET_RT_DUMP2, 0];
+    for _ in 0..4 {
+        let mut len: libc::size_t = 0;
+        // SAFETY: `mib` — живой массив из 6 `c_int`; `oldp == NULL` запрашивает требуемый размер в `len`.
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                6,
+                std::ptr::null_mut(),
+                &raw mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc < 0 {
+            return Err(sys("sysctl(NET_RT_DUMP2 size)", last_errno()));
+        }
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let mut actual = len.saturating_add(len / 4).saturating_add(256);
+        let mut buf = vec![0u8; actual];
+        // SAFETY: `mib` живой (6 элементов); `buf` имеет длину `actual`, ядро пишет не более `actual` байт и
+        // обновляет `actual` фактической длиной.
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                6,
+                buf.as_mut_ptr().cast::<libc::c_void>(),
+                &raw mut actual,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 {
+            buf.truncate(actual);
+            return Ok(buf);
+        }
+        let e = last_errno();
+        if e != libc::ENOMEM {
+            return Err(sys("sysctl(NET_RT_DUMP2)", e));
+        }
+    }
+    Err(sys("sysctl(NET_RT_DUMP2)", libc::ENOMEM))
+}
+
+fn iface_names() -> BTreeMap<u32, String> {
+    ifinfo::iface_list()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| (i.index, i.name))
+        .collect()
+}
+
 pub(crate) struct OsRoutes;
 impl RouteTable for OsRoutes {
     fn lookup(&self, dst: Ipv4Addr) -> Result<Option<Route>, NetError> {
@@ -174,14 +235,20 @@ impl RouteTable for OsRoutes {
         Ok(lookup_from_rt(reply.as_ref(), dst, &ifaces))
     }
     fn default_routes(&self) -> Result<Vec<Route>, NetError> {
-        Ok(defaults_from_rt(
-            rt_get(
-                Ipv4Addr::UNSPECIFIED,
-                Instant::now() + Duration::from_secs(1),
-                &|| false,
-            )?
-            .as_ref(),
-        ))
+        let primary = rt_get(
+            Ipv4Addr::UNSPECIFIED,
+            Instant::now() + Duration::from_secs(1),
+            &|| false,
+        )?;
+        let dump = sysctl_rt_dump2(libc::AF_INET)?;
+        let names = iface_names();
+        merge_defaults_rt(primary.as_ref(), &dump, |idx| {
+            names
+                .get(&idx)
+                .cloned()
+                .unwrap_or_else(|| format!("ifindex {idx}"))
+        })
+        .map_err(|e| NetError::System(format!("route dump: {e}")))
     }
 
     /// `RTM_GET` к IPv6 `dst` (шлюз link-local без KAME-зоны); адрес любого интерфейса это адрес хоста через `lo0`.
@@ -196,9 +263,18 @@ impl RouteTable for OsRoutes {
         Ok(lookup6_from_rt(reply.as_ref(), dst, &own, lo0))
     }
 
-    /// Один маршрут IPv6 по умолчанию: `RTM_GET ::`.
+    /// Маршруты IPv6 по умолчанию: основной (`RTM_GET ::`) плюс дополнительные (включая `RTF_IFSCOPE`) из `NET_RT_DUMP2`.
     fn default_routes_v6(&self) -> Result<Vec<RouteV6>, NetError> {
-        Ok(defaults6_from_rt(rt_get6(Ipv6Addr::UNSPECIFIED)?.as_ref()))
+        let primary = rt_get6(Ipv6Addr::UNSPECIFIED)?;
+        let dump = sysctl_rt_dump2(libc::AF_INET6)?;
+        let names = iface_names();
+        merge_defaults6_rt(primary.as_ref(), &dump, |idx| {
+            names
+                .get(&idx)
+                .cloned()
+                .unwrap_or_else(|| format!("ifindex {idx}"))
+        })
+        .map_err(|e| NetError::System(format!("route dump: {e}")))
     }
 }
 pub(crate) struct OsIfaces;
@@ -292,5 +368,14 @@ mod bounded_tests {
             );
             assert!(r.is_err());
         }
+    }
+
+    #[test]
+    fn sysctl_rt_dump2_reads_kernel_defaults_without_privileges() {
+        let v4 = OsRoutes.default_routes().unwrap();
+        let v6 = OsRoutes.default_routes_v6().unwrap();
+        // На живом хосте вызов без привилегий не падает; если есть маршруты, ни один не помечен local.
+        assert!(v4.iter().all(|r| !r.local), "{v4:?}");
+        assert!(v6.iter().all(|r| !r.local), "{v6:?}");
     }
 }

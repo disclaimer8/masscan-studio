@@ -75,15 +75,32 @@ mod netlink {
     pub(crate) const NLMSG_DONE: u16 = 3;
     pub(crate) const RTM_NEWROUTE: u16 = 24;
     pub(crate) const RTM_GETROUTE: u16 = 26;
+    pub(crate) const RTM_NEWNEXTHOP: u16 = 104;
+    pub(crate) const RTM_GETNEXTHOP: u16 = 106;
     pub(crate) const NLM_F_REQUEST: u16 = 0x1;
     pub(crate) const NLM_F_DUMP: u16 = 0x300;
     pub(crate) const RTA_DST: u16 = 1;
     pub(crate) const RTA_OIF: u16 = 4;
     pub(crate) const RTA_GATEWAY: u16 = 5;
     pub(crate) const RTA_PRIORITY: u16 = 6;
+    pub(crate) const RTA_MULTIPATH: u16 = 9;
     pub(crate) const RTA_TABLE: u16 = 15;
+    pub(crate) const RTA_NH_ID: u16 = 30;
     pub(crate) const RT_TABLE_MAIN: u32 = 254;
     pub(crate) const RTA_HDRLEN: usize = 4;
+    /// `sizeof(struct rtnexthop)` (`linux/rtnetlink.h`).
+    pub(crate) const RTNH_HDRLEN: usize = 8;
+    /// `RTNH_F_DEAD`: мёртвый hop в `RTA_MULTIPATH` или `nhmsg.nh_flags`.
+    pub(crate) const RTNH_F_DEAD: u8 = 0x01;
+    /// `sizeof(struct nhmsg)` (`linux/nexthop.h`).
+    pub(crate) const NHMSG_LEN: usize = 8;
+    /// `sizeof(struct nexthop_grp)` (`linux/nexthop.h`).
+    pub(crate) const NH_GRP_LEN: usize = 8;
+    pub(crate) const NHA_ID: u16 = 1;
+    pub(crate) const NHA_GROUP: u16 = 2;
+    pub(crate) const NHA_BLACKHOLE: u16 = 4;
+    pub(crate) const NHA_OIF: u16 = 5;
+    pub(crate) const NHA_GATEWAY: u16 = 6;
     /// Биты `NLA_F_NESTED`/`NLA_F_NET_BYTEORDER` в `rta_type`.
     const NLA_TYPE_MASK: u16 = !(0x8000 | 0x4000);
 
@@ -175,12 +192,14 @@ mod netlink {
 
     /// Семейство маршрутов: что отличает IPv4 от IPv6 в разборе (`rtm_family`, адрес в атрибутах, `RTA_PREFSRC`,
     /// порядок проверки атрибутов).
-    pub(crate) trait RouteFamily {
+    pub(crate) trait RouteFamily: PartialEq {
         /// `rtm_family`.
         const AF: u8;
-        type Addr: Copy;
+        type Addr: Copy + PartialEq;
         /// Адрес из значения атрибута (сетевой порядок байт); `None`, если значение короче адреса.
         fn addr_at(p: &[u8]) -> Option<Self::Addr>;
+        /// Шлюз того же семейства из объекта nexthop (`RTM_NEWNEXTHOP`).
+        fn nexthop_gateway(obj: &NlNexthopObj) -> Option<Self::Addr>;
         /// Читается ли `RTA_PREFSRC`; только это и значит константа.
         const PREFSRC: bool;
         /// Порядок ошибок как на базе. `true` (IPv6): сначала проверяются границы всех атрибутов и лишь потом их
@@ -202,6 +221,9 @@ mod netlink {
         fn addr_at(p: &[u8]) -> Option<Ipv4Addr> {
             ipv4_at(p, 0)
         }
+        fn nexthop_gateway(obj: &NlNexthopObj) -> Option<Ipv4Addr> {
+            obj.gateway_v4
+        }
         const PREFSRC: bool = false;
         const ATTRS_CHECKED_FIRST: bool = false;
     }
@@ -212,8 +234,31 @@ mod netlink {
         fn addr_at(p: &[u8]) -> Option<Ipv6Addr> {
             ipv6_at(p, 0)
         }
+        fn nexthop_gateway(obj: &NlNexthopObj) -> Option<Ipv6Addr> {
+            obj.gateway_v6
+        }
         const PREFSRC: bool = true;
         const ATTRS_CHECKED_FIRST: bool = true;
+    }
+
+    /// Один живой hop из `RTA_MULTIPATH` или разрешённого `RTA_NH_ID`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct NlHop<F: RouteFamily> {
+        pub oif: u32,
+        pub gateway: Option<F::Addr>,
+    }
+
+    /// Объект nexthop из `RTM_NEWNEXTHOP` (`linux/nexthop.h`, ядра 5.3+).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct NlNexthopObj {
+        pub id: u32,
+        pub family: u8,
+        pub dead: bool,
+        pub blackhole: bool,
+        pub oif: Option<u32>,
+        pub gateway_v4: Option<Ipv4Addr>,
+        pub gateway_v6: Option<Ipv6Addr>,
+        pub group: Vec<u32>,
     }
 
     /// Маршрут из `RTM_NEWROUTE` одного семейства.
@@ -225,6 +270,10 @@ mod netlink {
         pub table: u32,
         pub oif: Option<u32>,
         pub gateway: Option<F::Addr>,
+        /// `RTA_NH_ID`: ссылка на объект nexthop (`RTM_GETNEXTHOP`).
+        pub nh_id: Option<u32>,
+        /// Живые hops из `RTA_MULTIPATH` или после [`resolve_nexthops`].
+        pub hops: Vec<NlHop<F>>,
         /// `RTA_PREFSRC`: в ответе на lookup это источник, который выбрало ядро (`rt6_fill_node`,
         /// `ip6_route_get_saddr`). Только у IPv6, у IPv4 всегда `None`.
         pub prefsrc: Option<F::Addr>,
@@ -394,6 +443,44 @@ mod netlink {
         }
     }
 
+    /// Разбор `RTA_MULTIPATH`: массив `struct rtnexthop` (8 байт + вложенные `rtattr`), выровненных до 4.
+    /// Мёртвые (`RTNH_F_DEAD`) и с `rtnh_ifindex <= 0` пропускаются.
+    fn parse_multipath<F: RouteFamily>(buf: &[u8]) -> Result<Vec<NlHop<F>>, NlError> {
+        let mut hops = Vec::new();
+        let mut off = 0;
+        let short = || malformed("short multipath attribute");
+        while off < buf.len() {
+            let rest = &buf[off..];
+            if rest.len() < RTNH_HDRLEN {
+                return Err(malformed("truncated rtnexthop"));
+            }
+            let len = usize::from(u16_at(rest, 0).ok_or_else(|| malformed("truncated rtnexthop"))?);
+            if len < RTNH_HDRLEN || len > rest.len() {
+                return Err(malformed("rtnh_len out of bounds"));
+            }
+            let flags = rest[2];
+            let ifindex = i32_at(rest, 4).ok_or_else(|| malformed("truncated rtnexthop"))?;
+            let mut gateway = None;
+            for a in NlAttrs::new(&rest[..len], RTNH_HDRLEN) {
+                let (ty, p) = a?;
+                if ty == RTA_GATEWAY {
+                    gateway = Some(F::addr_at(p).ok_or_else(short)?);
+                }
+            }
+            if flags & RTNH_F_DEAD == 0
+                && let Ok(oif) = u32::try_from(ifindex)
+                && oif != 0
+            {
+                let hop = NlHop { oif, gateway };
+                if !hops.contains(&hop) {
+                    hops.push(hop);
+                }
+            }
+            off += align4(len).min(rest.len());
+        }
+        Ok(hops)
+    }
+
     /// Тело `RTM_NEWROUTE`: `rtmsg` и атрибуты; `None` для другого семейства.
     fn parse_route<F: RouteFamily>(body: &[u8]) -> Result<Option<NlRouteOf<F>>, NlError> {
         let rt = RtMsg::from_bytes(body).ok_or_else(|| malformed("short rtmsg"))?;
@@ -406,6 +493,8 @@ mod netlink {
             table: u32::from(rt.table),
             oif: None,
             gateway: None,
+            nh_id: None,
+            hops: Vec::new(),
             prefsrc: None,
             priority: 0,
         };
@@ -416,7 +505,9 @@ mod netlink {
                 RTA_GATEWAY => r.gateway = Some(F::addr_at(p).ok_or_else(short)?),
                 RTA_PREFSRC if F::PREFSRC => r.prefsrc = Some(F::addr_at(p).ok_or_else(short)?),
                 RTA_PRIORITY => r.priority = u32_at(p, 0).ok_or_else(short)?,
+                RTA_MULTIPATH => r.hops = parse_multipath::<F>(p)?,
                 RTA_TABLE => r.table = u32_at(p, 0).ok_or_else(short)?,
+                RTA_NH_ID => r.nh_id = Some(u32_at(p, 0).ok_or_else(short)?),
                 _ => {}
             }
             Ok(())
@@ -433,6 +524,128 @@ mod netlink {
             }
         }
         Ok(Some(r))
+    }
+
+    /// Запрос `RTM_GETNEXTHOP` (`NLM_F_REQUEST | NLM_F_DUMP`, `nh_family = AF_UNSPEC`): отдаёт и листовые объекты
+    /// всех семейств, и группы nexthop (`linux/nexthop.h`, ядра 5.3+).
+    pub(crate) fn netlink_nexthop_request(seq: u32) -> Vec<u8> {
+        let payload = [0u8; NHMSG_LEN];
+        nl_message(RTM_GETNEXTHOP, NLM_F_REQUEST | NLM_F_DUMP, seq, &payload)
+    }
+
+    /// Все `RTM_NEWNEXTHOP` одной датаграммы.
+    pub(crate) fn parse_netlink_nexthops(buf: &[u8]) -> Result<Vec<NlNexthopObj>, NlError> {
+        let mut out = Vec::new();
+        for_each_payload(buf, RTM_NEWNEXTHOP, |body| {
+            let hdr = body
+                .get(..NHMSG_LEN)
+                .ok_or_else(|| malformed("short nhmsg"))?;
+            let family = hdr[0];
+            let flags = u32_at(hdr, 4).ok_or_else(|| malformed("short nhmsg"))?;
+            let mut id = None;
+            let mut oif = None;
+            let mut gateway_v4 = None;
+            let mut gateway_v6 = None;
+            let mut blackhole = false;
+            let mut group = Vec::new();
+            let short = || malformed("short nexthop attribute");
+            for a in NlAttrs::new(body, NHMSG_LEN) {
+                let (ty, p) = a?;
+                match ty {
+                    NHA_ID => id = Some(u32_at(p, 0).ok_or_else(short)?),
+                    NHA_OIF => oif = Some(u32_at(p, 0).ok_or_else(short)?),
+                    NHA_BLACKHOLE => blackhole = true,
+                    NHA_GATEWAY => {
+                        if family == AF_INET || (family == 0 && p.len() == 4) {
+                            gateway_v4 = Some(ipv4_at(p, 0).ok_or_else(short)?);
+                        } else if family == AF_INET6_LINUX || (family == 0 && p.len() == 16) {
+                            gateway_v6 = Some(ipv6_at(p, 0).ok_or_else(short)?);
+                        }
+                    }
+                    NHA_GROUP => {
+                        let (chunks, rem) = p.as_chunks::<NH_GRP_LEN>();
+                        if !rem.is_empty() {
+                            return Err(malformed("NHA_GROUP length not multiple of nexthop_grp"));
+                        }
+                        for chunk in chunks {
+                            group.push(u32_at(chunk, 0).ok_or_else(short)?);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(id) = id {
+                out.push(NlNexthopObj {
+                    id,
+                    family,
+                    dead: flags & u32::from(RTNH_F_DEAD) != 0,
+                    blackhole,
+                    oif,
+                    gateway_v4,
+                    gateway_v6,
+                    group,
+                });
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// Нужен ли dump `RTM_GETNEXTHOP`: есть маршрут с `RTA_NH_ID` без прямого `RTA_OIF` и без `RTA_MULTIPATH`.
+    pub(crate) fn needs_nexthops<F: RouteFamily>(routes: &[NlRouteOf<F>]) -> bool {
+        routes
+            .iter()
+            .any(|r| r.oif.is_none() && r.hops.is_empty() && r.nh_id.is_some())
+    }
+
+    fn collect_nexthop_hops<F: RouteFamily>(
+        id: u32,
+        map: &BTreeMap<u32, &NlNexthopObj>,
+        depth: u8,
+        out: &mut Vec<NlHop<F>>,
+    ) {
+        if depth == 0 {
+            return;
+        }
+        let Some(obj) = map.get(&id) else {
+            return;
+        };
+        if obj.dead || obj.blackhole {
+            return;
+        }
+        if !obj.group.is_empty() {
+            for &member in &obj.group {
+                collect_nexthop_hops::<F>(member, map, depth - 1, out);
+            }
+            return;
+        }
+        if let Some(oif) = obj.oif
+            && oif != 0
+        {
+            let hop = NlHop {
+                oif,
+                gateway: F::nexthop_gateway(obj),
+            };
+            if !out.contains(&hop) {
+                out.push(hop);
+            }
+        }
+    }
+
+    /// Подставляет живые hops из таблицы `RTM_NEWNEXTHOP` во все маршруты с `RTA_NH_ID` (без прямого `RTA_OIF`).
+    pub(crate) fn resolve_nexthops<F: RouteFamily>(
+        routes: &mut [NlRouteOf<F>],
+        objs: &[NlNexthopObj],
+    ) {
+        let map: BTreeMap<u32, &NlNexthopObj> = objs.iter().map(|o| (o.id, o)).collect();
+        for r in routes {
+            if r.oif.is_some() || !r.hops.is_empty() {
+                continue;
+            }
+            if let Some(id) = r.nh_id {
+                collect_nexthop_hops::<F>(id, &map, 4, &mut r.hops);
+            }
+        }
     }
 
     /// Все `RTM_NEWROUTE` семейства `F` одной датаграммы (правила [`for_each_payload`]).
@@ -464,8 +677,8 @@ mod netlink {
         })
     }
 
-    /// Маршруты по умолчанию из dump: `RTN_UNICAST`, `dst_len` 0, таблица main, с `RTA_OIF` (маршрут IPv6 с
-    /// `RTA_MULTIPATH` без `RTA_OIF` не берётся); по `priority`.
+    /// Маршруты по умолчанию из dump: `RTN_UNICAST`, `dst_len` 0, таблица main, с `RTA_OIF` или живыми hops
+    /// (`RTA_MULTIPATH` / разрешённый `RTA_NH_ID`); по `priority`.
     pub(crate) fn netlink_defaults<F: RouteFamily>(routes: Vec<NlRouteOf<F>>) -> Vec<NlRouteOf<F>> {
         let mut d: Vec<NlRouteOf<F>> = routes
             .into_iter()
@@ -473,7 +686,7 @@ mod netlink {
                 r.kind == RTN_UNICAST
                     && r.dst_len == 0
                     && r.table == RT_TABLE_MAIN
-                    && r.oif.is_some()
+                    && (r.oif.is_some() || !r.hops.is_empty())
             })
             .collect();
         d.sort_by_key(|r| r.priority);
@@ -481,7 +694,7 @@ mod netlink {
     }
 
     /// Общая часть ответа lookup: `(ifindex, ifname, gateway, local)`. `RTN_LOCAL` это адрес хоста (шлюза нет);
-    /// `RTN_UNREACHABLE`/`BLACKHOLE`/`PROHIBIT` или без `RTA_OIF` это «нет маршрута».
+    /// `RTN_UNREACHABLE`/`BLACKHOLE`/`PROHIBIT` или без `RTA_OIF` и без живых hops это «нет маршрута».
     #[allow(clippy::type_complexity)]
     fn route_target<F: RouteFamily>(
         r: &NlRouteOf<F>,
@@ -490,14 +703,46 @@ mod netlink {
         if matches!(r.kind, RTN_UNREACHABLE | RTN_BLACKHOLE | RTN_PROHIBIT) {
             return None;
         }
-        let oif = r.oif?;
+        let (oif, gw) = match r.oif {
+            Some(oif) => (oif, r.gateway),
+            None => {
+                let hop = r.hops.first()?;
+                (hop.oif, hop.gateway)
+            }
+        };
         let local = r.kind == RTN_LOCAL;
-        Some((
-            oif,
-            ifname(oif),
-            if local { None } else { r.gateway },
-            local,
-        ))
+        Some((oif, ifname(oif), if local { None } else { gw }, local))
+    }
+
+    /// Все цели одного маршрута (одна при `RTA_OIF`, иначе по одной на каждый живой hop `RTA_MULTIPATH`/`RTA_NH_ID`).
+    #[allow(clippy::type_complexity)]
+    fn route_targets<F: RouteFamily>(
+        r: &NlRouteOf<F>,
+        mut ifname: impl FnMut(u32) -> String,
+    ) -> Vec<(u32, String, Option<F::Addr>, bool)> {
+        if matches!(r.kind, RTN_UNREACHABLE | RTN_BLACKHOLE | RTN_PROHIBIT) {
+            return Vec::new();
+        }
+        let local = r.kind == RTN_LOCAL;
+        if let Some(oif) = r.oif {
+            return vec![(
+                oif,
+                ifname(oif),
+                if local { None } else { r.gateway },
+                local,
+            )];
+        }
+        r.hops
+            .iter()
+            .map(|h| {
+                (
+                    h.oif,
+                    ifname(h.oif),
+                    if local { None } else { h.gateway },
+                    local,
+                )
+            })
+            .collect()
     }
 
     /// Ответ lookup → [`Route`] (правила [`route_target`]).
@@ -508,6 +753,19 @@ mod netlink {
             gateway,
             local,
         })
+    }
+
+    /// Все [`Route`] из одного `NlRoute` (разворачивает `RTA_MULTIPATH`/`RTA_NH_ID` в список по одному на hop).
+    pub(crate) fn routes_from_nl(r: &NlRoute, ifname: impl FnMut(u32) -> String) -> Vec<Route> {
+        route_targets(r, ifname)
+            .into_iter()
+            .map(|(ifindex, ifname, gateway, local)| Route {
+                ifindex,
+                ifname,
+                gateway,
+                local,
+            })
+            .collect()
     }
 
     // ------------------------------------------------------------------------------------------------ IPv6
@@ -535,6 +793,20 @@ mod netlink {
             source: r.prefsrc,
             local,
         })
+    }
+
+    /// Все [`RouteV6`] из одного `NlRoute6` (разворачивает `RTA_MULTIPATH`/`RTA_NH_ID` в список по одному на hop).
+    pub(crate) fn routes6_from_nl(r: &NlRoute6, ifname: impl FnMut(u32) -> String) -> Vec<RouteV6> {
+        route_targets(r, ifname)
+            .into_iter()
+            .map(|(ifindex, ifname, gateway, local)| RouteV6 {
+                ifindex,
+                ifname,
+                gateway,
+                source: r.prefsrc,
+                local,
+            })
+            .collect()
     }
 
     /// Адрес IPv6 интерфейса из `RTM_NEWADDR`.
@@ -898,6 +1170,8 @@ mod rtsock {
     pub(crate) const RT_MSGHDR_LEN: usize = 92;
     pub(crate) const RTM_VERSION: u8 = 5;
     pub(crate) const RTM_GET: u8 = 4;
+    /// `RTM_GET2` (`net/route.h`): тип записей в дампе `NET_RT_DUMP2` (включая scoped-маршруты `RTF_IFSCOPE`).
+    pub(crate) const RTM_GET2: u8 = 0x14;
     pub(crate) const RTA_DST_BIT: i32 = 0x1;
     pub(crate) const RTA_IFP_BIT: i32 = 0x10;
 
@@ -921,11 +1195,14 @@ mod rtsock {
 
     pub(crate) const RTF_UP: RtFlags = RtFlags(0x1);
     pub(crate) const RTF_GATEWAY: RtFlags = RtFlags(0x2);
+    pub(crate) const RTF_HOST: RtFlags = RtFlags(0x4);
     pub(crate) const RTF_REJECT: RtFlags = RtFlags(0x8);
     /// Маршрут хоста с записью канального уровня (ARP); XNU ставит ему `RTF_REJECT` на `arpt_down` после неудачного ARP.
     pub(crate) const RTF_LLINFO: RtFlags = RtFlags(0x400);
     pub(crate) const RTF_BLACKHOLE: RtFlags = RtFlags(0x1000);
     pub(crate) const RTF_LOCAL: RtFlags = RtFlags(0x20_0000);
+    /// `RTF_IFSCOPE` (`net/route.h`): привязанный к интерфейсу маршрут (например, `default` на `en0` при VPN `utun`).
+    pub(crate) const RTF_IFSCOPE: RtFlags = RtFlags(0x100_0000);
     pub(crate) const AF_LINK: u8 = 18;
     /// Смещения полей `rt_msghdr`.
     pub(crate) const OFF_MSGLEN: usize = 0;
@@ -941,7 +1218,9 @@ mod rtsock {
     const COMMON_HDR_LEN: usize = 4;
     /// `sizeof(struct sockaddr_in)`.
     const SIN_LEN: usize = 16;
+    const RTAX_DST: usize = 0;
     const RTAX_GATEWAY: usize = 1;
+    const RTAX_NETMASK: usize = 2;
     const RTAX_IFP: usize = 4;
     const RTAX_MAX: usize = 8;
     /// `offsetof(struct sockaddr_dl, sdl_data)`.
@@ -1249,6 +1528,175 @@ mod rtsock {
             .filter(|r| !r.local)
             .into_iter()
             .collect()
+    }
+
+    /// Проверяет, что `sockaddr` маски (`RTAX_NETMASK`) кодирует префикс `/0` (`sa_len == 0` или все байты адреса 0).
+    fn netmask_is_zero(sa: &[u8], addr_off: usize) -> bool {
+        sa.len() <= addr_off || sa[addr_off..].iter().all(|&b| b == 0)
+    }
+
+    /// Проверяет, что `sockaddr` назначения (`RTAX_DST`) это `0.0.0.0` или `::` для семейства `want_family`.
+    fn dst_is_default(sa: &[u8], want_family: u8) -> bool {
+        if sa.is_empty() {
+            return true;
+        }
+        if sa.get(1) != Some(&want_family) {
+            return false;
+        }
+        if want_family == AF_INET {
+            ipv4_at(sa, 4) == Some(Ipv4Addr::UNSPECIFIED)
+        } else {
+            in6_from_sockaddr(sa) == Some(Ipv6Addr::UNSPECIFIED)
+        }
+    }
+
+    /// Разбор буфера `sysctl(CTL_NET, PF_ROUTE, 0, family, NET_RT_DUMP2, 0)` (или `NET_RT_DUMP`):
+    /// извлекает все маршруты по умолчанию (`0.0.0.0/0` или `::/0`), включая scoped (`RTF_IFSCOPE`, например `en0`
+    /// при активном VPN на `utun`). Не-scoped маршруты идут первыми, затем `RTF_IFSCOPE`.
+    pub(crate) fn parse_rt_dump_defaults(
+        buf: &[u8],
+        want_family: u8,
+    ) -> Result<Vec<RtReply>, String> {
+        let addr_off = if want_family == AF_INET { 4 } else { SIN6_ADDR };
+        let mut unscoped = Vec::new();
+        let mut scoped = Vec::new();
+        let mut off = 0usize;
+        while off < buf.len() {
+            let rest = &buf[off..];
+            if rest.len() < COMMON_HDR_LEN {
+                return Err(format!("short dump message ({} bytes)", rest.len()));
+            }
+            let msglen = usize::from(u16_at(rest, OFF_MSGLEN).ok_or("short dump message")?);
+            if msglen < COMMON_HDR_LEN || msglen > rest.len() {
+                return Err(format!(
+                    "dump rtm_msglen {msglen} out of bounds ({} left)",
+                    rest.len()
+                ));
+            }
+            if rest[OFF_VERSION] != RTM_VERSION {
+                return Err(format!(
+                    "dump rtm_version {} (expected {RTM_VERSION})",
+                    rest[OFF_VERSION]
+                ));
+            }
+            let msg = &rest[..msglen];
+            off += msglen;
+            let ty = msg[OFF_TYPE];
+            if ty != RTM_GET2 && ty != RTM_GET {
+                continue;
+            }
+            if msglen < RT_MSGHDR_LEN {
+                return Err(format!("short dump rt_msghdr ({msglen} bytes)"));
+            }
+            let flags = RtFlags(i32_at(msg, OFF_FLAGS).ok_or("short rt_msghdr")?);
+            if !flags.contains(RTF_UP) || flags.contains(RTF_HOST) {
+                continue;
+            }
+            let addrs = i32_at(msg, OFF_ADDRS).ok_or("short rt_msghdr")?;
+            let mut reply = RtReply {
+                flags,
+                ifp: None,
+                ifindex: u32::from(u16_at(msg, OFF_INDEX).ok_or("short rt_msghdr")?),
+                gateway_in: None,
+                gateway_in6: None,
+                gateway_is_link: false,
+            };
+            let mut dst_ok = false;
+            let mut mask_ok = false;
+            let mut aoff = RT_MSGHDR_LEN;
+            for i in 0..RTAX_MAX {
+                if addrs & (1 << i) == 0 {
+                    continue;
+                }
+                let Some(&sa_len) = msg.get(aoff) else {
+                    return Err(format!("dump sockaddr {i} starts past rtm_msglen"));
+                };
+                let sa = msg
+                    .get(aoff..aoff + usize::from(sa_len))
+                    .ok_or_else(|| format!("dump sockaddr {i} overruns rtm_msglen"))?;
+                let family = sa.get(1).copied();
+                match i {
+                    RTAX_DST => dst_ok = dst_is_default(sa, want_family),
+                    RTAX_NETMASK => mask_ok = netmask_is_zero(sa, addr_off),
+                    RTAX_GATEWAY => match family {
+                        Some(AF_INET) => reply.gateway_in = ipv4_at(sa, 4),
+                        Some(AF_INET6_DARWIN) => reply.gateway_in6 = in6_from_sockaddr(sa),
+                        Some(AF_LINK) => reply.gateway_is_link = true,
+                        _ => {}
+                    },
+                    RTAX_IFP if family == Some(AF_LINK) && sa.len() >= SDL_DATA => {
+                        let index = u16_at(sa, 2).unwrap_or(0);
+                        if index != 0 {
+                            reply.ifindex = u32::from(index);
+                        }
+                        let nlen = usize::from(sa[5]);
+                        if let Some(name) = sa.get(SDL_DATA..SDL_DATA + nlen) {
+                            reply.ifp = Some(String::from_utf8_lossy(name).into_owned());
+                        }
+                    }
+                    _ => {}
+                }
+                aoff += sa_roundup(usize::from(sa_len));
+            }
+            if !dst_ok || !mask_ok || reply.ifindex == 0 {
+                continue;
+            }
+            if flags.contains(RTF_IFSCOPE) {
+                scoped.push(reply);
+            } else {
+                unscoped.push(reply);
+            }
+        }
+        unscoped.extend(scoped);
+        Ok(unscoped)
+    }
+
+    /// Объединяет основной маршрут по умолчанию (`RTM_GET 0.0.0.0`, всегда первый) с дополнительными
+    /// (включая `RTF_IFSCOPE`) из `NET_RT_DUMP2`, дедуплицируя по `(ifindex, gateway)`.
+    pub(crate) fn merge_defaults_rt(
+        primary: Option<&RtReply>,
+        dump: &[u8],
+        ifname: impl Fn(u32) -> String,
+    ) -> Result<Vec<Route>, String> {
+        let mut out = defaults_from_rt(primary);
+        for mut r in parse_rt_dump_defaults(dump, AF_INET)? {
+            if r.ifp.is_none() {
+                r.ifp = Some(ifname(r.ifindex));
+            }
+            if let Some(route) = route_from_rt(&r)
+                && !route.local
+                && !out
+                    .iter()
+                    .any(|e| e.ifindex == route.ifindex && e.gateway == route.gateway)
+            {
+                out.push(route);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Объединяет основной маршрут IPv6 по умолчанию (`RTM_GET ::`, всегда первый) с дополнительными
+    /// (включая `RTF_IFSCOPE`) из `NET_RT_DUMP2`, дедуплицируя по `(ifindex, gateway)`.
+    pub(crate) fn merge_defaults6_rt(
+        primary: Option<&RtReply>,
+        dump: &[u8],
+        ifname: impl Fn(u32) -> String,
+    ) -> Result<Vec<RouteV6>, String> {
+        let mut out = defaults6_from_rt(primary);
+        for mut r in parse_rt_dump_defaults(dump, AF_INET6_DARWIN)? {
+            if r.ifp.is_none() {
+                r.ifp = Some(ifname(r.ifindex));
+            }
+            if let Some(route) = route6_from_rt(&r)
+                && !route.local
+                && !out
+                    .iter()
+                    .any(|e| e.ifindex == route.ifindex && e.gateway == route.gateway)
+            {
+                out.push(route);
+            }
+        }
+        Ok(out)
     }
 }
 

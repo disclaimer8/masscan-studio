@@ -80,8 +80,8 @@ impl BlackRock {
             b = b.wrapping_add(1);
         }
         let mut masks = [0u64; 64];
-        for j in 1..=rounds as usize {
-            masks[j] = round_mask(seed, j as u64);
+        for (j, mask) in masks.iter_mut().enumerate().skip(1).take(rounds as usize) {
+            *mask = round_mask(seed, j as u64);
         }
         Ok(BlackRock {
             a,
@@ -313,10 +313,11 @@ fn encrypt_with(masks: &[u64; 64], r: u32, a: u64, b: u64, m: u64) -> u64 {
 }
 
 /// `ENCRYPT` с масками, вычисленными на месте (для тестов и холодного пути).
+#[cfg(test)]
 fn encrypt(r: u32, a: u64, b: u64, m: u64, seed: u64) -> u64 {
     let mut masks = [0u64; 64];
-    for j in 1..=r as usize {
-        masks[j] = round_mask(seed, j as u64);
+    for (j, mask) in masks.iter_mut().enumerate().skip(1).take(r as usize) {
+        *mask = round_mask(seed, j as u64);
     }
     encrypt_with(&masks, r, a, b, m)
 }
@@ -324,12 +325,7 @@ fn encrypt(r: u32, a: u64, b: u64, m: u64, seed: u64) -> u64 {
 /// `encrypt` для `K` индексов сразу: те же раунды, но каждый раунд проходит все дорожки, а маска раунда
 /// берётся из кэша; `/ a`, `% a` и `% b` идут через делители `d` (`a == d.a.d`, `b == d.b.d`). Дорожки
 /// друг от друга не зависят, результат каждой равен `encrypt_with` её индекса.
-fn encrypt_lanes<const K: usize>(
-    r: u32,
-    masks: &[u64; 64],
-    d: &Divisors,
-    m: [u64; K],
-) -> [u64; K] {
+fn encrypt_lanes<const K: usize>(r: u32, masks: &[u64; 64], d: &Divisors, m: [u64; K]) -> [u64; K] {
     let a = d.a.d;
     let mut l = [0u64; K];
     let mut rr = [0u64; K];
@@ -390,8 +386,8 @@ fn unencrypt_with(masks: &[u64; 64], r: u32, a: u64, b: u64, m: u64) -> u64 {
 #[allow(dead_code)]
 fn unencrypt(r: u32, a: u64, b: u64, m: u64, seed: u64) -> u64 {
     let mut masks = [0u64; 64];
-    for j in 1..=r as usize {
-        masks[j] = round_mask(seed, j as u64);
+    for (j, mask) in masks.iter_mut().enumerate().skip(1).take(r as usize) {
+        *mask = round_mask(seed, j as u64);
     }
     unencrypt_with(&masks, r, a, b, m)
 }

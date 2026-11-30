@@ -186,7 +186,6 @@ fn list_bounds(
 pub(crate) struct TransmitIndices {
     i: u64,
     end: u64,
-    range: u64,
     /// Делитель на `range` умножением: `x % range` в горячем цикле — одно умножение вместо деления.
     range_div: crate::blackrock::InvariantDiv,
     rate: u64,
@@ -349,7 +348,6 @@ pub(crate) fn transmit_indices(
     TransmitIndices {
         i: start,
         end,
-        range,
         range_div: crate::blackrock::InvariantDiv::new(range.max(1)),
         rate: max_rate as u64, // :212 `(uint64_t)masscan->max_rate`
         retries,
@@ -785,7 +783,7 @@ mod tests {
         let cur = t.i;
         let mut x = t.i.wrapping_add(u64::from(t.r).wrapping_mul(t.rate));
         t.r = t.r.wrapping_sub(1);
-        x %= t.range;
+        x %= t.range_div.d;
         if t.r == 0 {
             t.i = t.i.wrapping_add(t.increment);
             t.r = t.retries.wrapping_add(1);

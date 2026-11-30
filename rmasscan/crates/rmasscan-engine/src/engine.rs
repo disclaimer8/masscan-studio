@@ -30,9 +30,9 @@
 //! очереди кадров стека адаптера (`stack_out`) только на перекладывание готовых
 //! кадров; две эти блокировки никогда не держатся вместе.
 
+use rmasscan_core::fxhash::FxBuild;
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
-use rmasscan_core::fxhash::FxBuild;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -1104,8 +1104,6 @@ fn run_tx(
     // часам, что и throttle). Сбрасывается только после `Sent`; сон throttle
     // между кадрами в него не входит, потому что к нему окно уже закрыто.
     let mut stall_since: Option<u64> = None;
-    // Переиспользуемый буфер ссылок на кадры пачки: без него `collect()` аллоцировал бы Vec на каждую отправку.
-    let mut frame_refs: Vec<&[u8]> = Vec::new();
 
     // Только адаптер с адресом IPv6 отвечает на NS; у остальных (весь IPv4) путь не меняется. Ответы ARP только с
     // `arp_responder`.
@@ -1208,9 +1206,8 @@ fn run_tx(
                 let one: &[u8] = &probes[0].frame;
                 tx.send_batch(std::slice::from_ref(&one), shared.io_timeout)
             } else {
-                frame_refs.clear();
-                frame_refs.extend(probes.iter().map(|p| p.frame.as_slice()));
-                tx.send_batch(&frame_refs, shared.io_timeout)
+                let frames: Vec<&[u8]> = probes.iter().map(|p| p.frame.as_slice()).collect();
+                tx.send_batch(&frames, shared.io_timeout)
             };
             match result {
                 // Нарушение инварианта `TxBatch`: что именно ушло, неизвестно.

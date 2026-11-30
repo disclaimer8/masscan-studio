@@ -8,15 +8,9 @@ use std::hash::{BuildHasherDefault, Hasher};
 const K: u64 = 0x517c_c1b7_2722_0a95;
 
 /// FxHasher: состояние — один `u64`, обновляется на каждом 8-байтном слове.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct FxHasher {
     hash: u64,
-}
-
-impl Default for FxHasher {
-    fn default() -> Self {
-        FxHasher { hash: 0 }
-    }
 }
 
 impl FxHasher {
@@ -28,15 +22,14 @@ impl FxHasher {
 
 impl Hasher for FxHasher {
     #[inline]
-    fn write(&mut self, mut bytes: &[u8]) {
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            self.add_to_hash(u64::from_le_bytes(c.try_into().unwrap()));
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for c in chunks {
+            self.add_to_hash(u64::from_le_bytes(*c));
         }
-        bytes = chunks.remainder();
-        if !bytes.is_empty() {
+        if !rem.is_empty() {
             let mut buf = [0u8; 8];
-            buf[..bytes.len()].copy_from_slice(bytes);
+            buf[..rem.len()].copy_from_slice(rem);
             self.add_to_hash(u64::from_le_bytes(buf));
         }
     }
@@ -90,6 +83,10 @@ mod tests {
         for i in 0..100_000u64 {
             set.insert(h(&i.to_le_bytes()) & 0xFFFF);
         }
-        assert!(set.len() > 60_000, "poor low-bit distribution: {}", set.len());
+        assert!(
+            set.len() > 60_000,
+            "poor low-bit distribution: {}",
+            set.len()
+        );
     }
 }

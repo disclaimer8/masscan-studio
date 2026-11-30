@@ -21,12 +21,11 @@ fn be16(buf: &[u8], i: usize) -> u32 {
 #[inline(always)]
 fn sum_be_words(buf: &[u8]) -> u64 {
     let mut sum = 0u64;
-    let mut chunks = buf.chunks_exact(8);
-    for c in &mut chunks {
-        let w = u64::from_le_bytes(c.try_into().unwrap()).swap_bytes();
+    let (chunks, rem) = buf.as_chunks::<8>();
+    for c in chunks {
+        let w = u64::from_le_bytes(*c).swap_bytes();
         sum += (w & 0xFFFF) + ((w >> 16) & 0xFFFF) + ((w >> 32) & 0xFFFF) + (w >> 48);
     }
-    let rem = chunks.remainder();
     let (pairs, rest) = rem.as_chunks::<2>();
     for c in pairs {
         sum += u64::from(u16::from_be_bytes(*c));

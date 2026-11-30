@@ -41,15 +41,14 @@ fn siphash24_fixed<const N: usize>(data: &[u8; N], k0: u64, k1: u64) -> u64 {
         k0 ^ 0x6c79_6765_6e65_7261,
         k1 ^ 0x7465_6462_7974_6573,
     ];
-    let mut chunks = data.chunks_exact(8);
-    for c in &mut chunks {
-        let m = u64::from_le_bytes(c.try_into().unwrap());
+    let (chunks, rem) = data.as_chunks::<8>();
+    for c in chunks {
+        let m = u64::from_le_bytes(*c);
         v[3] ^= m;
         sip_round(&mut v);
         sip_round(&mut v);
         v[0] ^= m;
     }
-    let rem = chunks.remainder();
     let mut last = (N as u64) << 56;
     for (i, &b) in rem.iter().enumerate() {
         last |= u64::from(b) << (8 * i);

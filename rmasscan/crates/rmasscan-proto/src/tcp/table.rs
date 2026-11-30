@@ -12,8 +12,8 @@
 //! Единственный срок вне сетки 2 с это TIME_WAIT (FIN + 5 с): там C сравнивает целые секунды по фазе своих часов, и
 //! RST или тихое уничтожение у него различаются в окне короче секунды; здесь проверка по микросекундам, детерминирована.
 
-use std::collections::{BTreeMap, HashMap};
 use rmasscan_core::fxhash::FxBuild;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 

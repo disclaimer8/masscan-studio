@@ -30,6 +30,7 @@
 //! очереди кадров стека адаптера (`stack_out`) только на перекладывание готовых
 //! кадров; две эти блокировки никогда не держатся вместе.
 
+use rmasscan_core::fxhash::FxBuild;
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -234,7 +235,7 @@ type DedupKey = (u32, u16, u32, u16, u8, u8, Option<(u128, u128)>);
 #[derive(Debug)]
 pub struct DedupCache {
     cap: usize,
-    set: HashSet<DedupKey>,
+    set: HashSet<DedupKey, FxBuild>,
     order: VecDeque<DedupKey>,
 }
 
@@ -243,7 +244,7 @@ impl DedupCache {
         let cap = capacity.clamp(1, MAX_DEDUP_ENTRIES);
         Self {
             cap,
-            set: HashSet::new(),
+            set: HashSet::with_hasher(FxBuild::default()),
             order: VecDeque::new(),
         }
     }

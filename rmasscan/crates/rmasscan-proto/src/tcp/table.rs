@@ -12,6 +12,7 @@
 //! Единственный срок вне сетки 2 с это TIME_WAIT (FIN + 5 с): там C сравнивает целые секунды по фазе своих часов, и
 //! RST или тихое уничтожение у него различаются в окне короче секунды; здесь проверка по микросекундам, детерминирована.
 
+use rmasscan_core::fxhash::FxBuild;
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
@@ -39,7 +40,7 @@ pub(crate) struct Conn {
 
 /// Таблица соединений.
 pub(crate) struct Table {
-    conns: HashMap<ConnKey, Conn>,
+    conns: HashMap<ConnKey, Conn, FxBuild>,
     /// `(срок, номер) -> ключ`: ровно одна запись на живое соединение.
     timers: BTreeMap<(u64, u64), ConnKey>,
     sessions: Arc<dyn Sessions>,
@@ -64,7 +65,7 @@ impl Table {
         source: SourceRanges,
     ) -> Table {
         Table {
-            conns: HashMap::new(),
+            conns: HashMap::with_hasher(FxBuild::default()),
             timers: BTreeMap::new(),
             sessions,
             lifetime_secs,

@@ -15,7 +15,7 @@
 //!   сохраняет все алгоритмы этапа 1 (retries, shard), с остановкой через
 //!   [`ControlFlow`].
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -896,7 +896,8 @@ impl ReadyPlan {
             plan: self.clone(),
             nic_index: nic_index as usize,
             stream,
-            loaded: VecDeque::new(),
+            loaded: Vec::new(),
+            head: 0,
             spare: Vec::new(),
             ended: false,
             failed: None,
@@ -919,8 +920,12 @@ pub struct ProbeCursor {
     /// лежат в упреждении потока: следующий индекс и конец прохода спрашиваются у потока
     /// ([`Shuffled::peek_index`], [`Shuffled::end`]), не у внутреннего итератора.
     stream: Shuffled<TransmitIndices>,
-    /// Загруженные, ещё не подтверждённые probe, по порядку индексов.
-    loaded: VecDeque<Probe>,
+    /// Загруженные, ещё не подтверждённые probe, по порядку индексов. Хранится как `Vec` с головой `head` вместо
+    /// `VecDeque`, чтобы `preload` отдавал срез без `make_contiguous` (он копирует буфер при wrap-around на каждой
+    /// пачке). Сжатие — амортизированное: `drain(..head)` только когда голова перевалила за половину.
+    loaded: Vec<Probe>,
+    /// Индекс в `loaded` первого неподтверждённого probe.
+    head: usize,
     /// Подтверждённые probe с их буферами кадров: `load_one` берёт отсюда, а не заводит новый `Vec` на зонд. `fill` и
     /// `fill_v6` перезаписывают все поля `Probe`, `build_*` начинают с `out.clear()`, поэтому прежнее содержимое не видно.
     spare: Vec<Probe>,
@@ -964,7 +969,7 @@ impl ProbeCursor {
     /// Ставит `position` по внешнему индексу: голова загруженных, иначе
     /// следующий `i` потока (с упреждением), иначе `end` потока (`effective_end`: позиция после последнего кадра).
     fn refresh_position(&mut self) {
-        self.position = match self.loaded.front() {
+        self.position = match self.loaded.get(self.head) {
             Some(p) => p.index,
             None => self
                 .stream
@@ -1007,7 +1012,7 @@ impl ProbeCursor {
                     // Only L2 destination bytes change; cookies and IP/TCP checksums stay intact.
                     p.frame[..6].copy_from_slice(&destinations[&ip]);
                 }
-                self.loaded.push_back(p);
+                self.loaded.push(p);
                 true
             }
             Err(e) => {
@@ -1044,7 +1049,7 @@ impl ProbeCursor {
         let e = self.plan.effective();
         if !e.infinite()
             || self.failed.is_some()
-            || !self.loaded.is_empty()
+            || self.head < self.loaded.len()
             || self.stream.peek_index().is_some()
         {
             return false;
@@ -1085,10 +1090,10 @@ impl ProbeCursor {
     /// Текущий неподтверждённый probe; повторный вызов не продвигает.
     /// `None` в конце диапазона.
     pub fn current(&mut self) -> Option<&Probe> {
-        if self.loaded.is_empty() {
+        if self.head == self.loaded.len() {
             self.load_one();
         }
-        self.loaded.front()
+        self.loaded.get(self.head)
     }
 
     /// Загружает до `n` ещё не подтверждённых probe (начиная с текущего) и
@@ -1096,9 +1101,9 @@ impl ProbeCursor {
     /// отдаёт те же probe. Короче `n` только в конце диапазона.
     /// Вызывающий ограничивает `n` (движок: `MAX_TX_BATCH`): внутреннего предела нет.
     pub fn preload(&mut self, n: usize) -> &[Probe] {
-        while self.loaded.len() < n && self.load_one() {}
-        let slice = self.loaded.make_contiguous();
-        &slice[..n.min(slice.len())]
+        while self.loaded.len() - self.head < n && self.load_one() {}
+        let avail = self.loaded.len() - self.head;
+        &self.loaded[self.head..self.head + n.min(avail)]
     }
 
     /// Подтверждает ровно один успешно отправленный текущий probe. В конце
@@ -1113,13 +1118,23 @@ impl ProbeCursor {
     /// числа загруженных это ошибка вызывающего (debug assert); в release
     /// подтверждается столько, сколько загружено.
     pub fn advance_sent_n(&mut self, k: usize) {
+        let avail = self.loaded.len() - self.head;
         debug_assert!(
-            k <= self.loaded.len(),
+            k <= avail,
             "advance_sent_n({k}) beyond the {} loaded probes",
-            self.loaded.len()
+            avail
         );
-        let k = k.min(self.loaded.len());
-        self.spare.extend(self.loaded.drain(..k));
+        let k = k.min(avail);
+        self.head += k;
+        if self.head == self.loaded.len() {
+            // Все подтверждены: буферы кадров уходят в spare, сам Vec очищается.
+            self.spare.append(&mut self.loaded);
+            self.head = 0;
+        } else if self.head * 2 >= self.loaded.len() {
+            // Амортизированное сжатие: drain сдвигает хвост на место головы один раз на ~len/2 подтверждений.
+            self.spare.extend(self.loaded.drain(..self.head));
+            self.head = 0;
+        }
         self.refresh_position();
     }
 

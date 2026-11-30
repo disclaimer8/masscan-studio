@@ -47,6 +47,9 @@ pub struct BlackRock {
     rounds: u32,
     seed: u64,
     range: u64,
+    /// Кэш масок раундов: `masks[j] = round_mask(seed, j)` для `j` в `1..=rounds`, остальное 0.
+    /// Считается один раз в конструкторе: в горячем цикле `round_mask` на каждый раунд не перевычисляется.
+    masks: [u64; 64],
 }
 
 impl BlackRock {
@@ -76,12 +79,17 @@ impl BlackRock {
         while a.wrapping_mul(b) <= range {
             b = b.wrapping_add(1);
         }
+        let mut masks = [0u64; 64];
+        for (j, mask) in masks.iter_mut().enumerate().skip(1).take(rounds as usize) {
+            *mask = round_mask(seed, j as u64);
+        }
         Ok(BlackRock {
             a,
             b,
             rounds,
             seed,
             range,
+            masks,
         })
     }
 
@@ -96,9 +104,9 @@ impl BlackRock {
 
     /// `blackrock_shuffle`, :268 (cycle-walking).
     pub fn shuffle(&self, m: u64) -> u64 {
-        let mut c = encrypt(self.rounds, self.a, self.b, m, self.seed);
+        let mut c = encrypt_with(&self.masks, self.rounds, self.a, self.b, m);
         while c >= self.range {
-            c = encrypt(self.rounds, self.a, self.b, c, self.seed);
+            c = encrypt_with(&self.masks, self.rounds, self.a, self.b, c);
         }
         c
     }
@@ -124,10 +132,10 @@ impl BlackRock {
             (self.a, self.b),
             "divisors of another BlackRock"
         );
-        let mut c = encrypt_lanes(self.rounds, d, m, self.seed);
+        let mut c = encrypt_lanes(self.rounds, &self.masks, d, m);
         for x in &mut c {
             while *x >= self.range {
-                *x = encrypt(self.rounds, self.a, self.b, *x, self.seed);
+                *x = encrypt_with(&self.masks, self.rounds, self.a, self.b, *x);
             }
         }
         c
@@ -151,13 +159,13 @@ impl BlackRock {
     /// `h + 2` шагов это ловят. Индексы `m < range` всегда завершаются.
     pub fn shuffle_bounded(&self, m: u64) -> Option<u64> {
         let h = self.domain().saturating_sub(self.range);
-        let mut c = encrypt(self.rounds, self.a, self.b, m, self.seed);
+        let mut c = encrypt_with(&self.masks, self.rounds, self.a, self.b, m);
         let mut steps = 0u64;
         while c >= self.range {
             if steps > h.saturating_add(1) {
                 return None;
             }
-            c = encrypt(self.rounds, self.a, self.b, c, self.seed);
+            c = encrypt_with(&self.masks, self.rounds, self.a, self.b, c);
             steps += 1;
         }
         Some(c)
@@ -165,9 +173,9 @@ impl BlackRock {
 
     /// `blackrock_unshuffle`, :282.
     pub fn unshuffle(&self, m: u64) -> u64 {
-        let mut c = unencrypt(self.rounds, self.a, self.b, m, self.seed);
+        let mut c = unencrypt_with(&self.masks, self.rounds, self.a, self.b, m);
         while c >= self.range {
-            c = unencrypt(self.rounds, self.a, self.b, c, self.seed);
+            c = unencrypt_with(&self.masks, self.rounds, self.a, self.b, c);
         }
         c
     }
@@ -185,8 +193,9 @@ pub(crate) struct Divisors {
 /// - иначе `m = floor(2^(64+l) / d)`, `rem = 2^(64+l) mod d` (в u128). При `d - rem < 2^l` ([`DIV_MUL`])
 ///   `magic = m + 1` и `q = mulhi(magic, n) >> l`; иначе ([`DIV_ADD`]) множитель 65-битный, `2^64 + magic` с
 ///   `magic = 2m + 1` по модулю 2^64 (+1, если `2*rem >= d`), и `t = mulhi(magic, n)`, `q = (((n - t) >> 1) + t) >> l`.
-struct InvariantDiv {
-    d: u64,
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InvariantDiv {
+    pub(crate) d: u64,
     magic: u64,
     shift: u32,
     kind: u8,
@@ -206,7 +215,7 @@ fn mulhi(a: u64, b: u64) -> u64 {
 
 impl InvariantDiv {
     /// Паникует при `d == 0`.
-    fn new(d: u64) -> Self {
+    pub(crate) fn new(d: u64) -> Self {
         assert!(d != 0, "InvariantDiv: zero divisor");
         let l = d.ilog2();
         if d.is_power_of_two() {
@@ -243,7 +252,7 @@ impl InvariantDiv {
 
     /// `n / d`.
     #[inline]
-    fn div(&self, n: u64) -> u64 {
+    pub(crate) fn div(&self, n: u64) -> u64 {
         match self.kind {
             DIV_SHIFT => n >> self.shift,
             DIV_MUL => mulhi(self.magic, n) >> self.shift,
@@ -257,7 +266,7 @@ impl InvariantDiv {
 
     /// `n % d`.
     #[inline]
-    fn rem(&self, n: u64) -> u64 {
+    pub(crate) fn rem(&self, n: u64) -> u64 {
         n - self.div(n) * self.d
     }
 }
@@ -285,12 +294,13 @@ fn sbox_mix(x: u64) -> u64 {
     r0 ^ r1 ^ r2.wrapping_shl(23) ^ r3.wrapping_shl(33)
 }
 
-/// `ENCRYPT`, crypto-blackrock.c:192.
-fn encrypt(r: u32, a: u64, b: u64, m: u64, seed: u64) -> u64 {
+/// `ENCRYPT` с предвычисленными масками раундов, crypto-blackrock.c:192.
+/// `masks[j]` обязан быть равен `round_mask(seed, j)` для `j` в `1..=r`.
+fn encrypt_with(masks: &[u64; 64], r: u32, a: u64, b: u64, m: u64) -> u64 {
     let mut l = m % a;
     let mut rr = m / a;
     for j in 1..=r {
-        let t = l.wrapping_add(sbox_mix(rr ^ round_mask(seed, j as u64)));
+        let t = l.wrapping_add(sbox_mix(rr ^ masks[j as usize]));
         let tmp = if j & 1 != 0 { t % a } else { t % b };
         l = rr;
         rr = tmp;
@@ -302,10 +312,20 @@ fn encrypt(r: u32, a: u64, b: u64, m: u64, seed: u64) -> u64 {
     }
 }
 
+/// `ENCRYPT` с масками, вычисленными на месте (для тестов и холодного пути).
+#[cfg(test)]
+fn encrypt(r: u32, a: u64, b: u64, m: u64, seed: u64) -> u64 {
+    let mut masks = [0u64; 64];
+    for (j, mask) in masks.iter_mut().enumerate().skip(1).take(r as usize) {
+        *mask = round_mask(seed, j as u64);
+    }
+    encrypt_with(&masks, r, a, b, m)
+}
+
 /// `encrypt` для `K` индексов сразу: те же раунды, но каждый раунд проходит все дорожки, а маска раунда
-/// считается один раз на пачку; `/ a`, `% a` и `% b` идут через делители `d` (`a == d.a.d`, `b == d.b.d`). Дорожки
-/// друг от друга не зависят, результат каждой равен `encrypt` её индекса.
-fn encrypt_lanes<const K: usize>(r: u32, d: &Divisors, m: [u64; K], seed: u64) -> [u64; K] {
+/// берётся из кэша; `/ a`, `% a` и `% b` идут через делители `d` (`a == d.a.d`, `b == d.b.d`). Дорожки
+/// друг от друга не зависят, результат каждой равен `encrypt_with` её индекса.
+fn encrypt_lanes<const K: usize>(r: u32, masks: &[u64; 64], d: &Divisors, m: [u64; K]) -> [u64; K] {
     let a = d.a.d;
     let mut l = [0u64; K];
     let mut rr = [0u64; K];
@@ -315,7 +335,7 @@ fn encrypt_lanes<const K: usize>(r: u32, d: &Divisors, m: [u64; K], seed: u64) -
         *rk = q;
     }
     for j in 1..=r {
-        let mask = round_mask(seed, u64::from(j));
+        let mask = masks[j as usize];
         let modulus = if j & 1 != 0 { &d.a } else { &d.b };
         for (lk, rk) in l.iter_mut().zip(rr.iter_mut()) {
             let t = lk.wrapping_add(sbox_mix(*rk ^ mask));
@@ -334,8 +354,8 @@ fn encrypt_lanes<const K: usize>(r: u32, d: &Divisors, m: [u64; K], seed: u64) -
     out
 }
 
-/// `UNENCRYPT`, crypto-blackrock.c:220.
-fn unencrypt(r: u32, a: u64, b: u64, m: u64, seed: u64) -> u64 {
+/// `UNENCRYPT` с предвычисленными масками, crypto-blackrock.c:220.
+fn unencrypt_with(masks: &[u64; 64], r: u32, a: u64, b: u64, m: u64) -> u64 {
     let (mut l, mut rr);
     if r & 1 != 0 {
         rr = m % a;
@@ -346,7 +366,7 @@ fn unencrypt(r: u32, a: u64, b: u64, m: u64, seed: u64) -> u64 {
     }
     for j in (1..=r).rev() {
         let modulus = if j & 1 != 0 { a } else { b };
-        let mut tmp = sbox_mix(l ^ round_mask(seed, j as u64));
+        let mut tmp = sbox_mix(l ^ masks[j as usize]);
         if tmp > rr {
             tmp -= rr;
             tmp = modulus - (tmp % modulus);
@@ -360,6 +380,16 @@ fn unencrypt(r: u32, a: u64, b: u64, m: u64, seed: u64) -> u64 {
         l = tmp;
     }
     a.wrapping_mul(rr).wrapping_add(l)
+}
+
+/// `UNENCRYPT` с масками, вычисленными на месте (для тестов и холодного пути).
+#[allow(dead_code)]
+fn unencrypt(r: u32, a: u64, b: u64, m: u64, seed: u64) -> u64 {
+    let mut masks = [0u64; 64];
+    for (j, mask) in masks.iter_mut().enumerate().skip(1).take(r as usize) {
+        *mask = round_mask(seed, j as u64);
+    }
+    unencrypt_with(&masks, r, a, b, m)
 }
 
 #[cfg(test)]

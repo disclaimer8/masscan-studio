@@ -9,6 +9,7 @@ mod bytes;
 pub mod checksum;
 pub mod config;
 pub mod cookie;
+pub mod fxhash;
 pub mod massip;
 pub mod ndp;
 pub mod packet;

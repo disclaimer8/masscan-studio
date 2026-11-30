@@ -1607,6 +1607,81 @@ mod udp_and_unreachable {
         let r = reply_to(link, &echo_plan, &with_sums(ip)).unwrap().unwrap();
         assert_eq!((r.ip_proto, r.status), (1, PortStatus::Open));
     }
+
+    /// Регрессионные блобы `icmp_selftest` (proto-icmp.c:57-92) байт-в-байт как цитаты ICMP 3/3:
+    /// короткий пакет (bug 1) и порядок сдвига `px` (bug 2). План собран под адреса блоба C:
+    /// источник цитаты — наш `10.0.0.1:1600`, цель — `192.0.2.1` `U:53`.
+    #[test]
+    fn icmp_selftest_c_blobs() {
+        // bug 1: длина надута на 16 (+ вместо -8 в handle_icmp); 16 байт обязаны отвергаться.
+        const SHORT_BLOB: [u8; 16] = [
+            0x45, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x00, 0x40, 0x11, 0x00, 0x00, 0x0a, 0x00,
+            0x00, 0x01,
+        ];
+        // bug 2: px сдвинут до уменьшения длины, старший байт порта источника 0x06 как ложный IHL.
+        const BLOB: [u8; 24] = [
+            0x45, 0x00, 0x00, 0x1c, 0x00, 0x00, 0x00, 0x00, 0x40, 0x11, 0x00, 0x00, 0x0a, 0x00,
+            0x00, 0x01, 0xc0, 0x00, 0x02, 0x01, 0x06, 0x40, 0x00, 0x35,
+        ];
+        let link = LinkType::Ethernet;
+        let mut m = MassIp::new();
+        add_target_string(m.ipv4_mut(), "192.0.2.1").unwrap();
+        parse_ports(m.ports_mut(), "U:53").unwrap();
+        let cfg = ScanConfig {
+            targets: m,
+            seed: SEED,
+            max_rate: 100.0,
+            ..ScanConfig::default()
+        };
+        let eff = validate(&cfg, Operation::Scan).unwrap();
+        let plan = ReadyPlan::new_cli(
+            eff,
+            vec![NicBinding::from(AdapterBinding {
+                interface_id: "t0".into(),
+                link_type: link,
+                source_ipv4: 0x0a00_0001,
+                source_mac: MAC_ME,
+                next_hop_mac: MAC_NH,
+                source_ports: (1600, 1600),
+            })],
+        )
+        .unwrap();
+        // Внешний ICMP 3/3 от маршрутизатора к нам (10.0.0.1), как `unreachable`, но адресат — источник блоба.
+        let wrap_blob = |quote: &[u8]| -> Vec<u8> {
+            let mut icmp = vec![3, 3, 0, 0, 0, 0, 0, 0];
+            icmp.extend_from_slice(quote);
+            let x = rfc1071(&[&icmp]);
+            icmp[2..4].copy_from_slice(&x.to_be_bytes());
+            let mut ip = vec![0u8; 20];
+            ip[0] = 0x45;
+            ip[2..4].copy_from_slice(&((20 + icmp.len()) as u16).to_be_bytes());
+            ip[8] = 250;
+            ip[9] = 1;
+            ip[12..16].copy_from_slice(&0x0a00_00feu32.to_be_bytes());
+            ip[16..20].copy_from_slice(&0x0a00_0001u32.to_be_bytes());
+            ip.extend_from_slice(&icmp);
+            with_sums(ip)
+        };
+        // bug 1: цитата короче 24 байт — в C `-1`; здесь нет ответа и нет ошибки.
+        assert_eq!(reply_to(link, &plan, &wrap_blob(&SHORT_BLOB)), Ok(None));
+        // bug 2: порты берутся после IHL цитаты: 1600 -> 53, порт закрыт (в C `err 0`, те же порты).
+        let r = reply_to(link, &plan, &wrap_blob(&BLOB)).unwrap().unwrap();
+        assert_eq!(
+            r,
+            Reply {
+                remote_ip: 0xc000_0201,
+                remote_port: 53,
+                local_ip: 0x0a00_0001,
+                local_port: 1600,
+                status: PortStatus::Closed,
+                tcp_flags: 0,
+                ttl: 250,
+                ip_proto: 17,
+                mac: None,
+                ip6: None,
+            }
+        );
+    }
 }
 
 /// SCTP (Задача 5): приём `INIT-ACK` (Open) и `ABORT` (Closed) по verification tag (`handle_sctp`, proto-sctp.c:137-189).

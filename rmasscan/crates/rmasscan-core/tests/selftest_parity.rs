@@ -410,13 +410,17 @@ const PARITY: &[Entry] = &[
         c_test: "icmp_selftest",
         main_c_line: 1851,
         c_def: "proto-icmp.c:57",
-        status: Partial,
-        rust: &[(
-            "tests/receive.rs",
-            "icmp_port_unreachable_marks_closed_across_protocols",
-        )],
-        reason: "Разбор ICMP 3/3 (parse_port_unreachable) и echo покрыты тестами receive; два регрессионных \
-                 блоба C (короткий пакет и порядок px) как отдельные векторы не воспроизведены.",
+        status: Ported,
+        rust: &[
+            (
+                "tests/receive.rs",
+                "icmp_port_unreachable_marks_closed_across_protocols",
+            ),
+            ("tests/receive.rs", "icmp_selftest_c_blobs"),
+        ],
+        reason: "Разбор ICMP 3/3 (parse_port_unreachable) и echo покрыты тестами receive; оба регрессионных \
+                 блоба C (короткий пакет и порядок px) воспроизведены байт-в-байт отдельными векторами \
+                 на кадровом уровне (план под адреса блоба, строгие проверки приёмника жёстче C).",
     },
 ];
 

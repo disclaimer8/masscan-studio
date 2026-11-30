@@ -34,7 +34,7 @@ libc.workspace = true
 # build.rs и без import-библиотек Npcap (системные DLL, Rust raw-dylib). Это
 # решение плана вместо libloading. Версия уже в Cargo.lock через другие crates.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", default-features = false, features = [
+windows-sys = { version = "=0.101.0", default-features = false, features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
@@ -54,7 +54,7 @@ windows-sys = { version = "=0.61.2", default-features = false, features = [
 # Только живые тесты: проверка MAC лабораторного NIC (GetAdaptersAddresses) до
 # любой отправки. Тот же windows-sys, дополнительные модули не входят в продукт.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "=0.61.2", default-features = false, features = [
+windows-sys = { version = "=0.101.0", default-features = false, features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",

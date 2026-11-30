@@ -1,0 +1,14 @@
+{
+  "binaries": [
+    {
+      "path": "$HOME/winvm/lab/bin/rmasscan-lab",
+      "sha256": "940e6ee81aca00f9160424c268405dda8788ecba8591480d83a904cc26806d60",
+      "size": 8553552
+    }
+  ],
+  "built_utc": 1795992372.4951098,
+  "commit": "6c172c5a07b7e07bef5d5a041866368c5bb48405",
+  "kind": "rmasscan-lab-deploy",
+  "schema": 1,
+  "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+}

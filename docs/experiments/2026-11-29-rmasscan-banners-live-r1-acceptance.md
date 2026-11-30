@@ -53,6 +53,24 @@ run-id `m1`), статус sealed, `raw_run_allowed: true`. `macos-suite --plan 
 (manifest, reference, mb01_banners). Evidence: `macos/` в raw-каталоге.
 Бинарники собраны из чистого дерева `fdc37463` на этом Маке.
 
+## Окно Windows (2026-11-30)
+
+Стенд `n2` на `home-pc` (Windows 11 VM, лабораторный NIC cold-plugged на
+TAP `wvt-n2`, пир — netns `wvp-n2`), `vm-lab status` ok, `raw_run_allowed: true`.
+`windows-suite --plan banners` (кейс `wb01_banners`: TCP-баннеры CLI, слушатели
+сценариев на 22, 80, 443; референс — Linux-окно выше), код под тестом
+`6c172c5a`, гостевой `rmasscan.exe` собран из того же коммита (статический CRT).
+`windows-verify` — **overall PASS** (manifest, reference, wb01_banners);
+свидетель изоляции `eno1` чистый (0 captured / 0 received). Evidence:
+`windows/` в raw-каталоге; копия в репозитории пересудена тем же
+верификатором с тем же вердиктом.
+
+Предыдущая попытка того же прогона абортнулась интерлоком свидетеля `eno1`
+(`received=2, captured=0` при полностью отработавшем скане и чистом
+`status-post`); контрольный захват `eno1` без скана дал 0/0, принятый прогон
+расхождения не воспроизвёл. Аборт не импортирован; природа двух сосчитанных,
+но не записанных пакетов не установлена.
+
 ## Что это доказывает и что нет
 
 - Доказано живьём против C-оракула на проводе: TLS-баннеры IPv4 и IPv6
@@ -60,7 +78,8 @@ run-id `m1`), статус sealed, `raw_run_allowed: true`. `macos-suite --plan 
   heartbleed-зонд, плюс регрессии всех прежних кейсов окна (UDP, TCP,
   teardown, noreset x2, stateless RST, resolve ARP/NDP, quiet timers).
   На macOS живьём: TCP-баннеры CLI на запечатанной паре feth сверены с
-  записями C Linux-референса.
-- Не доказано: SMB живьём (в Linux-окне нет SMB-кейса, в macOS-кейсе только
-  HTTP/SSH; 4d по-прежнему только golden), окно Windows VM (стенд `n2`),
-  физические NIC на всех ОС.
+  записями C Linux-референса. На Windows живьём: TCP-баннеры CLI (SSH, HTTP,
+  TLS с X.509, два TLS-соединения) на запечатанном VM-стенде сверены с тем
+  же референсом, свидетель `eno1` подтвердил изоляцию от LAN хоста.
+- Не доказано: SMB живьём (ни в одном окне нет SMB-кейса; 4d по-прежнему
+  только golden), физические NIC на всех ОС.

@@ -171,7 +171,7 @@ pub fn join_within(h: EngineHandle, limit: Duration) -> Outcome {
 
 use rmasscan_core::receive::Reply;
 use rmasscan_engine::fake::RxStep;
-use rmasscan_engine::io::{AdapterPair, IoError, SendStatus, Tx, TxBatch};
+use rmasscan_engine::io::{AdapterPair, IoError, SendStatus, Tx, TxBatch, TxBatchError};
 use rmasscan_engine::{CancelHandle, Checkpoint, StartError};
 use std::sync::OnceLock;
 
@@ -225,7 +225,7 @@ impl Tx for PauseTx {
     /// Режет пачку ровно на границе `at`: префикс уходит во внутренний адаптер,
     /// следующий кадр это та самая попытка, которую одиночный путь отвечает
     /// `WouldBlockUnsent` (и считает для паузы).
-    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, IoError> {
+    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, TxBatchError> {
         let room = self.at.saturating_sub(self.sent);
         if room == 0 {
             return Ok(TxBatch {

@@ -1259,7 +1259,23 @@ fn run_tx(
                     }
                 }
                 Err(e) => {
-                    shared.fail(FailReason::TxError(e.message));
+                    // Нарушение инварианта `TxBatchError`: при фатальном сбое не могли
+                    // уйти все `n` кадров (и тем более больше `n`).
+                    if e.sent >= n {
+                        shared.fail(FailReason::TxUncertain);
+                        break 'run END_HALTED;
+                    }
+                    if e.sent > 0 {
+                        // Принятый до сбоя префикс засчитывается в курсор и счётчики;
+                        // ошибка сразу завершает скан без сна и без окна гонки с Pause/Stop.
+                        let last = probes[e.sent - 1].index;
+                        cursor.advance_sent_n(e.sent);
+                        mid_burst.set(cursor.position() == last);
+                        my_sent += e.sent as u64;
+                        shared.sent.fetch_add(e.sent as u64, Ordering::AcqRel);
+                        shared.positions[idx].store(cursor.position(), Ordering::Release);
+                    }
+                    shared.fail(FailReason::TxError(e.error.message));
                     break 'run END_HALTED;
                 }
             }

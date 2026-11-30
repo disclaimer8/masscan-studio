@@ -64,7 +64,9 @@ use rmasscan_core::packet::LinkType;
 use rmasscan_core::probe::{AdapterBinding, ReadyPlan};
 use rmasscan_core::receive::{PortStatus, Reply};
 use rmasscan_core::targets::{add_target_string, parse_ports};
-use rmasscan_engine::io::{AdapterPair, IoError, Rx, RxHealth, SendStatus, Tx, TxBatch};
+use rmasscan_engine::io::{
+    AdapterPair, IoError, Rx, RxHealth, SendStatus, Tx, TxBatch, TxBatchError,
+};
 use rmasscan_engine::{
     CancelHandle, Checkpoint, ENGINE_ALGORITHM_VERSION, Engine, EngineOptions, Event, Reason,
     job_digest,
@@ -488,7 +490,7 @@ impl Tx for HarnessTx {
 
     /// Режет пачку ровно на `pause_after`: префикс уходит во внутренний
     /// адаптер, кадр N+1 не пропускается (как в одиночном пути).
-    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, IoError> {
+    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, TxBatchError> {
         self.note_tid();
         let room = self.pause_after.map_or(usize::MAX, |p| {
             usize::try_from(p.saturating_sub(self.sent)).unwrap_or(usize::MAX)
@@ -500,7 +502,13 @@ impl Tx for HarnessTx {
             });
         }
         let take = frames.len().min(room);
-        let r = self.inner.send_batch(&frames[..take], timeout)?;
+        let r = match self.inner.send_batch(&frames[..take], timeout) {
+            Ok(r) => r,
+            Err(e) => {
+                self.record(e.sent as u64);
+                return Err(e);
+            }
+        };
         self.record(r.sent as u64);
         if r.rest == SendStatus::Sent && take < frames.len() {
             return Ok(TxBatch {

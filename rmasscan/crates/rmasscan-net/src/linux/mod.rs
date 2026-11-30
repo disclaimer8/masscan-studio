@@ -22,7 +22,9 @@ use rmasscan_core::packet::LinkType;
 use rmasscan_core::probe::AdapterBinding;
 #[cfg(target_os = "linux")]
 use rmasscan_engine::AdapterPair;
-use rmasscan_engine::{IoError, MAX_IO_TIMEOUT, Rx, RxHealth, SendStatus, Tx, TxBatch};
+use rmasscan_engine::{
+    IoError, MAX_IO_TIMEOUT, Rx, RxHealth, SendStatus, Tx, TxBatch, TxBatchError,
+};
 
 #[cfg(target_os = "linux")]
 use crate::OpenedAdapter;
@@ -165,25 +167,17 @@ impl Deadline {
 ///
 /// Пачка (`send_batch`, P1): до [`TX_BATCH_FRAMES`] кадров одним `sendmmsg`, с одним дедлайном на весь вызов; каждый
 /// кадр получает ровно исход одиночного `send` на том же кадре (тексты, счётчики, повторы EAGAIN/EINTR/`ENOBUFS`).
-/// Фатальная ошибка после принятого префикса закрывает fd, префикс засчитывается (`TxBatch { sent: i, rest:
-/// WouldBlockUnsent }`), а её текст ждёт в `deferred`: следующий вызов (`send` или `send_batch`) сразу возвращает его
-/// как `Err`, без системного вызова и без нового счёта, как вернул бы одиночный путь на этом кадре; после него —
-/// «adapter closed…».
+/// Фатальная ошибка (в том числе после принятого префикса) закрывает fd и сразу возвращается как
+/// `Err(TxBatchError { sent, error })`: движок засчитывает префикс в курсор/checkpoint и завершает скан с
+/// `FailReason::TxError`, без отложенного состояния, сна и гонки с Pause/Stop.
 ///
 /// `ENOBUFS` (P3): кадр не принят и не ушёл; пауза до [`EINTR_BACKOFF_MAX`] и повтор до дедлайна вызова, затем
 /// `WouldBlockUnsent`, fd открыт. TX-сокет обходит qdisc (`PACKET_QDISC_BYPASS`), поэтому отбросов qdisc нет, и
 /// `ENOBUFS` приходит от драйвера: занята его очередь передачи (у veth — переполнена очередь приёма пира) или ядру не
 /// хватило памяти на кадр. Если обход не включился, `ENOBUFS` отбросившей кадр qdisc обрабатывается так же.
-///
-/// Известное ограничение (исправление — фаза 2, движок): если Pause или Stop приходит в ту 1 мс, что движок спит после
-/// `WouldBlockUnsent`, следующим вызовом оказывается `send` из linger или стека (`flush_replies`, `send_stack_frames`),
-/// а движок игнорирует его `Err`: запуск кончается `Paused`/`Stopped` вместо `Failed(TxError)`, текст теряется.
-/// Checkpoint при этом верен: принят ровно префикс.
 pub(crate) struct TxHalf<I: PacketIo> {
     io: Option<I>,
     counters: Arc<Counters>,
-    /// Текст фатальной ошибки, случившейся в пачке после принятого префикса: отдаётся следующим вызовом.
-    deferred: Option<String>,
 }
 
 enum TxStep {
@@ -204,7 +198,6 @@ impl<I: PacketIo> TxHalf<I> {
         Self {
             io: Some(io),
             counters,
-            deferred: None,
         }
     }
 
@@ -298,9 +291,6 @@ impl<I: PacketIo> TxHalf<I> {
 
 impl<I: PacketIo> Tx for TxHalf<I> {
     fn send(&mut self, frame: &[u8], timeout: Duration) -> Result<SendStatus, IoError> {
-        if let Some(msg) = self.deferred.take() {
-            return Err(IoError::new(msg));
-        }
         let deadline = Deadline::new(timeout);
         let Some(io) = self.io.as_mut() else {
             return Err(closed_error());
@@ -327,22 +317,18 @@ impl<I: PacketIo> Tx for TxHalf<I> {
         TX_BATCH_FRAMES
     }
 
-    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, IoError> {
+    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, TxBatchError> {
         use std::sync::atomic::Ordering::Relaxed;
-        if let Some(msg) = self.deferred.take() {
-            return Err(IoError::new(msg));
-        }
         // Тексты Windows (`windows::adapter`): движок таких пачек не предлагает.
         if frames.is_empty() {
-            return Err(IoError::new(
-                "send_batch called with no frames; nothing was sent",
-            ));
+            return Err(IoError::new("send_batch called with no frames; nothing was sent").into());
         }
         if frames.len() > TX_BATCH_FRAMES {
             return Err(IoError::new(format!(
                 "send_batch called with {} frames, more than {TX_BATCH_FRAMES}; nothing was sent",
                 frames.len()
-            )));
+            ))
+            .into());
         }
         if let [one] = frames {
             // Один кадр: прежний одиночный путь, без пачки и без её счёта.
@@ -355,7 +341,7 @@ impl<I: PacketIo> Tx for TxHalf<I> {
         // Один дедлайн на весь вызов: контракт движка для `max_batch() > 1`.
         let deadline = Deadline::new(timeout);
         let Some(io) = self.io.as_mut() else {
-            return Err(closed_error());
+            return Err(closed_error().into());
         };
         let (sent, step) = Self::step_batch(io, frames, &deadline);
         let c = &self.counters;
@@ -377,16 +363,7 @@ impl<I: PacketIo> Tx for TxHalf<I> {
             TxStep::Fatal(msg) => {
                 Counters::bump(&c.tx_errors);
                 self.io = None; // закрывает fd
-                if sent == 0 {
-                    return Err(IoError::new(msg));
-                }
-                // Префикс принят: движок засчитает ровно его и предложит кадр `sent` снова, а следующий вызов
-                // получит эту ошибку (`TxError`), как одиночный путь на этом кадре.
-                self.deferred = Some(msg);
-                Ok(TxBatch {
-                    sent,
-                    rest: SendStatus::WouldBlockUnsent,
-                })
+                Err(TxBatchError::new(sent, IoError::new(msg)))
             }
         }
     }

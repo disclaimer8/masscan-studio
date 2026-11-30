@@ -37,7 +37,7 @@ use rmasscan_core::receive::{PortStatus, Reply};
 use rmasscan_core::targets::{add_target_string, parse_ports};
 use rmasscan_engine::{
     AdapterPair, CancelHandle, Checkpoint, Engine, EngineHandle, EngineOptions, Event, FailReason,
-    IoError, Outcome, Reason, SendStatus, Tx, TxBatch,
+    IoError, Outcome, Reason, SendStatus, Tx, TxBatch, TxBatchError,
 };
 use rmasscan_net::{NetStats, TxMode, open_explicit};
 
@@ -178,7 +178,7 @@ impl Tx for GuardTx {
     /// `Uncertain` сразу после префикса, `panic_at` это `WouldBlockUnsent`, а
     /// паника случается на следующем вызове, который ничего не отправил (как
     /// в одиночном пути).
-    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, IoError> {
+    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, TxBatchError> {
         for f in frames {
             assert_lab_frame(&self.lab, f);
         }

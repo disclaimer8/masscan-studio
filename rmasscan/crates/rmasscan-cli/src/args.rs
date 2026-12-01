@@ -508,6 +508,15 @@ pub struct Cli {
         help = "Print the nmap-style help and exit (with status 1, as in masscan)"
     )]
     pub nmap: bool,
+    // `--banner1 FILE` (main-conf.c:2760-2762): C выполняет `banner1_test` прямо при разборе и выходит с
+    // кодом 1; значение следующим словом как есть забирает [`preprocess_args`], первое вхождение решает.
+    #[arg(
+        long = "banner1",
+        value_name = "FILE",
+        action = clap::ArgAction::Append,
+        help = "Read a pcap file through the banner1 test harness and exit (with status 1, as in masscan)"
+    )]
+    pub banner1: Vec<String>,
     #[arg(
         long = "echo-all",
         conflicts_with = "packet_trace",
@@ -903,6 +912,12 @@ pub struct Cli {
     /// Строки stderr, которые C печатает по ходу разбора argv и продолжает ([`preprocess_args_with_notes`]).
     #[arg(skip)]
     notes: Vec<String>,
+    /// Позиция clap первого `--banner1`: C выполняет его и `--nmap` прямо при разборе, решает левейший.
+    #[arg(skip)]
+    banner1_pos: Option<usize>,
+    /// Позиция clap первого `--nmap` (пара к `banner1_pos`).
+    #[arg(skip)]
+    nmap_pos: Option<usize>,
 }
 
 /// Один шаг опций баннеров в порядке argv: обычный ключ ядра или опция, чей смысл читается из набранного
@@ -1215,6 +1230,16 @@ where
             && let Some(v) = it.next_if(|v| v.starts_with('-'))
         {
             out.push(format!("{a}={v}"));
+            continue;
+        }
+        // `--banner1 FILE` (`main-conf.c:2760-2762`, значение по `:3286-3294`): следующее слово это имя
+        // файла как есть, даже с `-`; без него `<имя>: empty parameter` (`:3300-3303`, имя здесь
+        // каноническое после `EQUALS`). Форма `--banner1=…` сюда не попадает.
+        if a == "--banner1" {
+            let v = it
+                .next()
+                .ok_or_else(|| "banner1: empty parameter".to_string())?;
+            out.push(format!("--banner1={v}"));
             continue;
         }
         if let Some((name, inline)) = numable_split(&a) {
@@ -1802,6 +1827,8 @@ impl Cli {
             .map_err(from_clap)?;
         let mut cli = Cli::from_arg_matches(&m).map_err(ParseError::Clap)?;
         cli.notes = notes;
+        cli.banner1_pos = m.indices_of("banner1").and_then(|mut i| i.next());
+        cli.nmap_pos = m.indices_of("nmap").and_then(|mut i| i.next());
         // `src/main-conf.c:2688-2696`: неизвестное имя это выход с кодом 1 прямо при разборе.
         for name in &cli.banner_types {
             banner_app(name).map_err(ParseError::Masscan)?;
@@ -1901,6 +1928,17 @@ impl Cli {
     /// по порядку argv; [`crate::run`] печатает их первыми.
     pub fn parse_notes(&self) -> &[String] {
         &self.notes
+    }
+
+    /// Позиция clap первого `--banner1` в argv; пара [`Cli::nmap_first_pos`] решает порядок двух
+    /// операций, которые C выполняет прямо при разборе.
+    pub fn banner1_first_pos(&self) -> Option<usize> {
+        self.banner1_pos
+    }
+
+    /// Позиция clap первого `--nmap` в argv.
+    pub fn nmap_first_pos(&self) -> Option<usize> {
+        self.nmap_pos
     }
 
     /// Задана ли хоть одна опция вывода или статуса (Р19: они допустимы только со сканом и `--readscan`).
@@ -2042,10 +2080,23 @@ impl Cli {
             if self.in_segment("ndjson_status", seg) {
                 full.ndjson_status = self.ndjson_status_flag();
             }
+            // Первый `--banner1` сегмента ставится до файла сегмента: в общем порядке argv и файлов
+            // решает первое вхождение (C выполняет его на месте, main-conf.c:2760-2762).
+            if full.banner1.is_none()
+                && let Some(pos) = self.banner1_pos
+                && self.segment_of(pos) == seg
+                && let Some(v) = self.banner1.first()
+            {
+                full.banner1 = Some(v.clone());
+                full.banner1_pos = Some(pos);
+            }
             if let Some(mk) = self.markers.get(seg) {
                 full.output.touched.clear();
                 full.port_default = self.port_default_at(mk.pos);
                 apply_conf_key(mk.kind, &mk.path, &mut full, &mut loader, 0, None)?;
+                if full.banner1.is_some() && full.banner1_pos.is_none() {
+                    full.banner1_pos = Some(mk.pos);
+                }
                 for group in std::mem::take(&mut full.output.touched) {
                     full.output.file_pos.insert(group, mk.pos);
                 }
@@ -4230,7 +4281,21 @@ adapter-ip = 198.18.0.9\noutput-filename = base.xml\n",
     fn equals_rewrites_every_long_option() {
         use clap::error::ErrorKind;
         use clap::parser::ValueSource;
+        // `--banner1` без значения это ошибка ещё в препроцессе (C: `banner1: empty parameter`,
+        // main-conf.c:3300-3303); его три формы проверяются явно здесь, до цикла.
+        assert_eq!(
+            preprocess_args(["rmasscan", "--banner1"]).unwrap_err(),
+            "banner1: empty parameter"
+        );
+        assert_eq!(
+            pre(&["--BANNER1", "x.pcap"]),
+            ["rmasscan", "--banner1=x.pcap"]
+        );
+        assert_eq!(pre(&["--banner1=x.pcap"]), ["rmasscan", "--banner1=x.pcap"]);
         for (name, id) in clap_long_names() {
+            if name == "banner1" {
+                continue;
+            }
             let shout = format!("--{}", name.to_uppercase().replace('-', "_"));
             let plain = format!("--{name}");
             for (typed, canon) in [

@@ -89,7 +89,7 @@ fn encode_base64(data: &[u8]) -> String {
 /// `FormatMessageW` ("The system cannot find the file specified."); C там печатает `strerror` CRT от `errno`, в
 /// который `fopen` переводит тот же код Win32: перевод [`crt_errno_of_win32`] и текст [`crt_strerror`]. У ошибок без
 /// кода ОС их текст как есть.
-fn c_strerror(e: &std::io::Error) -> String {
+pub(crate) fn c_strerror(e: &std::io::Error) -> String {
     let text = e.to_string();
     match e.raw_os_error() {
         Some(code) if cfg!(windows) => crt_strerror(crt_errno_of_win32(code)).to_string(),

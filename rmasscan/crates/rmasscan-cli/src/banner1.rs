@@ -21,13 +21,10 @@ use std::io::{Read, Seek, SeekFrom, Write};
 /// Устаревший `errno` веток без настоящей ошибки (см. шапку модуля): `ENOENT`.
 const STALE_ERRNO: i32 = 2;
 
-/// Текст `strerror(errno)` без суффикса ` (os error N)` от `std`.
+/// Текст `strerror(errno)` той C-библиотеки, что у оракула на этой ОС: общий перевод
+/// [`crate::banner_settings::c_strerror`] (в Windows код Win32 сначала идёт через `_dosmaperr` в CRT).
 fn strerror(errno: i32) -> String {
-    let s = std::io::Error::from_raw_os_error(errno).to_string();
-    match s.strip_suffix(&format!(" (os error {errno})")) {
-        Some(t) => t.to_string(),
-        None => s,
-    }
+    crate::banner_settings::c_strerror(&std::io::Error::from_raw_os_error(errno))
 }
 
 /// `perror(name)` C: `name: <strerror>`, для пустого имени только текст ошибки.
@@ -506,11 +503,16 @@ mod tests {
         let f = dir.display().to_string();
         let (out, log) = run_at(&dir);
         assert_eq!(out, "");
-        assert_eq!(
-            log,
+        // Unix `fopen` каталога успешен, а чтение даёт EISDIR; Windows `fopen` сразу даёт EACCES.
+        let want = if cfg!(windows) {
+            format!(
+                "{f}: could not open capture file\n{f}: Permission denied\n{f}: can't open capture file\n"
+            )
+        } else {
             format!(
                 "{f}: could not read PCAP header\n{f}: Is a directory\n{f}: can't open capture file\n"
             )
-        );
+        };
+        assert_eq!(log, want);
     }
 }

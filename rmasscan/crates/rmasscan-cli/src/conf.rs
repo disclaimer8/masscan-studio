@@ -84,6 +84,11 @@ pub struct FullConf {
     /// заданный в `argv` левее файла (main-conf.c:2663–2674, C разбирает файл на его месте в `argv`). Ставит
     /// [`crate::args::Cli`] перед каждым файлом; в `paused.conf` не пишется.
     pub port_default: u32,
+    /// Первый `--banner1`/`banner1 = …` в общем порядке argv и файлов (C выполняет его на месте и
+    /// выходит, main-conf.c:2760-2762); в `paused.conf` не пишется.
+    pub banner1: Option<String>,
+    /// Позиция clap этого `banner1` (для файла — позиция его маркера `-c`): порядок против `--nmap`.
+    pub banner1_pos: Option<usize>,
 }
 
 /// Глубина вложенности `conf =` / `resume =` / `includefile =` (Р7): больше
@@ -287,6 +292,14 @@ pub fn apply_conf_key(
                 .map_err(|e| ConfigError::from(e).to_string())?
         }
         "pcapfilename" | "pcap" => base.pcap_filename = Some(value.to_string()),
+        // main-conf.c:2760-2762: C выполняет `banner1_test` при чтении строки и выходит; здесь только
+        // первый в общем порядке запоминается, выполняет его `run` (строки правее в C недостижимы,
+        // здесь по-прежнему применяются).
+        "banner1" => {
+            if base.banner1.is_none() {
+                base.banner1 = Some(value.to_string());
+            }
+        }
         "bannertypes" | "bannertype" | "bannerapps" | "bannerapp" => {
             base.scan.banner_types.insert(banner_app(value)?);
         }
@@ -725,6 +738,8 @@ mod tests {
             pcap_filename: Some("cap.pcap".into()),
             ndjson_status: true,
             port_default: 0,
+            banner1: None,
+            banner1_pos: None,
         }
     }
 

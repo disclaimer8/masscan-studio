@@ -667,9 +667,13 @@ const FILE_MAP: &[FileFate] = &[
     (
         "rawsock-pcapfile.c",
         PART,
-        "cli/pcap_writer.rs запись; поиск вперёд по битым pcap не сверён",
+        "cli/pcap_writer.rs запись; cli/banner1.rs чтение с поиском вперёд по битым pcap (дифференциал с C)",
     ),
-    ("rawsock-pcapfile.h", PART, "cli/pcap_writer.rs"),
+    (
+        "rawsock-pcapfile.h",
+        PART,
+        "cli/pcap_writer.rs + cli/banner1.rs",
+    ),
     (
         "rawsock.c",
         R,

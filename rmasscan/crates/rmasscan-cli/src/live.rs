@@ -1699,6 +1699,198 @@ pub fn load_payload_table(pcap: Option<&str>, nmap: Option<&str>) -> Result<Payl
 }
 
 /// `--iflist`: интерфейсы и маршруты по умолчанию (свой формат, stdout); только чтение.
+/// MAC в формате `macaddress_fmt` C: строчные пары через двоеточие.
+fn fmt_mac_colon(m: [u8; 6]) -> String {
+    format!(
+        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        m[0], m[1], m[2], m[3], m[4], m[5]
+    )
+}
+
+/// `Operation_DebugIF` (`main.c:1755-1758`, `rawsock_selftest_if` `rawsock.c:869-1010`): по каждому
+/// настроенному адаптеру открыть его, напечатать адреса источника и разрешить MAC шлюзов ARP/NDP.
+/// Как у C, неудача одного адаптера не останавливает остальные, а итог операции всегда успех;
+/// коды `err=` у C платформенные, здесь `-1` там, где бэкенд числа не даёт. Строка `router-ip`
+/// при неудаче идёт в stderr, как у C.
+pub fn run_debug_if(
+    cfg: &ScanConfig,
+    backend: &dyn Backend,
+    out: &mut dyn Write,
+    log: &mut dyn Write,
+) -> Result<(), String> {
+    let ifaces = backend
+        .interfaces()
+        .and_then(|i| i.list())
+        .unwrap_or_default();
+    let routes = backend.routes().ok();
+    let defaults = routes
+        .as_ref()
+        .and_then(|r| r.default_routes().ok())
+        .unwrap_or_default();
+    let defaults6 = routes
+        .as_ref()
+        .and_then(|r| r.default_routes_v6().ok())
+        .unwrap_or_default();
+    let clock = backend.clock();
+    let nics = if cfg.nics.is_empty() {
+        vec![rmasscan_core::config::NicConfig::default()]
+    } else {
+        cfg.nics.clone()
+    };
+    for nic in &nics {
+        let given = nic.adapter_name.clone().filter(|n| !n.is_empty());
+        let iface = match &given {
+            Some(name) => ifaces
+                .iter()
+                .find(|i| &i.name == name || &i.device_id == name)
+                .cloned(),
+            None => defaults.first().and_then(|r| {
+                ifaces
+                    .iter()
+                    .find(|i| i.name == r.ifname || i.index == r.ifindex)
+                    .cloned()
+            }),
+        };
+        let Some(iface) = iface.or_else(|| {
+            given.as_ref().map(|name| Iface {
+                name: name.clone(),
+                index: 0,
+                device_id: name.clone(),
+                description: None,
+                mac: nic.adapter_mac,
+                mac_masked: false,
+                ethernet: true,
+                up: true,
+                ipv4: nic
+                    .adapter_ip
+                    .map(|(first, _)| vec![Ipv4Addr::from(first)])
+                    .unwrap_or_default(),
+            })
+        }) else {
+            writeln!(out, "[-] if = not found (err=-1)").map_err(io_fail)?;
+            continue;
+        };
+        let shown = given.as_deref().unwrap_or(&iface.name);
+        writeln!(out, "[+] if = {shown}").map_err(io_fail)?;
+        let src4 = nic
+            .adapter_ip
+            .map(|(first, _)| Ipv4Addr::from(first))
+            .or_else(|| iface.ipv4.first().copied());
+        let src_mac = nic.adapter_mac.or(iface.mac);
+        let binding = AdapterBinding {
+            interface_id: iface.device_id.clone(),
+            link_type: LinkType::Ethernet,
+            source_ipv4: src4.map_or(0, u32::from),
+            source_mac: src_mac.unwrap_or([0; 6]),
+            next_hop_mac: [0xff; 6],
+            source_ports: (40000, 40000),
+        };
+        let mut pair = match backend.open(&binding) {
+            Ok(pair) => {
+                writeln!(out, "[+] pcap = opened").map_err(io_fail)?;
+                pair
+            }
+            Err(_) => {
+                writeln!(out, "[-] pcap = failed").map_err(io_fail)?;
+                continue;
+            }
+        };
+        match src4.filter(|ip| !ip.is_unspecified()) {
+            Some(ip) => writeln!(out, "[+] source-ipv4 = {ip}").map_err(io_fail)?,
+            None => writeln!(out, "[-] source-ipv4 = not found (err)").map_err(io_fail)?,
+        }
+        let src6 = nic
+            .adapter_ipv6
+            .map(|(first, _)| Ipv6Addr::from(first))
+            .filter(|ip| !ip.is_unspecified())
+            .or_else(|| {
+                backend
+                    .interfaces()
+                    .and_then(|i| i.ipv6_addrs(&iface))
+                    .ok()
+                    .and_then(|mut v| v.drain(..).next())
+            });
+        match src6 {
+            Some(ip) => writeln!(out, "[+] source-ipv6 = [{ip}]").map_err(io_fail)?,
+            None => writeln!(out, "[-] source-ipv6 = not found").map_err(io_fail)?,
+        }
+        match src_mac.filter(|m| *m != [0; 6]) {
+            Some(m) => writeln!(out, "[+] source-mac = {}", fmt_mac_colon(m)).map_err(io_fail)?,
+            None => writeln!(out, "[-] source-mac = not found (err=-1)").map_err(io_fail)?,
+        }
+        if !iface.ethernet {
+            writeln!(out, "[+] router-ip = implicit").map_err(io_fail)?;
+            writeln!(out, "[+] router-mac = implicit").map_err(io_fail)?;
+            continue;
+        }
+        let router4 = nic.router_ip.map(Ipv4Addr::from).or_else(|| {
+            defaults
+                .iter()
+                .find(|r| r.ifname == iface.name || r.ifindex == iface.index)
+                .and_then(|r| r.gateway)
+        });
+        match router4 {
+            Some(ip) => writeln!(out, "[+] router-ip = {ip}").map_err(io_fail)?,
+            None => writeln!(log, "[-] router-ip = not found(err=-1)").map_err(io_fail)?,
+        }
+        let mac4 = match (router4, src4, src_mac) {
+            (Some(gw), Some(me), Some(mac)) => resolve_next_hop_until(
+                &mut pair,
+                &iface.name,
+                mac,
+                me,
+                gw,
+                NextHopKind::Router,
+                &backend.arp_policy(),
+                clock.as_ref(),
+                &mut || false,
+            )
+            .ok()
+            .flatten()
+            .map(|r| r.mac),
+            _ => None,
+        };
+        match mac4 {
+            Some(m) => {
+                writeln!(out, "[+] router-mac-ipv4 = {}", fmt_mac_colon(m)).map_err(io_fail)?
+            }
+            None => writeln!(out, "[-] router-mac-ipv4 = not found").map_err(io_fail)?,
+        }
+        if let Some(me6) = src6 {
+            let gw6 = nic.router_ipv6.map(Ipv6Addr::from).or_else(|| {
+                defaults6
+                    .iter()
+                    .find(|r| r.ifname == iface.name || r.ifindex == iface.index)
+                    .and_then(|r| r.gateway)
+            });
+            let mac6 = match (gw6, src_mac) {
+                (Some(gw), Some(mac)) => resolve_next_hop_v6_until(
+                    &mut pair,
+                    &iface.name,
+                    mac,
+                    me6,
+                    gw,
+                    NextHopKind::Router,
+                    &backend.ndp_policy(),
+                    clock.as_ref(),
+                    &mut || false,
+                )
+                .ok()
+                .flatten()
+                .map(|r| r.mac),
+                _ => None,
+            };
+            match mac6 {
+                Some(m) => {
+                    writeln!(out, "[+] router-mac-ipv6 = {}", fmt_mac_colon(m)).map_err(io_fail)?
+                }
+                None => writeln!(out, "[-] router-mac-ipv6 = not found").map_err(io_fail)?,
+            }
+        }
+    }
+    out.flush().map_err(io_fail)
+}
+
 pub fn iflist(backend: &dyn Backend, out: &mut dyn Write) -> Result<(), String> {
     let fail = |e: NetError| format!("cannot list interfaces: {e}");
     let list = backend.interfaces().and_then(|i| i.list()).map_err(fail)?;

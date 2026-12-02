@@ -323,6 +323,18 @@ pub struct Cli {
         help = "Use the Windows send queue (already used on Windows; no effect elsewhere, as in masscan)"
     )]
     pub sendq: bool,
+    // `--debug if` (main-conf.c:2777-2780): значение следующим словом забирает препроцесс, как у
+    // `--banner1`; операция ставится только при значении `if`, прочее игнорируется, как у C.
+    #[arg(
+        long = "debug",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "",
+        action = clap::ArgAction::Append,
+        value_name = "WHAT",
+        help = "Debug operation: only 'if' (adapter self-test) is implemented, as in masscan"
+    )]
+    pub debug: Vec<String>,
     // Р9: `badsum` - singleton (main-conf.c:2758, :3074).
     #[arg(
         long,
@@ -955,7 +967,7 @@ fn port_default(udp: bool, sctp: bool) -> u32 {
 
 /// Идентификаторы clap опций, которые кладутся в `ScanConfig` позиционно (ключи правее `--resume` переопределяют
 /// файл, ключи левее переопределяются им, `masscan_set_parameter` вызывается в порядке argv).
-const POSITIONAL_KEYS: [&str; 35] = [
+const POSITIONAL_KEYS: [&str; 36] = [
     "pcap",
     "nmap_payloads",
     "pcap_payloads",
@@ -985,6 +997,7 @@ const POSITIONAL_KEYS: [&str; 35] = [
     "vlan",
     "pfring",
     "sendq",
+    "debug",
     "badsum",
     "noreset",
     "tcp_mss",
@@ -1240,6 +1253,14 @@ where
                 .next()
                 .ok_or_else(|| "banner1: empty parameter".to_string())?;
             out.push(format!("--banner1={v}"));
+            continue;
+        }
+        // `--debug if` (`main-conf.c:2777-2780`): то же взятие значения следующим словом как есть.
+        if a == "--debug" {
+            let v = it
+                .next()
+                .ok_or_else(|| "debug: empty parameter".to_string())?;
+            out.push(format!("--debug={v}"));
             continue;
         }
         if let Some((name, inline)) = numable_split(&a) {
@@ -2358,6 +2379,11 @@ impl Cli {
             && let Some(v) = &self.datadir
         {
             apply_core_kv(cfg, "datadir", v).map_err(|e| e.to_string())?;
+        }
+        if take("debug") {
+            for v in &self.debug {
+                apply_core_kv(cfg, "debug", v).map_err(|e| e.to_string())?;
+            }
         }
         if take("vlan")
             && let Some(v) = &self.vlan
@@ -4292,8 +4318,15 @@ adapter-ip = 198.18.0.9\noutput-filename = base.xml\n",
             ["rmasscan", "--banner1=x.pcap"]
         );
         assert_eq!(pre(&["--banner1=x.pcap"]), ["rmasscan", "--banner1=x.pcap"]);
+        // `--debug` без значения — та же ошибка препроцесса, что у `--banner1`.
+        assert_eq!(
+            preprocess_args(["rmasscan", "--debug"]).unwrap_err(),
+            "debug: empty parameter"
+        );
+        assert_eq!(pre(&["--DEBUG", "if"]), ["rmasscan", "--debug=if"]);
+        assert_eq!(pre(&["--debug=if"]), ["rmasscan", "--debug=if"]);
         for (name, id) in clap_long_names() {
-            if name == "banner1" {
+            if name == "banner1" || name == "debug" {
                 continue;
             }
             let shout = format!("--{}", name.to_uppercase().replace('-', "_"));

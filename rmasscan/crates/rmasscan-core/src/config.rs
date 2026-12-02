@@ -272,6 +272,9 @@ pub struct ScanConfig {
     /// (pcap_sendqueue); бэкенд Windows у порта очередь отправки использует и без флага, поэтому
     /// хранится без эффекта и без эхо.
     pub sendq: bool,
+    /// `--debug if` (`Operation_DebugIF`, main-conf.c:2777-2780, main.c:1755-1758): самопроверка
+    /// каждого настроенного адаптера вместо скана. В эхо не пишется, как у C (операция, не ключ таблицы).
+    pub debug_if: bool,
 }
 
 /// Значения `--http-*` одного скана (`struct Masscan::http`, `src/main-conf.c:1300-1505`). Одиночные опции
@@ -361,6 +364,7 @@ impl Default for ScanConfig {
             datadir: None,
             pfring: false,
             sendq: false,
+            debug_if: false,
         }
     }
 }
@@ -2214,6 +2218,13 @@ pub fn apply_core_kv(cfg: &mut ScanConfig, key: &str, val: &str) -> Result<bool,
         }
         // main-conf.c:2768-2769: строка без потребителя.
         "datadir" => cfg.datadir = Some(value.to_string()),
+        // main-conf.c:2777-2780: операция ставится только при значении `if` (сравнение EQUALS:
+        // без регистра и разделителей, как `normalize_key`); прочее значение игнорируется.
+        "debug" => {
+            if normalize_key(value) == "if" {
+                cfg.debug_if = true;
+            }
+        }
         // main-conf.c:2882-2884, :2967: значение игнорируется, флаг ставится; отказывает живой скан
         // в [`validate`] (pfring) либо хранится без эффекта (sendq вне Windows у C эффекта нет).
         "pfring" => cfg.pfring = true,

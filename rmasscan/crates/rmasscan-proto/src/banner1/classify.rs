@@ -11,6 +11,9 @@
 
 /// `SMACK_ANCHOR_BEGIN` (`src/smack.h`).
 pub(crate) const ANCHOR_BEGIN: u8 = 0x01;
+/// `SMACK_ANCHOR_END` (`src/smack.h`): шаблон совпадает только в конце входа
+/// (`smack_search_next_end`). В таблице баннеров таких нет; нужен собственному regress smack.
+pub(crate) const ANCHOR_END: u8 = 0x02;
 /// `SMACK_WILDCARDS` (`src/smack.h`).
 pub(crate) const WILDCARDS: u8 = 0x08;
 
@@ -114,6 +117,7 @@ pub(crate) const PATTERNS: [Pattern; 60] = [
 /// `src/smack1.c:186-196`).
 const ALPHABET: usize = 258;
 const CHAR_ANCHOR_START: usize = 256;
+const CHAR_ANCHOR_END: usize = 257;
 /// Пустой переход промежуточной таблицы (`FAIL`, `src/smack1.c:205`).
 const FAIL: u32 = u32::MAX;
 /// Корень без якоря после обмена строк (`UNANCHORED_STATE`, `src/smack1.c:209`); поиск начинается в строке 0, строке
@@ -131,6 +135,11 @@ pub(crate) struct Classifier {
     table: Vec<u32>,
     /// `m_match[row].m_ids`: номера шаблонов, свой первым, затем по ссылкам неудачи (`smack_copy_matches`).
     matches: Vec<Vec<usize>>,
+    /// Символ псевдобайта `CHAR_ANCHOR_END` в итоговой таблице, если хоть один шаблон с
+    /// [`ANCHOR_END`] регистрировал его при сборке. Читает только `search_next_end`
+    /// (вне тестов потребителей нет: таблица баннеров без `ANCHOR_END`).
+    #[allow(dead_code)]
+    anchor_end_symbol: Option<usize>,
 }
 
 /// Состояние поиска `tcb_state->state` (`smack_search_next`, `src/smack1.c:1410-1490`): строка в младших 24 битах,
@@ -166,14 +175,15 @@ impl Classifier {
         })
     }
 
-    /// `smack_compile` (`src/smack1.c:1152-1230`) для регистронезависимого автомата (`SMACK_CASE_INSENSITIVE`) без
-    /// `SMACK_ANCHOR_END` и `SMACK_SNMP_HACK` (в таблице баннеров их нет).
+    /// `smack_compile` (`src/smack1.c:1152-1230`) для регистронезависимого автомата (`SMACK_CASE_INSENSITIVE`)
+    /// без `SMACK_SNMP_HACK` (в таблице баннеров его нет).
     fn compile_specs(patterns: &[(&[u8], u8)]) -> Classifier {
         let lower: Vec<Vec<u8>> = patterns
             .iter()
             .map(|(bytes, _)| bytes.to_ascii_lowercase())
             .collect();
         let anchored = patterns.iter().any(|(_, flags)| flags & ANCHOR_BEGIN != 0);
+        let anchored_end = patterns.iter().any(|(_, flags)| flags & ANCHOR_END != 0);
 
         // Символы (`smack_add_symbols`, `:636-656`): каждый байт шаблонов строчными, затем якорь начала (`:1157-1160`).
         let mut symbol_to_char: Vec<usize> = vec![0];
@@ -195,14 +205,23 @@ impl Classifier {
         if anchored {
             add_symbol(CHAR_ANCHOR_START);
         }
+        if anchored_end {
+            add_symbol(CHAR_ANCHOR_END);
+        }
         let symbols = symbol_to_char.len() - 1;
         for c in b'A'..=b'Z' {
             char_to_symbol[usize::from(c)] = char_to_symbol[usize::from(c.to_ascii_lowercase())];
         }
 
         // Stage 0 (`smack_stage0_compile_prefixes`, `:856-895`): бор, корень 0, строка якоря 1.
-        let max =
-            1 + lower.len() + lower.iter().map(Vec::len).sum::<usize>() + usize::from(anchored);
+        let max = 1
+            + lower.len()
+            + lower.iter().map(Vec::len).sum::<usize>()
+            + usize::from(anchored)
+            + patterns
+                .iter()
+                .filter(|(_, flags)| flags & ANCHOR_END != 0)
+                .count();
         let mut goto = vec![[FAIL; ALPHABET]; max];
         let mut fail = vec![0u32; max];
         let mut matches: Vec<Vec<usize>> = vec![Vec::new(); max];
@@ -226,6 +245,14 @@ impl Classifier {
                 let new = row_no(count);
                 count += 1;
                 goto[ix(state)][usize::from(*b)] = new;
+                state = new;
+            }
+            // `is_anchor_end` (`:836-845`): ещё одна строка за псевдобайтом конца входа,
+            // совпадение живёт только на ней.
+            if flags & ANCHOR_END != 0 {
+                let new = row_no(count);
+                count += 1;
+                goto[ix(state)][CHAR_ANCHOR_END] = new;
                 state = new;
             }
             copy_matches(&mut matches[ix(state)], &[id]);
@@ -314,6 +341,7 @@ impl Classifier {
             width,
             table,
             matches,
+            anchor_end_symbol: anchored_end.then(|| char_to_symbol[CHAR_ANCHOR_END]),
         };
 
         // `smack_fixup_wildcards` (`:1106-1150`): в строке после байтов до `*` каждый переход в корень без якоря
@@ -390,6 +418,39 @@ impl Classifier {
         } else {
             None
         };
+        *state = row | (u32::try_from(current).unwrap_or(0) << 24);
+        id
+    }
+
+    /// `smack_search_next_end` (`src/smack1.c:1545-1595`): один переход по псевдобайту конца
+    /// входа из текущего состояния, затем невыданные номера его строки по одному за вызов
+    /// (последний первым, как счётчик в старших битах состояния у C). Без шаблонов
+    /// [`ANCHOR_END`] символа нет и ответа нет.
+    #[allow(dead_code)]
+    fn search_next_end(&self, state: &mut SearchState) -> Option<usize> {
+        let mut row = *state & 0x00FF_FFFF;
+        let mut current = usize::try_from(*state >> 24).unwrap_or(0);
+        if current == 0xFF {
+            return None;
+        }
+        if current == 0 {
+            let col = self.anchor_end_symbol?;
+            row = self
+                .table
+                .get(ix(row).saturating_mul(self.width).saturating_add(col))
+                .copied()
+                .unwrap_or(0);
+            current = self.matches.get(ix(row)).map_or(0, Vec::len);
+            if current == 0 {
+                return None;
+            }
+        }
+        current -= 1;
+        let id = self
+            .matches
+            .get(ix(row))
+            .and_then(|m| m.get(current))
+            .copied();
         *state = row | (u32::try_from(current).unwrap_or(0) << 24);
         id
     }
@@ -535,6 +596,71 @@ mod tests {
         );
         assert_eq!(patterns[0], [198, 149, 231, 165, 253, 173, 162]);
         assert_eq!(patterns[19], [230, 198, 204, 248, 172]);
+    }
+
+    /// Собственный regress `smack_selftest` (smack1.c:1690-1803): та же строка, те же номера
+    /// и смещения совпадений; конечные шаблоны имеют у нас номера 30 и 31 вместо сентинелов
+    /// C 9001/9002 (номер здесь это позиция в таблице сборки), порядок их выдачи не важен, как у C.
+    #[test]
+    fn smack_selftest_sequence_matches_c() {
+        const METHODS: [&[u8]; 30] = [
+            b"GET",
+            b"PUT",
+            b"POST",
+            b"OPTIONS",
+            b"HEAD",
+            b"DELETE",
+            b"TRACE",
+            b"CONNECT",
+            b"PROPFIND",
+            b"PROPPATCH",
+            b"MKCOL",
+            b"MKWORKSPACE",
+            b"MOVE",
+            b"LOCK",
+            b"UNLOCK",
+            b"VERSION-CONTROL",
+            b"REPORT",
+            b"CHECKOUT",
+            b"CHECKIN",
+            b"UNCHECKOUT",
+            b"COPY",
+            b"UPDATE",
+            b"LABEL",
+            b"BASELINE-CONTROL",
+            b"MERGE",
+            b"SEARCH",
+            b"ACL",
+            b"ORDERPATCH",
+            b"PATCH",
+            b"MKACTIVITY",
+        ];
+        let mut specs: Vec<(&[u8], u8)> = METHODS.iter().map(|p| (*p, 0)).collect();
+        specs.push((b"dhf", ANCHOR_END));
+        specs.push((b"ldhf", ANCHOR_END));
+        let c = Classifier::compile_specs(&specs);
+        let text = b"ahpropfindhf;orderpatchposearchmoversion-controlockasldhf";
+        let (mut state, mut offset) = (0 as SearchState, 0usize);
+        for (id, off) in [
+            (8usize, 10usize),
+            (28, 23),
+            (27, 23),
+            (25, 31),
+            (12, 35),
+            (15, 48),
+            (13, 51),
+        ] {
+            assert_eq!(c.search_next(&mut state, text, &mut offset), Some(id));
+            assert_eq!(offset, off);
+        }
+        assert_eq!(c.search_next(&mut state, text, &mut offset), None);
+        assert_eq!(offset, text.len());
+        let ends = [c.search_next_end(&mut state), c.search_next_end(&mut state)];
+        assert!(
+            ends.contains(&Some(30)) && ends.contains(&Some(31)),
+            "{ends:?}"
+        );
+        assert_eq!(c.search_next_end(&mut state), None);
     }
 
     /// Таблица [`PATTERNS`] совпадает с `patterns[]` C, как её видит `banner1_create` (вывод оракула

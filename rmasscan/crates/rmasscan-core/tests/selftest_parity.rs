@@ -134,14 +134,21 @@ const PARITY: &[Entry] = &[
         c_test: "smack_selftest",
         main_c_line: 1828,
         c_def: "smack1.c:1690",
-        status: Partial,
-        rust: &[(
-            "proto/src/banner1/classify.rs",
-            "classifier_matches_c_table",
-        )],
+        status: Ported,
+        rust: &[
+            (
+                "proto/src/banner1/classify.rs",
+                "classifier_matches_c_table",
+            ),
+            (
+                "proto/src/banner1/classify.rs",
+                "smack_selftest_sequence_matches_c",
+            ),
+        ],
         reason: "Таблица шаблонов и стадии компиляции smack сверены с выводом оракула `patterns.out` \
-                 (60 шаблонов байт в байт); собственный regress автомата C (smack_search на строках) \
-                 отдельно не воспроизведён, поиск покрыт golden tcp-banners.",
+                 (60 шаблонов байт в байт); собственный regress автомата воспроизведён: та же строка, \
+                 номера и смещения совпадений и оба SMACK_ANCHOR_END через search_next_end \
+                 (конечные шаблоны под номерами таблицы 30/31 вместо сентинелов C 9001/9002).",
     },
     Entry {
         c_test: "sctp_selftest",

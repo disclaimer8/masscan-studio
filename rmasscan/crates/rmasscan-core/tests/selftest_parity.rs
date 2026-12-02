@@ -172,17 +172,22 @@ const PARITY: &[Entry] = &[
         c_test: "banner1_selftest",
         main_c_line: 1831,
         c_def: "proto-banner1.c:706",
-        status: Partial,
+        status: Ported,
         rust: &[
             (
                 "proto/src/banner1/classify.rs",
                 "classifier_matches_c_table",
             ),
+            (
+                "proto/src/banner1/mod.rs",
+                "banner1_selftest_http_header_byte_by_byte_and_whole",
+            ),
             ("proto/tests/tcp_golden.rs", "tcp_golden_matches_c"),
         ],
         reason: "Классификатор и парсеры banner1 сверены golden-корпусом tcp-banners от C-оракула; \
-                 собственный regress C (прогон строк через banner1) отдельно не воспроизведён. \
-                 TLS/X.509 покрыты только golden (tls_golden/x509_golden), живые окна 4c/4d не прогнаны.",
+                 собственный regress C воспроизведён: тот же HTTP-заголовок побайтно и целиком, \
+                 запись HTTP начинается с `HTTP/1.0 302`. Подселфтесты SSL/SMB/HTTP/Telnet/RDP \
+                 покрыты своими модулями и golden; живые окна не критерий selftest.",
     },
     Entry {
         c_test: "output_selftest",
@@ -895,6 +900,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "proto/src/banner1/classify.rs",
         include_str!("../../rmasscan-proto/src/banner1/classify.rs"),
+    ),
+    (
+        "proto/src/banner1/mod.rs",
+        include_str!("../../rmasscan-proto/src/banner1/mod.rs"),
     ),
     (
         "proto/src/tcp/rstfilter.rs",

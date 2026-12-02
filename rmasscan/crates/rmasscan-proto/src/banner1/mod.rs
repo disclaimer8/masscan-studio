@@ -153,6 +153,35 @@ mod tests {
     const FINACK: u8 = 0x11;
     const SYNACK: u8 = 0x12;
 
+    /// Собственный regress `banner1_selftest` (proto-banner1.c:706-788): тот же HTTP-заголовок
+    /// побайтно и целиком; C проверяет, что запись PROTO_HTTP начинается с `HTTP/1.0 302`.
+    /// Подселфтесты SSL/SMB/HTTP/Telnet/RDP из того же прогона покрыты своими модулями и golden.
+    #[test]
+    fn banner1_selftest_http_header_byte_by_byte_and_whole() {
+        const HTTP_HEADER: &[u8] = b"HTTP/1.0 302 Redirect\r\n\
+            Date: Tue, 03 Sep 2013 06:50:01 GMT\r\n\
+            Connection: close\r\n\
+            Via: HTTP/1.1 ir14.fp.bf1.yahoo.com (YahooTrafficServer/1.2.0.13 [c s f ])\r\n\
+            Server: YTS/1.20.13\r\n\
+            Cache-Control: no-store\r\n\
+            Content-Type: text/html\r\n\
+            Content-Language: en\r\n\
+            Location: http://failsafe.fp.yahoo.com/404.html\r\n\
+            Content-Length: 227\r\n\
+            \r\n<title>hello</title>\n";
+        let settings = TcpBannerSettings::default();
+        let whole = banner_stream(&settings, 80, None, &[HTTP_HEADER]);
+        let bytewise: Vec<&[u8]> = HTTP_HEADER.chunks(1).collect();
+        let by_byte = banner_stream(&settings, 80, None, &bytewise);
+        assert_eq!(by_byte, whole);
+        let http = whole
+            .records
+            .iter()
+            .find(|(app, _)| *app == app_id::HTTP)
+            .expect("HTTP record");
+        assert!(http.1.starts_with(b"HTTP/1.0 302"), "{:?}", http.1);
+    }
+
     fn key(n: u8, port: u16) -> ConnKey {
         ConnKey {
             addrs: ConnAddrs::V4 {

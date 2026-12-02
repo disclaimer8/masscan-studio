@@ -212,6 +212,7 @@ pub(crate) fn parser_for(p: AppProto) -> Box<dyn Parser> {
 struct Scan {
     hellos: HelloTable,
     capture_html: bool,
+    debug_tcp: bool,
     tls_flags: TlsFlags,
     /// Hello режима для передачи STARTTLS (`banner_ssl.hello`).
     tls_hello: Arc<[u8]>,
@@ -251,6 +252,7 @@ impl BannerConfig {
             scan: Arc::new(Scan {
                 hellos: HelloTable::new(s),
                 capture_html: s.capture_html,
+                debug_tcp: s.debug_tcp,
                 tls_flags: s.tls.flags(),
                 tls_hello: Arc::clone(s.tls.hello(s.tls.hello_kind())),
                 parsers,
@@ -307,6 +309,10 @@ fn app_proto_for(app: u16, extra: u8) -> AppProto {
 impl Sessions for BannerConfig {
     fn new_session(&self, remote_port: u16) -> Box<dyn Session> {
         Box::new(self.session(remote_port))
+    }
+
+    fn debug_tcp(&self) -> bool {
+        self.scan.debug_tcp
     }
 
     /// Сессия второго соединения: та же сессия порта, но поток заменён на `banner_ssl_12`.

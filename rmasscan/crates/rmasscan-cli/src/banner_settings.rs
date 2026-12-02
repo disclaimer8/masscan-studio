@@ -63,6 +63,7 @@ pub fn tcp_banner_settings(cfg: &ScanConfig) -> Result<TcpBannerSettings, String
         http_request: request,
         capture_html: cfg.capture.html,
         tls,
+        debug_tcp: cfg.debug_tcp,
     })
 }
 

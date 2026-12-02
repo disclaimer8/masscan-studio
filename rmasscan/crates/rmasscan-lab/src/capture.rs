@@ -192,11 +192,14 @@ fn responder(a: &BTreeMap<String, String>) -> Result<i32, String> {
         if mode != crate::banners_verify::TCP_ANSWER {
             return Err(format!("--tcp-answer {mode}: only banners"));
         }
+        // `--tcp-case TAG` selects that case's own scenarios where the table has them
+        // (SMB on 445); absent, the generic table serves, as every earlier case ran.
+        let tcp_case = a.get("tcp-case").cloned();
         let mut socks = Vec::new();
         for ip in get(a, "tcp-ips")?.split(',') {
             let ip: std::net::IpAddr = ip.parse().map_err(err)?;
             for p in port_list(get(a, "tcp-ports")?)? {
-                if crate::banners_verify::tcp_scenario(p, ip).is_none() {
+                if crate::banners_verify::tcp_scenario_for(tcp_case.as_deref(), p, ip).is_none() {
                     continue;
                 }
                 let l = std::net::TcpListener::bind((ip, p)).map_err(err)?;
@@ -206,7 +209,9 @@ fn responder(a: &BTreeMap<String, String>) -> Result<i32, String> {
         }
         let h = halt.clone();
         said.push_str(&format!(" tcp answer {mode} on {} sockets", socks.len()));
-        workers.push(std::thread::spawn(move || tcp_answers(&socks, &h)));
+        workers.push(std::thread::spawn(move || {
+            tcp_answers(&socks, &h, tcp_case.as_deref())
+        }));
     }
     if let Some(iface) = a.get("heartbeat-iface") {
         let frame = link::marker_frame(
@@ -323,13 +328,18 @@ fn udp_answers(
 }
 /// Accept on every scenario socket until the stop request or `halt`; each connection runs its scenario's script on
 /// its own thread (by the connection's local address and port), which ends with the connection.
-fn tcp_answers(socks: &[std::net::TcpListener], halt: &AtomicBool) -> Result<(), String> {
+fn tcp_answers(
+    socks: &[std::net::TcpListener],
+    halt: &AtomicBool,
+    case: Option<&str>,
+) -> Result<(), String> {
     while !lab_io::stop_requested() && !halt.load(Ordering::SeqCst) {
         for l in socks {
             match l.accept() {
                 Ok((c, _)) => {
                     let local = c.local_addr().map_err(err)?;
-                    let Some(sc) = crate::banners_verify::tcp_scenario(local.port(), local.ip())
+                    let Some(sc) =
+                        crate::banners_verify::tcp_scenario_for(case, local.port(), local.ip())
                     else {
                         continue;
                     };

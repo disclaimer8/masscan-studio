@@ -289,7 +289,7 @@ pub const PEER_MAC_ARG: &str = "02-aa-00-00-00-02";
 pub const TCP_PORTS: [u16; 11] = [21, 22, 23, 25, 80, 110, 143, 3389, 5900, 11211, 25565];
 const TCP_PORTS_LIST: &str = "21,22,23,25,80,110,143,3389,5900,11211,25565";
 /// The ports of C's hello table (`banner1_create`, `src/proto-banner1.c:518-610`, B4) the window scans.
-pub const TCP_HELLO_PORTS: [u16; 6] = [23, 80, 443, 3389, 11211, 25565];
+pub const TCP_HELLO_PORTS: [u16; 8] = [23, 80, 139, 443, 445, 3389, 11211, 25565];
 pub const TCP_TARGETS6: &str = "[fd00:198:18::2]-[fd00:198:18::5]";
 /// The responder's mode that answers with [`TCP_SCENARIOS`] (`capture responder --tcp-answer banners`).
 pub const TCP_ANSWER: &str = "banners";
@@ -389,7 +389,7 @@ const V6_SHORT: &[&str] = &[
 ];
 /// The quiet control has no C step: only the condition on the peer's segments.
 const QUIET: &[&str] = &["rx-checksum-verify"];
-pub const TCP_CASES: [TcpCase; 12] = [
+pub const TCP_CASES: [TcpCase; 13] = [
     TcpCase {
         tag: "t01_tcp4",
         v6: false,
@@ -601,6 +601,22 @@ pub const TCP_CASES: [TcpCase; 12] = [
         ],
         quiet: false,
     },
+    TcpCase {
+        tag: SMB_CASE,
+        v6: false,
+        resolve: false,
+        targets: TARGETS,
+        ports: "139,445",
+        banners: true,
+        noreset: false,
+        extra_args: &[],
+        source_ports: (SOURCE_PORT, SOURCE_PORT),
+        connection_timeout: Some(8),
+        wait: 14,
+        outs: &[Out::Binary, Out::List],
+        deviations: V4_SHORT,
+        quiet: false,
+    },
 ];
 pub fn tcp_case(tag: &str) -> Option<TcpCase> {
     TCP_CASES.into_iter().find(|c| c.tag == tag)
@@ -772,6 +788,9 @@ pub struct TcpScenario {
     pub port: u16,
     /// The last octet (IPv4) or the last group (IPv6) of the peer address: 2-5.
     pub peer: u8,
+    /// The one case this scenario serves instead of the generic scenario of its address and port
+    /// (SMB on 445, whose generic scenarios are the TLS ones); `None` serves every case.
+    pub only_case: Option<&'static str>,
     pub about: &'static str,
     pub steps: &'static [TcpStep],
     pub apps: &'static [&'static str],
@@ -826,9 +845,21 @@ const fn ts(
     apps: &'static [&'static str],
     split: bool,
 ) -> TcpScenario {
+    ts_case(None, port, peer, about, steps, apps, split)
+}
+const fn ts_case(
+    only_case: Option<&'static str>,
+    port: u16,
+    peer: u8,
+    about: &'static str,
+    steps: &'static [TcpStep],
+    apps: &'static [&'static str],
+    split: bool,
+) -> TcpScenario {
     TcpScenario {
         port,
         peer,
+        only_case,
         about,
         steps,
         apps,
@@ -850,8 +881,26 @@ const TLS_CHAIN3: &[u8] = include_bytes!("../../../tests/golden/tls-records/case
 const TLS_HEARTBLEED: &[u8] =
     include_bytes!("../../../tests/golden/tls-records/cases/heartbleed-stream.bin");
 const FTP_REFUSAL: &[u8] = b"530 Please login with USER and PASS.\r\n";
+/// SMB streams of the stand (`tests/golden/smb-live`, provenance in its README): the two C selftest
+/// vectors (SMB1 Negotiate + SessionSetup with SPNEGO/NTLMSSP, and a non-extended Negotiate) and the
+/// synthetic SMB2 dialogue of the proto unit tests.
+const SMB_EPSON: &[u8] = include_bytes!("../../../tests/golden/smb-live/smb1-epson.bin");
+const SMB_S659: &[u8] = include_bytes!("../../../tests/golden/smb-live/smb1-s659c27d.bin");
+const SMB2_NEG0: &[u8] = include_bytes!("../../../tests/golden/smb-live/smb2-negotiate-seq0.bin");
+const SMB2_NEG1: &[u8] = include_bytes!("../../../tests/golden/smb-live/smb2-negotiate-seq1.bin");
+const SMB2_SETUP: &[u8] = include_bytes!("../../../tests/golden/smb-live/smb2-session-setup.bin");
+const SMB_EPSON_P1: &[u8] = include_bytes!("../../../tests/golden/smb-live/smb1-epson-part1.bin");
+const SMB_EPSON_P2: &[u8] = include_bytes!("../../../tests/golden/smb-live/smb1-epson-part2.bin");
+const SMB2_NEG0_P1: &[u8] =
+    include_bytes!("../../../tests/golden/smb-live/smb2-negotiate-seq0-part1.bin");
+const SMB2_NEG0_P2: &[u8] =
+    include_bytes!("../../../tests/golden/smb-live/smb2-negotiate-seq0-part2.bin");
+/// NetBIOS Positive Session Response (`0x82`) to the scanner's session request on 139.
+const NBT_POSITIVE: &[u8] = b"\x82\x00\x00\x00";
+/// The SMB case whose scenarios replace the generic ones on their ports (445 above all).
+const SMB_CASE: &str = "t13_smb4";
 const HTTP_200: &[u8] = b"HTTP/1.0 200 OK\r\nServer: rmasscan-lab\r\nContent-Type: text/html\r\n\r\n<html><title>rmasscan-lab</title></html>";
-pub const TCP_SCENARIOS: [TcpScenario; 25] = [
+pub const TCP_SCENARIOS: [TcpScenario; 33] = [
     ts(
         21,
         2,
@@ -1127,6 +1176,100 @@ pub const TCP_SCENARIOS: [TcpScenario; 25] = [
         &["smtp", "X509CA", "X509", "ssl"],
         false,
     ),
+    ts_case(
+        Some(SMB_CASE),
+        139,
+        2,
+        "SMB1 over NetBIOS: the session request answered positive, then the C selftest EPSON stream (Negotiate + SessionSetup with SPNEGO/NTLMSSP) and the scanner's null session setup",
+        &[Recv, Write(NBT_POSITIVE), Recv, Write(SMB_EPSON), Recv],
+        &["smb"],
+        false,
+    ),
+    ts_case(
+        Some(SMB_CASE),
+        139,
+        3,
+        "NetBIOS negative session response (not listening on called name): one ERROR record, no further send",
+        &[Recv, Write(b"\x83\x00\x00\x01\x80")],
+        &["smb"],
+        false,
+    ),
+    ts_case(
+        Some(SMB_CASE),
+        139,
+        4,
+        "the same EPSON dialogue with its stream in two segments (the SMB parser is split-invariant)",
+        &[
+            Recv,
+            Write(NBT_POSITIVE),
+            Recv,
+            Write(SMB_EPSON_P1),
+            Write(SMB_EPSON_P2),
+            Recv,
+        ],
+        &["smb"],
+        true,
+    ),
+    ts_case(
+        Some(SMB_CASE),
+        139,
+        5,
+        "SMB1 without extended security (the C selftest S659C27D vector): the scanner's null session setup carries the negotiated SessionKey",
+        &[Recv, Write(NBT_POSITIVE), Recv, Write(SMB_S659), Recv],
+        &["smb"],
+        false,
+    ),
+    ts_case(
+        Some(SMB_CASE),
+        445,
+        2,
+        "SMB2: two Negotiate responses (the scanner answers with its negotiate request, then its null session setup), then a SessionSetup response with SPNEGO/NTLMSSP and the scanner's close",
+        &[
+            Recv,
+            Write(SMB2_NEG0),
+            Recv,
+            Write(SMB2_NEG1),
+            Recv,
+            Write(SMB2_SETUP),
+        ],
+        &["smb"],
+        false,
+    ),
+    ts_case(
+        Some(SMB_CASE),
+        445,
+        3,
+        "SMB1 direct on 445: the EPSON stream in two segments",
+        &[Recv, Write(SMB_EPSON_P1), Write(SMB_EPSON_P2), Recv],
+        &["smb"],
+        true,
+    ),
+    ts_case(
+        Some(SMB_CASE),
+        445,
+        4,
+        "SMB1 direct without extended security (the S659C27D vector)",
+        &[Recv, Write(SMB_S659), Recv],
+        &["smb"],
+        false,
+    ),
+    ts_case(
+        Some(SMB_CASE),
+        445,
+        5,
+        "the SMB2 dialogue with its first Negotiate response in two segments",
+        &[
+            Recv,
+            Write(SMB2_NEG0_P1),
+            Write(SMB2_NEG0_P2),
+            Recv,
+            Write(SMB2_NEG1),
+            Recv,
+            Write(SMB2_SETUP),
+        ],
+        &["smb"],
+        true,
+    ),
 ];
 /// The peer role of a stand address: its last octet (198.18.0.x) or last group (fd00:198:18::x).
 pub fn peer_of(ip: IpAddr) -> Option<u8> {
@@ -1142,12 +1285,27 @@ pub fn peer_of(ip: IpAddr) -> Option<u8> {
         }
     }
 }
-/// The scenario of a stand address and TCP port, or `None` (no listener: the peer kernel resets the port).
+/// The generic scenario of a stand address and TCP port, or `None` (no listener: the peer kernel
+/// resets the port). Case-specific scenarios are invisible here: the native stands keep serving
+/// the generic table.
 pub fn tcp_scenario(port: u16, ip: IpAddr) -> Option<&'static TcpScenario> {
+    tcp_scenario_for(None, port, ip)
+}
+
+/// The scenario of a stand address and TCP port in case `case`: its case-specific scenario when
+/// the table has one, else the generic scenario.
+pub fn tcp_scenario_for(case: Option<&str>, port: u16, ip: IpAddr) -> Option<&'static TcpScenario> {
     let peer = peer_of(ip)?;
+    if let Some(case) = case
+        && let Some(sc) = TCP_SCENARIOS
+            .iter()
+            .find(|s| s.port == port && s.peer == peer && s.only_case == Some(case))
+    {
+        return Some(sc);
+    }
     TCP_SCENARIOS
         .iter()
-        .find(|s| s.port == port && s.peer == peer)
+        .find(|s| s.port == port && s.peer == peer && s.only_case.is_none())
 }
 
 // ------------------------------------------------------------------ the scenarios
@@ -1797,6 +1955,11 @@ pub fn tcp_responder_args(c: &TcpCase) -> Vec<String> {
             .collect::<Vec<_>>()
             .join(","),
     ];
+    // Only a case with case-specific scenarios names itself: every earlier case's responder
+    // argv (and its committed evidence) stays byte-for-byte what it was.
+    if TCP_SCENARIOS.iter().any(|x| x.only_case == Some(c.tag)) {
+        a.extend(["--tcp-case".into(), c.tag.into()]);
+    }
     if c.quiet {
         return a;
     }
@@ -3550,7 +3713,7 @@ fn tcp_stand(r: &mut Run, c: &TcpCase, s: &Side<BView>, v: &TcpView, st: &Stand)
             theirs += 1;
             continue;
         }
-        let want_open = tcp_scenario(p.port, p.ip).is_some();
+        let want_open = tcp_scenario_for(Some(c.tag), p.port, p.ip).is_some();
         if answers.len() != 1 || answers[0].open != want_open {
             bad.push(format!(
                 "{}:{}: {} answers, a {} wanted",
@@ -3578,7 +3741,7 @@ fn tcp_stand(r: &mut Run, c: &TcpCase, s: &Side<BView>, v: &TcpView, st: &Stand)
     let mut streams = Vec::new();
     let mut split = Vec::new();
     for x in v.conns.iter().filter(|x| x.open) {
-        let Some(sc) = tcp_scenario(x.port, x.ip) else {
+        let Some(sc) = tcp_scenario_for(Some(c.tag), x.port, x.ip) else {
             continue;
         };
         let (got, want, owed) = (x.peer_stream(), sc.stream(), x.owed(sc));
@@ -3819,7 +3982,7 @@ fn tcp_scanner(r: &mut Run, c: &TcpCase, s: &Side<BView>, v: &TcpView) {
     let mut hello = Vec::new();
     let mut hellos = 0;
     for x in v.conns.iter().filter(|x| x.open) {
-        let Some(sc) = tcp_scenario(x.port, x.ip) else {
+        let Some(sc) = tcp_scenario_for(Some(c.tag), x.port, x.ip) else {
             continue;
         };
         if !c.banners || !TCP_HELLO_PORTS.contains(&x.port) || sc.server_first() {
@@ -3866,7 +4029,8 @@ fn tcp_scanner(r: &mut Run, c: &TcpCase, s: &Side<BView>, v: &TcpView) {
         let mut expected = 0usize;
         let mut counts = Vec::new();
         for x in v.conns.iter().filter(|x| x.open && !x.reconnect) {
-            let tls = ranged && tcp_scenario(x.port, x.ip).is_some_and(TcpScenario::direct_tls);
+            let tls = ranged
+                && tcp_scenario_for(Some(c.tag), x.port, x.ip).is_some_and(TcpScenario::direct_tls);
             expected += usize::from(tls);
             let n = reconnects
                 .iter()
@@ -4020,7 +4184,7 @@ fn tcp_scanner(r: &mut Run, c: &TcpCase, s: &Side<BView>, v: &TcpView) {
                 .iter()
                 .filter(|g| g.flags & RST != 0 && !x.rst_to_fin_without_tcb(g))
                 .collect();
-            let held = tcp_scenario(x.port, x.ip).is_some_and(TcpScenario::held);
+            let held = tcp_scenario_for(Some(c.tag), x.port, x.ip).is_some_and(TcpScenario::held);
             for g in &mine {
                 let dt = g.t - x.reply_t;
                 if !within || !(life + LIFETIME_WINDOW.0..=life + LIFETIME_WINDOW.1).contains(&dt) {
@@ -4196,7 +4360,7 @@ fn without_ipv6_ttl(x: &Rec) -> Rec {
 /// What one TCP step's document proves about its banners: each connection's banners in one run after its `open`
 /// (M1); each connection whose peer sent its whole scenario holds the scenario's applications in flush order; no
 /// banner of a port the stand reset.
-fn tcp_banner_checks(r: &mut Run, s: &Side<BView>, d: &Document) {
+fn tcp_banner_checks(r: &mut Run, c: &TcpCase, s: &Side<BView>, d: &Document) {
     // Per connection key: banner blocks (maximal runs of banner records of the key), each after an open of
     // the key, at most one block per open. Two connections to one (address, port) — the TLS second
     // connection — give two opens and two blocks.
@@ -4253,7 +4417,7 @@ fn tcp_banner_checks(r: &mut Run, s: &Side<BView>, d: &Document) {
             .get(&(*ip, *port))
             .map(|b| b.iter().filter_map(|y| y.app_name()).collect())
             .unwrap_or_default();
-        let Some(sc) = tcp_scenario(*port, *ip) else {
+        let Some(sc) = tcp_scenario_for(Some(c.tag), *port, *ip) else {
             if !got.is_empty() {
                 wrong.push(format!(
                     "{}:{port} no scenario, banners {got:?}",
@@ -4501,7 +4665,7 @@ fn tcp_finish(r: &mut Run, c: &TcpCase, sides: &[Side<BView>], docs: &[Option<Do
     for (s, d) in sides.iter().zip(docs) {
         let Some(d) = d else { continue };
         if s.spec.who == Who::Oracle {
-            tcp_banner_checks(r, s, d);
+            tcp_banner_checks(r, c, s, d);
         }
         let mut by_app: BTreeMap<String, usize> = BTreeMap::new();
         for name in d.records.iter().filter_map(Rec::app_name) {
@@ -4521,7 +4685,7 @@ fn tcp_finish(r: &mut Run, c: &TcpCase, sides: &[Side<BView>], docs: &[Option<Do
         json!(
             TCP_SCENARIOS
                 .iter()
-                .map(|x| json!({"peer": x.peer, "port": x.port, "about": x.about, "apps": x.apps, "split": x.split}))
+                .map(|x| json!({"peer": x.peer, "port": x.port, "case": x.only_case, "about": x.about, "apps": x.apps, "split": x.split}))
                 .collect::<Vec<_>>()
         ),
     );
@@ -4763,7 +4927,7 @@ fn tcp_rmasscan_step(r: &mut Run, c: &TcpCase, s: &Side<BView>, doc: Option<&Doc
     // rmasscan's own banners (M1, the scenarios' applications) are judged here, in its step: before the oracle's
     // step, so that a C that never answered (t08) leaves rmasscan's verdict on its own document standing.
     if let Some(d) = doc {
-        tcp_banner_checks(r, s, d);
+        tcp_banner_checks(r, c, s, d);
     }
 }
 

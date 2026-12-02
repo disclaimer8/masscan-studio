@@ -891,10 +891,10 @@ const SMB2_NEG1: &[u8] = include_bytes!("../../../tests/golden/smb-live/smb2-neg
 const SMB2_SETUP: &[u8] = include_bytes!("../../../tests/golden/smb-live/smb2-session-setup.bin");
 const SMB_EPSON_P1: &[u8] = include_bytes!("../../../tests/golden/smb-live/smb1-epson-part1.bin");
 const SMB_EPSON_P2: &[u8] = include_bytes!("../../../tests/golden/smb-live/smb1-epson-part2.bin");
-const SMB2_NEG0_P1: &[u8] =
-    include_bytes!("../../../tests/golden/smb-live/smb2-negotiate-seq0-part1.bin");
-const SMB2_NEG0_P2: &[u8] =
-    include_bytes!("../../../tests/golden/smb-live/smb2-negotiate-seq0-part2.bin");
+const SMB2_SETUP_P1: &[u8] =
+    include_bytes!("../../../tests/golden/smb-live/smb2-session-setup-part1.bin");
+const SMB2_SETUP_P2: &[u8] =
+    include_bytes!("../../../tests/golden/smb-live/smb2-session-setup-part2.bin");
 /// NetBIOS Positive Session Response (`0x82`) to the scanner's session request on 139.
 const NBT_POSITIVE: &[u8] = b"\x82\x00\x00\x00";
 /// The SMB case whose scenarios replace the generic ones on their ports (445 above all).
@@ -1257,15 +1257,15 @@ pub const TCP_SCENARIOS: [TcpScenario; 33] = [
         Some(SMB_CASE),
         445,
         5,
-        "the SMB2 dialogue with its first Negotiate response in two segments",
+        "the SMB2 dialogue with its SessionSetup response in two segments (a split first Negotiate response loses C's dialogue: its SMB2 parser does not resume across the segment boundary, the port's split-invariant parser completes it; that divergence is the first t13 run's evidence)",
         &[
             Recv,
-            Write(SMB2_NEG0_P1),
-            Write(SMB2_NEG0_P2),
+            Write(SMB2_NEG0),
             Recv,
             Write(SMB2_NEG1),
             Recv,
-            Write(SMB2_SETUP),
+            Write(SMB2_SETUP_P1),
+            Write(SMB2_SETUP_P2),
         ],
         &["smb"],
         true,

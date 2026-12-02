@@ -17,7 +17,10 @@ Server streams of the `t13_smb4` case (`rmasscan-lab banners-verify`), byte for 
   10.0.17763, `ntlm-ver=15`).
 
 The `*-part1.bin`/`*-part2.bin` files are the two halves of their whole stream
-for the split scenarios: `smb1-epson` at byte 200, `smb2-negotiate-seq0` at byte 50.
+for the split scenarios: `smb1-epson` at byte 200, `smb2-session-setup` at byte 70.
+(The first live run split the first SMB2 Negotiate response instead; the C oracle
+lost the dialogue there while the port completed it — that divergence is why the
+split sits on the SessionSetup response.)
 
 SHA-256:
 

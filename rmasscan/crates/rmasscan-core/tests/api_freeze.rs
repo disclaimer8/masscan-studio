@@ -1555,7 +1555,7 @@ fn check_receive() {
     }
     // receive.rs:265
     {
-        let _: fn(&[u8], packet::LinkType, &probe::ReadyPlan) -> Option<[u8; ndp::NDP_FRAME_LEN]> =
+        let _: fn(&[u8], packet::LinkType, &probe::ReadyPlan) -> Option<Vec<u8>> =
             receive::ndp_reply_for;
     }
     // receive.rs:283

@@ -36,6 +36,7 @@ use rmasscan_core::stack::{TableParams, TcpStack, TcpStackFactory};
 
 use crate::tcp::stack::new_stack;
 
+pub use classify::{SmackBenchmark, benchmark_smack};
 pub use driver::{
     StreamAction, StreamResult, banner_stream, ntlmssp_stream, spnego_stream, tls_stream,
     x509_stream,

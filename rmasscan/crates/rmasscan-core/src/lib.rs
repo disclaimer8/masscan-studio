@@ -4,6 +4,7 @@
 
 pub mod arp;
 pub mod banner;
+pub mod benchmark;
 pub mod blackrock;
 pub mod blackrock2;
 mod bytes;

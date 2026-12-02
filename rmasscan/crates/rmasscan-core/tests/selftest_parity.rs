@@ -442,8 +442,8 @@ const FILE_MAP: &[FileFate] = &[
     ("crypto-blackrock.h", P, "core/blackrock.rs"),
     (
         "crypto-blackrock2.c",
-        N,
-        "только benchmark в C; черновик wip/blackrock2-2026-11-28 без C-векторов",
+        P,
+        "core/blackrock2.rs с векторами C-оракула; потребитель — `--benchmark`",
     ),
     (
         "crypto-lcg.c",

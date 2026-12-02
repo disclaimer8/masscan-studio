@@ -502,6 +502,13 @@ pub struct Cli {
         help = "Run the built-in regression checks and exit (alias: --regress)"
     )]
     pub selftest: bool,
+    // `Operation_Benchmark` (main.c:1790-1795): замеры blackrock-1, blackrock-2 и smack, exit 1 у C.
+    #[arg(
+        long = "benchmark",
+        conflicts_with_all = ["list", "echo", "echo_all", "echo_cidr", "readrange", "selftest", "offline", "iflist", "readscan", "packet_trace"],
+        help = "Benchmark BlackRock (1 and 2) and smack and exit (with status 1, as in masscan)"
+    )]
+    pub benchmark: bool,
     // `--nmap` (main-conf.c:2868-2871): справка в стиле nmap в stdout и exit 1, как у C.
     #[arg(
         long = "nmap",

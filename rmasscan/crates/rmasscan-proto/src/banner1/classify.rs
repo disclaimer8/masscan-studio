@@ -160,17 +160,20 @@ impl Classifier {
     /// Автомат `banner1_create` над [`PATTERNS`], один на процесс.
     pub(crate) fn banner1() -> &'static Classifier {
         static C: std::sync::OnceLock<Classifier> = std::sync::OnceLock::new();
-        C.get_or_init(|| Classifier::compile(&PATTERNS))
+        C.get_or_init(|| {
+            let specs: Vec<(&[u8], u8)> = PATTERNS.iter().map(|p| (p.bytes, p.flags)).collect();
+            Classifier::compile_specs(&specs)
+        })
     }
 
     /// `smack_compile` (`src/smack1.c:1152-1230`) для регистронезависимого автомата (`SMACK_CASE_INSENSITIVE`) без
     /// `SMACK_ANCHOR_END` и `SMACK_SNMP_HACK` (в таблице баннеров их нет).
-    fn compile(patterns: &[Pattern]) -> Classifier {
+    fn compile_specs(patterns: &[(&[u8], u8)]) -> Classifier {
         let lower: Vec<Vec<u8>> = patterns
             .iter()
-            .map(|p| p.bytes.to_ascii_lowercase())
+            .map(|(bytes, _)| bytes.to_ascii_lowercase())
             .collect();
-        let anchored = patterns.iter().any(|p| p.flags & ANCHOR_BEGIN != 0);
+        let anchored = patterns.iter().any(|(_, flags)| flags & ANCHOR_BEGIN != 0);
 
         // Символы (`smack_add_symbols`, `:636-656`): каждый байт шаблонов строчными, затем якорь начала (`:1157-1160`).
         let mut symbol_to_char: Vec<usize> = vec![0];
@@ -208,10 +211,10 @@ impl Classifier {
             goto[0][CHAR_ANCHOR_START] = row_no(count);
             count += 1;
         }
-        for (id, (p, bytes)) in patterns.iter().zip(&lower).enumerate() {
+        for (id, ((_, flags), bytes)) in patterns.iter().zip(&lower).enumerate() {
             // `smack_add_prefixes` (`:794-853`).
             let mut state = 0u32;
-            if p.flags & ANCHOR_BEGIN != 0 {
+            if flags & ANCHOR_BEGIN != 0 {
                 state = goto[0][CHAR_ANCHOR_START];
             }
             let mut i = 0;
@@ -316,8 +319,8 @@ impl Classifier {
         // `smack_fixup_wildcards` (`:1106-1150`): в строке после байтов до `*` каждый переход в корень без якоря
         // ведёт туда же, куда `*`; переходы в другие строки (первые байты безъякорных шаблонов) остаются.
         let base = if anchored { UNANCHORED } else { 0 };
-        for (p, bytes) in patterns.iter().zip(&lower) {
-            if p.flags & WILDCARDS == 0 {
+        for ((_, flags), bytes) in patterns.iter().zip(&lower) {
+            if flags & WILDCARDS == 0 {
                 continue;
             }
             for j in 0..bytes.len() {
@@ -422,6 +425,76 @@ fn char_to_symbol_bytes(c: &[usize; ALPHABET]) -> [u8; 256] {
     out
 }
 
+/// Замеры `smack_benchmark` для печати вызывающим: миллионы бит в секунду и производные
+/// счётчика циклов (`clocks/byte`, GHz).
+pub struct SmackBenchmark {
+    pub bits_per_second_million: f64,
+    pub clocks_per_byte: f64,
+    pub clockrate_ghz: f64,
+}
+
+/// `r_rand` (`src/smack1.c:1600-1611`): LCG с `unsigned` состоянием.
+fn r_rand(seed: &mut u32) -> u32 {
+    *seed = seed.wrapping_mul(214_013).wrapping_add(2_531_011);
+    (*seed >> 16) & 0x7fff
+}
+
+/// Буфер и 20 шаблонов `smack_benchmark` (`src/smack1.c:1633-1652`), байт в байт.
+fn benchmark_inputs() -> (Vec<u8>, Vec<Vec<u8>>) {
+    const BUF_SIZE: usize = 1024 * 1024;
+    let mut seed = 0u32;
+    let buf: Vec<u8> = (0..BUF_SIZE)
+        .map(|_| (r_rand(&mut seed) & 0x7f) as u8)
+        .collect();
+    let patterns: Vec<Vec<u8>> = (0..20)
+        .map(|_| {
+            let len = (r_rand(&mut seed) % 3 + r_rand(&mut seed) % 4 + 4) as usize;
+            (0..len)
+                .map(|_| ((r_rand(&mut seed) & 0x7f) | 0x80) as u8)
+                .collect()
+        })
+        .collect();
+    (buf, patterns)
+}
+
+/// `smack_benchmark` (`src/smack1.c:1617-1690`): 30 проходов по мегабайту мусора автоматом из
+/// 20 случайных шаблонов. `__rdtsc` у C это 0 вне MSVC/i386 (`:115-172`), здесь так же:
+/// безопасного счётчика циклов в std нет, а крейту запрещён `unsafe`. `None`, как ветка
+/// `if (result)` у C, только при нулевой сумме возвращённых id (с сентинелом `(size_t)-1`
+/// за каждое несовпадение она практически недостижима).
+pub fn benchmark_smack() -> Option<SmackBenchmark> {
+    const ITERATIONS: u64 = 30;
+    let (buf, patterns) = benchmark_inputs();
+    let specs: Vec<(&[u8], u8)> = patterns.iter().map(|p| (p.as_slice(), 0)).collect();
+    let smack = Classifier::compile_specs(&specs);
+
+    let start = std::time::Instant::now();
+    let cycle1: u64 = 0;
+    let mut result: u64 = 0;
+    for _ in 0..ITERATIONS {
+        let mut state: SearchState = 0;
+        let mut offset = 0usize;
+        while offset < buf.len() {
+            match smack.search_next(&mut state, &buf, &mut offset) {
+                Some(id) => result = result.wrapping_add(id as u64),
+                None => result = result.wrapping_add(u64::MAX),
+            }
+        }
+    }
+    let cycle2: u64 = 0;
+    let elapsed = start.elapsed().as_secs_f64();
+    if result == 0 {
+        return None;
+    }
+    let total_bytes = buf.len() as f64 * ITERATIONS as f64;
+    let cycles = total_bytes / (cycle2 - cycle1) as f64;
+    Some(SmackBenchmark {
+        bits_per_second_million: total_bytes * 8.0 / elapsed / 1_000_000.0,
+        clocks_per_byte: 1.0 / cycles,
+        clockrate_ghz: (cycle2 - cycle1) as f64 / elapsed / 1_000_000_000.0,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,6 +509,32 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
             .collect()
+    }
+
+    /// Вход `smack_benchmark`: LCG и порядок вызовов `r_rand` дают те же буфер и шаблоны, что C.
+    #[test]
+    fn smack_benchmark_inputs_match_c() {
+        let (buf, patterns) = benchmark_inputs();
+        assert_eq!(buf.len(), 1024 * 1024);
+        assert_eq!(
+            &buf[..32],
+            [
+                38, 39, 118, 5, 23, 21, 45, 29, 82, 20, 93, 68, 118, 25, 57, 49, 113, 45, 53, 88,
+                112, 19, 23, 50, 25, 43, 81, 64, 125, 22, 14, 78,
+            ]
+        );
+        assert_eq!(
+            &buf[buf.len() - 16..],
+            [
+                12, 32, 10, 74, 67, 22, 21, 35, 9, 17, 126, 26, 76, 24, 64, 16
+            ]
+        );
+        assert_eq!(
+            patterns.iter().map(Vec::len).collect::<Vec<_>>(),
+            [7, 6, 5, 7, 8, 7, 6, 6, 5, 9, 5, 7, 4, 7, 8, 7, 8, 7, 8, 5]
+        );
+        assert_eq!(patterns[0], [198, 149, 231, 165, 253, 173, 162]);
+        assert_eq!(patterns[19], [230, 198, 204, 248, 172]);
     }
 
     /// Таблица [`PATTERNS`] совпадает с `patterns[]` C, как её видит `banner1_create` (вывод оракула

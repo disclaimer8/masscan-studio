@@ -34,6 +34,9 @@ use crate::targets::{
 /// Операция, для которой готовится конфигурация (`masscan->op`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
+    /// `--benchmark` (`Operation_Benchmark`, main.c:1790-1795): та же подготовка, что у
+    /// [`Operation::Echo`], но `blackrock_rounds` проверяются (замеры строят перестановки).
+    Benchmark,
     /// `--echo` / `--echo-all`: C доходит до `masscan_echo` только через
     /// `apply_excludes`, `optimize` и 63-битную проверку (main.c:1673-1704,
     /// :1799-1805); пустые цели и порты не ошибка.
@@ -716,7 +719,7 @@ pub fn validate(cfg: &ScanConfig, op: Operation) -> Result<EffectiveConfig, Conf
 
     massip.try_range()?;
 
-    if op == Operation::Echo {
+    if op == Operation::Echo || op == Operation::Benchmark {
         return Ok(effective(cfg, op, massip, source_targets, source_excludes));
     }
 
@@ -2255,6 +2258,14 @@ mod tests {
         assert_eq!(err(&cfg, Operation::Scan), ConfigError::ZeroSeed);
         assert_eq!(err(&cfg, Operation::List), ConfigError::ZeroSeed);
         assert!(validate(&cfg, Operation::Echo).is_ok());
+        // Benchmark не строит план скана: пустые цели и seed 0 допустимы, раунды проверяются.
+        assert!(validate(&cfg_with("", ""), Operation::Benchmark).is_ok());
+        let mut bench = cfg.clone();
+        bench.blackrock_rounds = 64;
+        assert_eq!(
+            err(&bench, Operation::Benchmark),
+            ConfigError::BadBlackrockRounds(64)
+        );
         // Earlier errors keep their order over ZeroSeed.
         assert_eq!(
             err(

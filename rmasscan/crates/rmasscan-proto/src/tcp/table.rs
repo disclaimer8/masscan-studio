@@ -22,7 +22,7 @@ use rmasscan_core::cookie::{syn_cookie_ipv4, syn_cookie_ipv6};
 use rmasscan_core::stack::{ConnAddrs, ConnKey, SourceRanges, StackOutput, StackStats};
 
 use super::app::{AppLayer, AppState, ByteBudget, Session, Sessions};
-use super::tcb::{Tcb, TcbResult, TcpState, What, incoming};
+use super::tcb::{Tcb, TcbResult, What, incoming};
 
 const SEC: u64 = 1_000_000;
 
@@ -82,17 +82,6 @@ impl Table {
 
     pub(crate) fn contains(&self, key: &ConnKey) -> bool {
         self.conns.contains_key(key)
-    }
-
-    /// Hop limit SYN-ACK блока, ещё ждущего SYN-ACK (реконнект создан до него с
-    /// заглушкой 255): записи баннеров второго соединения несут TTL своего SYN-ACK,
-    /// как у первого. Живой блок после SYN_SENT не трогается (повторный SYN-ACK игноруется).
-    pub(crate) fn note_synack_ttl(&mut self, key: &ConnKey, ttl: u8) {
-        if let Some(conn) = self.conns.get_mut(key)
-            && conn.tcb.state == TcpState::SynSent
-        {
-            conn.tcb.ttl = ttl;
-        }
     }
 
     /// `tcpcon_create_tcb` для нового ключа (`src/stack-tcp-core.c:970-1060`, вызов `src/main.c:977-985`):

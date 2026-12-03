@@ -81,10 +81,13 @@ impl TcpStack for TcpBannerStack {
         let key = seg.key;
         let flags = seg.flags;
         if flags & SYN_ACK == SYN_ACK {
-            if !self.table.contains(&key)
-                && !self
-                    .table
-                    .create(key, seg.ack, seg.seq.wrapping_add(1), seg.ttl, now_micros)
+            if self.table.contains(&key) {
+                // Реконнект-блок создан до своего SYN-ACK с заглушкой TTL 255: записи второго
+                // соединения несут hop limit именно этого SYN-ACK.
+                self.table.note_synack_ttl(&key, seg.ttl);
+            } else if !self
+                .table
+                .create(key, seg.ack, seg.seq.wrapping_add(1), seg.ttl, now_micros)
             {
                 return false;
             }
@@ -922,6 +925,26 @@ mod tests {
                 .any(|s| s.key == k2 && s.flags == 0x02 && s.seq == cookie),
             "SYN resent"
         );
+        // SYN-ACK второго соединения ставит TTL его записей (блок создан с заглушкой 255
+        // до SYN-ACK): баннер второго соединения несёт hop limit 61, а не 255.
+        let syn2 = SegmentIn {
+            ttl: 61,
+            ..seg_in(k2, SYNACK, R0, cookie.wrapping_add(1), b"")
+        };
+        let mut out = StackOutput::default();
+        assert!(st.on_segment(T0 + 4 * SEC, &syn2, &mut out));
+        let data = SegmentIn {
+            ttl: 61,
+            ..seg_in(k2, PSHACK, R, cookie.wrapping_add(1), b"banner")
+        };
+        assert!(st.on_segment(T0 + 4 * SEC, &data, &mut out));
+        let out = finish_all(&mut st);
+        let recs: Vec<_> = out.banners.into_iter().flatten().collect();
+        assert!(
+            recs.iter().any(|r| r.ttl == 61 && r.payload == b"banner"),
+            "{recs:?}"
+        );
+        assert!(recs.iter().all(|r| r.ttl != 255), "{recs:?}");
     }
 
     /// Cookie реконнекта по IPv6 тот же, что проверит движок в `parse_reply`.

@@ -3156,7 +3156,7 @@ pub const DEVIATIONS: [(&str, &str); 9] = [
     ),
     (
         "ipv6-ttl",
-        "E1.9: C sets ip_ttl for IPv4 only (src/proto-preprocess.c:127), so the ttl of its IPv6 status and banner records (tcb->ttl) is stale; rmasscan's is the SYN-ACK's hop limit; IPv6 ttls are left out when the documents are compared, and rmasscan's -oB IPv6 ttls must be their SYN-ACK's hop limit",
+        "E1.9: C sets ip_ttl for IPv4 only (src/proto-preprocess.c:127), so the ttl of its IPv6 status and banner records (tcb->ttl) is stale; rmasscan's is the SYN-ACK's hop limit, except a reconnect connection's records, whose TCB both scanners create before its SYN-ACK with the placeholder ttl 255 (_do_reconnect, src/stack-tcp-core.c:1685-1692); IPv6 ttls are left out when the documents are compared, and rmasscan's -oB IPv6 ttls must be their SYN-ACK's hop limit or that 255 on a reconnect connection",
     ),
     (
         "ipv4-stack-checksum",
@@ -4744,15 +4744,19 @@ fn tcp_deviations(
                     continue;
                 };
                 for x in d.records.iter().filter(|x| x.ip.is_ipv6()) {
-                    let want = v
-                        .conns
-                        .iter()
-                        .find(|y| y.ip == x.ip && y.port == x.port)
-                        .map(|y| y.reply_ttl);
+                    // A record is on its SYN-ACK's hop limit, except a reconnect connection's:
+                    // its TCB is created before its SYN-ACK with the placeholder ttl 255
+                    // (`_do_reconnect` passes 255 to `tcpcon_create_tcb`, stack-tcp-core.c:1685-1692),
+                    // and both scanners' banner records of it carry that 255.
                     let ttl = match &x.body {
                         Body::Status { ttl, .. } | Body::Banner { ttl, .. } => *ttl,
                     };
-                    bad += usize::from(ttl != want);
+                    let ok = v.conns.iter().any(|y| {
+                        y.ip == x.ip
+                            && y.port == x.port
+                            && (ttl == Some(y.reply_ttl) || (y.reconnect && ttl == Some(255)))
+                    });
+                    bad += usize::from(!ok);
                 }
             }
             (

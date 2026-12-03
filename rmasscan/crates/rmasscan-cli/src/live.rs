@@ -1837,7 +1837,7 @@ pub fn run_debug_if(
             None => writeln!(log, "[-] router-ip = not found(err=-1)").map_err(io_fail)?,
         }
         let mac4 = match (router4, src4, src_mac) {
-            (Some(gw), Some(me), Some(mac)) => resolve_next_hop_until(
+            (Some(gw), Some(me), Some(mac)) => resolve_next_hop_until_vlan(
                 &mut pair,
                 &iface.name,
                 mac,
@@ -1846,6 +1846,7 @@ pub fn run_debug_if(
                 NextHopKind::Router,
                 &backend.arp_policy(),
                 clock.as_ref(),
+                nic.vlan_id,
                 &mut || false,
             )
             .ok()
@@ -1867,7 +1868,7 @@ pub fn run_debug_if(
                     .and_then(|r| r.gateway)
             });
             let mac6 = match (gw6, src_mac) {
-                (Some(gw), Some(mac)) => resolve_next_hop_v6_until(
+                (Some(gw), Some(mac)) => resolve_next_hop_v6_until_vlan(
                     &mut pair,
                     &iface.name,
                     mac,
@@ -1876,6 +1877,7 @@ pub fn run_debug_if(
                     NextHopKind::Router,
                     &backend.ndp_policy(),
                     clock.as_ref(),
+                    nic.vlan_id,
                     &mut || false,
                 )
                 .ok()

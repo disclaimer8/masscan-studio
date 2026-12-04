@@ -1,0 +1,6 @@
+[tls90] start 2026-12-02T18:07:17Z
+[tls90] commit 88dfc3e0d6da05be48d6117c416241f11352e9e0
+581d153ee8e6f17ab8395fa771c73d6b81f8f6c96f38210b123d4f6b7f0fd7af  /home/a1/rmasscan-fuzz-tls90-88dfc3e0/target/release/rmasscan-lab
+fuzz tcp family tls seed 20261125: 70791421 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(484) KiB: CLEAN
+[tls90] tcp:tls rc=0 at 2026-12-02T19:37:17Z
+[tls90] ALL DONE 2026-12-02T19:37:17Z

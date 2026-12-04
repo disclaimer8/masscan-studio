@@ -278,6 +278,9 @@ pub struct ScanConfig {
     /// `--debug-tcp`/`--tcp-debug` (`SET_debug_tcp`, main-conf.c:2348-2357, таблица :2425): глобальный
     /// `is_tcp_debug` C; строки `LOGtcb` стека TCP в stderr. В эхо не пишется, как у C (глобал, не поле).
     pub debug_tcp: bool,
+    /// `--debug if` (`Operation_DebugIF`, main-conf.c:2777-2780, main.c:1755-1758): самопроверка
+    /// каждого настроенного адаптера вместо скана. В эхо не пишется, как у C (операция, не ключ таблицы).
+    pub debug_if: bool,
 }
 
 /// Значения `--http-*` одного скана (`struct Masscan::http`, `src/main-conf.c:1300-1505`). Одиночные опции
@@ -368,6 +371,7 @@ impl Default for ScanConfig {
             pfring: false,
             sendq: false,
             debug_tcp: false,
+            debug_if: false,
         }
     }
 }
@@ -2221,6 +2225,13 @@ pub fn apply_core_kv(cfg: &mut ScanConfig, key: &str, val: &str) -> Result<bool,
         }
         // main-conf.c:2768-2769: строка без потребителя.
         "datadir" => cfg.datadir = Some(value.to_string()),
+        // main-conf.c:2777-2780: операция ставится только при значении `if` (сравнение EQUALS:
+        // без регистра и разделителей, как `normalize_key`); прочее значение игнорируется.
+        "debug" => {
+            if normalize_key(value) == "if" {
+                cfg.debug_if = true;
+            }
+        }
         // main-conf.c:2882-2884, :2967: значение игнорируется, флаг ставится; отказывает живой скан
         // в [`validate`] (pfring) либо хранится без эффекта (sendq вне Windows у C эффекта нет).
         "pfring" => cfg.pfring = true,

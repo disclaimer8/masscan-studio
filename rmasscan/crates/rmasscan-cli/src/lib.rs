@@ -357,6 +357,11 @@ pub fn run(
         run_benchmark(cfg.blackrock_rounds, out)?;
         return Err(LOGGED.into());
     }
+    // `Operation_DebugIF` (main.c:1755-1758): самопроверка адаптеров вместо скана, итог всегда успех.
+    if cfg.debug_if {
+        live::run_debug_if(&cfg, backend, out, log)?;
+        return finish(out);
+    }
     // Р8: захват только для живого скана; `--echo` лишь печатает ключ `pcap-filename`.
     if full.pcap_filename.as_deref().is_some_and(|f| !f.is_empty())
         && (cli.list || cli.offline || cfg.offline || cli.iflist || !cli.readscan.is_empty())

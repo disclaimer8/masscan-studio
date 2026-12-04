@@ -120,6 +120,8 @@ pub struct TcpBannerSettings {
     pub capture_html: bool,
     /// TLS: hello, захват и режимы проверок.
     pub tls: TlsSettings,
+    /// `--debug-tcp` (`is_tcp_debug` C): строки `LOGtcb` стека TCP в stderr.
+    pub debug_tcp: bool,
 }
 
 impl Default for TcpBannerSettings {
@@ -130,6 +132,7 @@ impl Default for TcpBannerSettings {
             http_request: HTTP_DEFAULT_REQUEST.to_vec(),
             capture_html: false,
             tls: TlsSettings::default(),
+            debug_tcp: false,
         }
     }
 }

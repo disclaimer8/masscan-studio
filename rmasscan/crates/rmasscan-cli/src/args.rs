@@ -566,6 +566,19 @@ pub struct Cli {
         help = "Report banners: UDP replies (dns-ver, ntp, nbtstat, snmp, isakmp, coap, memcached, zeroaccess and raw) and TCP connections through a user-mode TCP stack (http, ftp, smtp, pop3, imap4, ssh, telnet, vnc, rdp, memcached, minecraft; alias: --banner)"
     )]
     pub banners: Vec<String>,
+    // `debug-tcp`/`tcp-debug` (`F_BOOL`, `SET_debug_tcp`, main-conf.c:2348-2357, :2425): строки `LOGtcb`
+    // стека TCP в stderr; применяется по порядку argv вместе с баннерами ([`Cli::banner_steps`]).
+    #[arg(
+        long = "debug-tcp",
+        alias = "tcp-debug",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "",
+        action = clap::ArgAction::Append,
+        value_name = "BOOL",
+        help = "Print TCP stack debug lines (LOGtcb) to stderr (alias: --tcp-debug)"
+    )]
+    pub debug_tcp: Vec<String>,
     // `nobanners`/`nobanner` (`F_BOOL`, `src/main-conf.c:1546-1554`, :2379): `is_banners = !parseBoolean(value)`.
     #[arg(
         long = "nobanners",
@@ -1002,7 +1015,8 @@ const POSITIONAL_KEYS: [&str; 35] = [
 
 /// Опции баннеров: идентификатор clap и ключ `masscan_set_parameter` (`src/main-conf.c:2377-2403`,
 /// `connection-timeout` старого стиля `:2765-2767`).
-const BANNER_KEYS: [(&str, &str); 18] = [
+const BANNER_KEYS: [(&str, &str); 19] = [
+    ("debug_tcp", "debug-tcp"),
     ("banners", "banners"),
     ("nobanners", "nobanners"),
     ("rawudp", "rawudp"),
@@ -4732,6 +4746,12 @@ adapter-ip = 198.18.0.9\noutput-filename = base.xml\n",
                 .to_config()
                 .is_err()
         );
+        // `debug-tcp`/`tcp-debug` (`F_BOOL`): голый флаг, `=false` и последнее вхождение решает.
+        assert!(cfg(&["--debug-tcp"]).debug_tcp);
+        assert!(!cfg(&["--debug-tcp=false"]).debug_tcp);
+        assert!(cfg(&["--tcp-debug"]).debug_tcp);
+        assert!(!cfg(&["--debug-tcp", "--debug-tcp=false"]).debug_tcp);
+        assert!(cfg(&["--debug-tcp=false", "--debug-tcp"]).debug_tcp);
         let cli = parse(&[
             "--max-rate",
             "50",

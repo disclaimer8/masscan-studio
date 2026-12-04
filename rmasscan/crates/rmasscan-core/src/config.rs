@@ -275,6 +275,9 @@ pub struct ScanConfig {
     /// (pcap_sendqueue); бэкенд Windows у порта очередь отправки использует и без флага, поэтому
     /// хранится без эффекта и без эхо.
     pub sendq: bool,
+    /// `--debug-tcp`/`--tcp-debug` (`SET_debug_tcp`, main-conf.c:2348-2357, таблица :2425): глобальный
+    /// `is_tcp_debug` C; строки `LOGtcb` стека TCP в stderr. В эхо не пишется, как у C (глобал, не поле).
+    pub debug_tcp: bool,
 }
 
 /// Значения `--http-*` одного скана (`struct Masscan::http`, `src/main-conf.c:1300-1505`). Одиночные опции
@@ -364,6 +367,7 @@ impl Default for ScanConfig {
             datadir: None,
             pfring: false,
             sendq: false,
+            debug_tcp: false,
         }
     }
 }
@@ -2221,6 +2225,8 @@ pub fn apply_core_kv(cfg: &mut ScanConfig, key: &str, val: &str) -> Result<bool,
         // в [`validate`] (pfring) либо хранится без эффекта (sendq вне Windows у C эффекта нет).
         "pfring" => cfg.pfring = true,
         "sendq" | "sendqueue" => cfg.sendq = true,
+        // `SET_debug_tcp` (main-conf.c:2348-2357): пустое значение это 1, иначе `parseBoolean`.
+        "debugtcp" | "tcpdebug" => cfg.debug_tcp = parse_bool(value),
         // `SET_randomize_hosts` (main-conf.c:1851-1860): значение игнорируется, эхо пусто; порядок хостов и так
         // перемешивает BlackRock.
         "randomizehosts" => {}

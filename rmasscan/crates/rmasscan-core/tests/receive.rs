@@ -407,6 +407,7 @@ fn replies_to_any_address_of_the_source_range_are_accepted() {
             legacy_c_17_port_mask: false,
             source_ipv6: None,
             next_hop_mac_ipv6: None,
+            vlan_id: None,
         }],
     )
     .unwrap();
@@ -596,10 +597,21 @@ fn bad_ip_version_is_rejected() {
 }
 
 #[test]
-fn vlan_is_never_read_as_ipv4() {
-    // Тег 802.1Q перед настоящим IPv4: должен быть Unsupported, не Open.
+fn vlan_8021q_is_stripped_qinq_is_not() {
+    // Тег 802.1Q перед настоящим IPv4 снимается, как `parse_vlan` у C: тот же ответ, что без тега.
     let inner = Spec::synack().frame(LinkType::Ethernet);
-    for tpid in [[0x81u8, 0x00], [0x88, 0xa8], [0x91, 0x00]] {
+    let want = parse(&inner, LinkType::Ethernet);
+    let mut tagged = inner[..12].to_vec();
+    tagged.extend_from_slice(&[0x81, 0x00, 0x00, 0x05]); // TPID + TCI
+    tagged.extend_from_slice(&inner[12..]); // ethertype 0800 + IP
+    assert_eq!(parse(&tagged, LinkType::Ethernet), want);
+    // Вложенный второй тег снимается тем же циклом.
+    let mut nested = inner[..12].to_vec();
+    nested.extend_from_slice(&[0x81, 0x00, 0x00, 0x05, 0x81, 0x00, 0x00, 0x07]);
+    nested.extend_from_slice(&inner[12..]);
+    assert_eq!(parse(&nested, LinkType::Ethernet), want);
+    // QinQ TPID не снимаются.
+    for tpid in [[0x88u8, 0xa8], [0x91, 0x00]] {
         let mut f = inner[..12].to_vec();
         f.extend_from_slice(&tpid);
         f.extend_from_slice(&[0x00, 0x05]); // TCI
@@ -609,12 +621,12 @@ fn vlan_is_never_read_as_ipv4() {
             Err(ParseError::Unsupported(Unsupported::Vlan))
         );
     }
-    // Даже если "тип" в 12..14 подменён на VLAN у кадра, где дальше нет тела.
+    // Кадр, где дальше заголовка тега нет тела.
     let mut short = vec![0u8; 14];
     short[12..14].copy_from_slice(&[0x81, 0x00]);
     assert_eq!(
         parse(&short, LinkType::Ethernet),
-        Err(ParseError::Unsupported(Unsupported::Vlan))
+        Err(ParseError::Truncated("vlan header"))
     );
 }
 
@@ -911,6 +923,18 @@ fn arp_fixed_field_errors_are_typed() {
     assert_eq!(decode(&f), Err(ArpError::NotArp(0x0800)));
     let mut f = good;
     f[12..14].copy_from_slice(&[0x81, 0x00]);
+    // Подменённый EtherType без вставленного тега: внутренний тип читается из заголовка ARP.
+    assert_eq!(decode(&f), Err(ArpError::NotArp(0x0800)));
+    // Настоящий тег 802.1Q снимается: тот же разобранный ответ и разрешение.
+    let mut tagged = good[..12].to_vec();
+    tagged.extend_from_slice(&[0x81, 0x00, 0x00, 0x2a]);
+    tagged.extend_from_slice(&good[12..42]);
+    assert_eq!(decode(&tagged), decode(&good));
+    let mut pend = PendingResolve::new(MAC_ME, A_IP_ME, A_IP_GW);
+    assert_eq!(pend.offer(&tagged), Some(GW_MAC));
+    // QinQ не снимается.
+    let mut f = good;
+    f[12..14].copy_from_slice(&[0x88, 0xa8]);
     assert_eq!(decode(&f), Err(ArpError::Vlan));
 }
 
@@ -2210,6 +2234,7 @@ mod ipv6_never_panic {
                 legacy_c_17_port_mask: false,
                 source_ipv6: Some(ME6),
                 next_hop_mac_ipv6: None,
+                vlan_id: None,
             }],
         )
         .unwrap()
@@ -2419,6 +2444,7 @@ mod ipv6_deep_generators {
                 legacy_c_17_port_mask: false,
                 source_ipv6: Some(ME6),
                 next_hop_mac_ipv6: None,
+                vlan_id: None,
             }],
         )
         .unwrap()

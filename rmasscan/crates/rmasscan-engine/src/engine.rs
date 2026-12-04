@@ -41,6 +41,7 @@ use std::time::Duration;
 
 use rmasscan_core::arp::ARP_FRAME_LEN;
 use rmasscan_core::banner::BannerRecord;
+#[cfg(test)]
 use rmasscan_core::ndp::NDP_FRAME_LEN;
 use rmasscan_core::packet::LinkType;
 use rmasscan_core::probe::{NicBinding, PlanError, ProbeCursor, ReadyPlan};
@@ -667,7 +668,7 @@ struct Shared {
     /// Кадры Neighbor Advertisement от RX к TX своего адаптера (`stack_transmit_packetbuffer`, stack-queue.h:36:
     /// RX форматирует ответ, отправляет TX). Пишет RX-поток адаптера, читает его TX-поток. Пусто и не читается у
     /// адаптера без `source_ipv6`, поэтому путь IPv4 не меняется.
-    ndp_out: Vec<Mutex<VecDeque<[u8; NDP_FRAME_LEN]>>>,
+    ndp_out: Vec<Mutex<VecDeque<Vec<u8>>>>,
     /// `plan.nics()[k].source_ipv6.is_some()`: отвечает ли адаптер `k` на Neighbor Solicitation.
     ndp_enabled: Vec<bool>,
     /// [`EngineOptions::arp_responder`].
@@ -966,8 +967,8 @@ const ARP_OUT_CAP: usize = 64;
 /// снятие, отправка идёт без неё), очередь остаётся на месте со своей ёмкостью, и ответ на редкий запрос не стоит
 /// выделения памяти в RX (ревью задачи 14a, M5). Головой очереди владеет только этот TX-поток (RX кладёт в хвост,
 /// `finalize` читает после выхода потоков), поэтому первые `snapshot` кадров и есть снимок.
-fn flush_replies<const N: usize>(
-    queue: &Mutex<VecDeque<[u8; N]>>,
+fn flush_replies<F: AsRef<[u8]>>(
+    queue: &Mutex<VecDeque<F>>,
     keep_going: &dyn Fn() -> bool,
     tx: &mut dyn Tx,
     timeout: Duration,
@@ -987,7 +988,7 @@ fn flush_replies<const N: usize>(
             break;
         };
         taken += 1;
-        if let Ok(SendStatus::Sent) = tx.send(&frame, timeout) {
+        if let Ok(SendStatus::Sent) = tx.send(frame.as_ref(), timeout) {
             sent += 1;
         }
     }

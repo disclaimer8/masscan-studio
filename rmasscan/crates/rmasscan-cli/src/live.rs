@@ -59,9 +59,9 @@ use rmasscan_engine::{
     AdapterPair, BannerOptions, Engine, EngineOptions, Event, Outcome, Output, Progress, Reason,
     RxHealth, StackSummary, TcpStackOptions,
 };
-use rmasscan_net::arp_resolve::{ArpPolicy, NextHopKind, arp_binding, resolve_next_hop_until};
+use rmasscan_net::arp_resolve::{ArpPolicy, NextHopKind, arp_binding, resolve_next_hop_until_vlan};
 use rmasscan_net::discover::{NextHopWhy, Source, usable_source_mac};
-use rmasscan_net::ndp_resolve::{NdpPolicy, ndp_binding, resolve_next_hop_v6_until};
+use rmasscan_net::ndp_resolve::{NdpPolicy, ndp_binding, resolve_next_hop_v6_until_vlan};
 use rmasscan_net::{
     DetectError, Detected, DetectedV6, Iface, Interfaces, NetError, NextHop, NextHop6, Overrides,
     RouteTable, Targets, Targets6, detect, detect_mixed, detect_offline, detect_v6,
@@ -293,6 +293,7 @@ fn nic_binding(
         // IPv6 только при целях IPv6: по `source_ipv6` движок включает ответчик NS (T4), план IPv4 без него.
         source_ipv6: ipv6.map(|v| v.source),
         next_hop_mac_ipv6: ipv6.and_then(|v| v.next_hop_mac),
+        vlan_id: nic.and_then(|n| n.vlan_id),
         binding: binding.clone(),
     })
 }
@@ -1208,7 +1209,7 @@ pub fn run_live_conf(
             };
             let arp = arp_binding(&binding.interface_id, my_ip, my_mac, binding.source_ports);
             let mut pair = open(backend, name, &arp)?;
-            let r = resolve_next_hop_until(
+            let r = resolve_next_hop_until_vlan(
                 &mut pair,
                 name,
                 my_mac,
@@ -1217,6 +1218,7 @@ pub fn run_live_conf(
                 kind,
                 &backend.arp_policy(),
                 clock.as_ref(),
+                p.eff.nics().get(k).and_then(|n| n.vlan_id),
                 &mut || backend.interrupts() > 0,
             );
             // Адаптер фазы ARP закрывается до открытия адаптера скана.
@@ -1249,7 +1251,7 @@ pub fn run_live_conf(
             };
             let ndp = ndp_binding(&binding.interface_id, my_mac, ip, binding.source_ports);
             let mut pair = open(backend, name, &ndp)?;
-            let r = resolve_next_hop_v6_until(
+            let r = resolve_next_hop_v6_until_vlan(
                 &mut pair,
                 name,
                 my_mac,
@@ -1258,6 +1260,7 @@ pub fn run_live_conf(
                 kind,
                 &backend.ndp_policy(),
                 clock.as_ref(),
+                p.eff.nics().get(k).and_then(|n| n.vlan_id),
                 &mut || backend.interrupts() > 0,
             );
             // Адаптер фазы NDP закрывается до открытия адаптера скана.

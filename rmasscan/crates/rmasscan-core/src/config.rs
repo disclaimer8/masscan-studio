@@ -124,10 +124,6 @@ pub enum ConfigError {
     /// тем же текстом, имя как набрано.
     #[error("nmap({name}): {text}")]
     NmapUnsupported { name: String, text: &'static str },
-    /// Кадры с тегом 802.1Q порт не строит и не разбирает (`receive::Unsupported::Vlan`); живой скан
-    /// с `--vlan` отказывает до первого кадра вместо тихого скана без тега.
-    #[error("VLAN-tagged frames are not supported")]
-    VlanUnsupported,
     /// `--pfring` без бэкенда PF_RING: строка C при недоступном адаптере (`rawsock.c:642-645`).
     #[error(
         "No pfring adapter available. Please install pfring or run masscan without the --pfring option."
@@ -688,16 +684,10 @@ pub fn validate(cfg: &ScanConfig, op: Operation) -> Result<EffectiveConfig, Conf
     if op == Operation::List && cfg.infinite {
         return Err(ConfigError::InfiniteWithList);
     }
-    // Живой скан (включая --offline с построением кадров) с VLAN или PF_RING отказывает до первого кадра:
-    // теги 802.1Q порт не строит и не разбирает, бэкенда PF_RING нет. -sL/--echo кадров не строят и,
-    // как у C, ключи просто хранят.
-    if op == Operation::Scan {
-        if cfg.pfring {
-            return Err(ConfigError::PfringUnsupported);
-        }
-        if cfg.nics.iter().any(|n| n.vlan_id.is_some()) {
-            return Err(ConfigError::VlanUnsupported);
-        }
+    // Живой скан (включая --offline с построением кадров) с PF_RING отказывает до первого кадра:
+    // бэкенда PF_RING нет. -sL/--echo кадров не строят и, как у C, ключ просто хранят.
+    if op == Operation::Scan && cfg.pfring {
+        return Err(ConfigError::PfringUnsupported);
     }
     check_shard(cfg.shard)?;
     if op != Operation::Echo && cfg.blackrock_rounds >= 64 {
@@ -2474,17 +2464,15 @@ mod tests {
         assert_eq!(err(&cfg, Operation::List), ConfigError::EmptyTargets);
     }
 
-    /// `--vlan`/`--pfring` хранятся, но живой скан отказывает до первого кадра; `-sL` и `--echo`
-    /// ключи просто хранят (кадров не строят), `--sendq` ничему не мешает.
+    /// `--pfring` хранится, но живой скан отказывает до первого кадра; `--vlan` живой скан
+    /// принимает (теги строят шаблоны IPv4), `-sL` и `--echo` ключи просто хранят
+    /// (кадров не строят), `--sendq` ничему не мешает.
     #[test]
-    fn validate_refuses_vlan_and_pfring_for_scan_only() {
+    fn validate_refuses_pfring_for_scan_only_and_accepts_vlan() {
         let mut cfg =
             read_paused_conf("seed = 1\nrange = 10.0.0.1\nports = 80\nvlan = 7\n").unwrap();
         assert_eq!(cfg.nics[0].vlan_id, Some(7));
-        assert_eq!(
-            validate(&cfg, Operation::Scan).unwrap_err(),
-            ConfigError::VlanUnsupported
-        );
+        assert!(validate(&cfg, Operation::Scan).is_ok());
         assert!(validate(&cfg, Operation::List).is_ok());
         assert!(validate(&cfg, Operation::Echo).is_ok());
         cfg.nics[0].vlan_id = None;

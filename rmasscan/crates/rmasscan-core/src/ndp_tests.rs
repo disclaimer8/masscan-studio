@@ -257,6 +257,38 @@ fn incoming_ns_answer_equals_c_bytes() {
     assert_eq!((p.target, p.target_lla, p.flags), (MY_IP2, MY_MAC, 0x60));
 }
 
+/// Тег 802.1Q: декодеры снимают его перед IPv6, запрос VLAN-разрешения тегируется, ответ
+/// сохраняет тег запроса (C копирует кадр целиком как шаблон, stack-ndpv6.c:145).
+#[test]
+fn vlan_tagged_ndp_frames_decode_and_tag_requests() {
+    fn tagged(frame: &[u8], tci: u16) -> Vec<u8> {
+        let mut v = frame[..12].to_vec();
+        v.extend_from_slice(&[0x81, 0x00]);
+        v.extend_from_slice(&tci.to_be_bytes());
+        v.extend_from_slice(&frame[12..]);
+        v
+    }
+    let ns = encode_neighbor_solicitation(MY_MAC, ME, TARGET);
+    assert_eq!(
+        decode_neighbor_solicitation(&tagged(&ns, 42)),
+        decode_neighbor_solicitation(&ns)
+    );
+    let na = encode_neighbor_advertisement(ROUTER_MAC, TARGET, MY_MAC, ME);
+    assert_eq!(
+        decode_neighbor_advertisement(&tagged(&na, 42)),
+        decode_neighbor_advertisement(&na)
+    );
+    let pending = PendingNdp::new_vlan(MY_MAC, ME, TARGET, Some(42));
+    assert_eq!(pending.request_frame(), ns);
+    assert_eq!(pending.request_frame_vec(), tagged(&ns, 42));
+    let mut pending = PendingNdp::new_vlan(MY_MAC, ME, TARGET, Some(42));
+    assert_eq!(pending.offer(&tagged(&na, 42)), Some(ROUTER_MAC));
+
+    let request = tagged(&router_ns(true), 7);
+    let answer = answer_neighbor_solicitation_vlan(&request, MY_MAC, MY_IP2, None).unwrap();
+    assert_eq!(answer, tagged(&hex(NA_C), 7));
+}
+
 /// C (:145) копирует запрос и не переписывает `payload_length`: на NS без опции (payload 24) он шлёт 86 байт с
 /// длиной 0x0018. Вывод C на этом входе взят из h.c (`ns_no_opt_opcode_set`); порт обязан отличаться ровно
 /// двумя байтами длины.

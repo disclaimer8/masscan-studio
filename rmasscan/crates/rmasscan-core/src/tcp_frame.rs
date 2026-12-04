@@ -181,12 +181,16 @@ impl TcpFrameBuilder {
     pub fn from_plan(plan: &ReadyPlan) -> Self {
         let binding = plan.binding();
         let mods = plan.effective().packet_modifiers();
-        let v4 = TcpSynTemplate::new_with_options(
+        let mut v4 = TcpSynTemplate::new_with_options(
             binding.source_mac,
             binding.next_hop_mac,
             binding.link_type,
             &mods,
         );
+        // Стековые кадры IPv4 строятся из того же тегированного шаблона, что зонды.
+        if let Some(vlan) = plan.nics().first().and_then(|nic| nic.vlan_id) {
+            v4.set_vlan(vlan);
+        }
         let v6 = plan
             .nics()
             .first()

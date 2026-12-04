@@ -43,7 +43,7 @@ use crate::checksum::{
     word_sum,
 };
 use crate::cookie::{icmp_echo_cookie, syn_cookie_ipv4, syn_cookie_ipv6};
-use crate::ndp::{NDP_FRAME_LEN, answer_neighbor_solicitation};
+use crate::ndp::answer_neighbor_solicitation_vlan;
 use crate::packet::LinkType;
 use crate::probe::ReadyPlan;
 use crate::ranges::{RangeList, contains_sorted};
@@ -78,7 +78,7 @@ pub enum ChecksumPolicy {
 /// Что остановка разбора не поддерживает.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsupported {
-    /// 802.1Q / QinQ: теги не снимаются, кадр не трактуется как IPv4.
+    /// QinQ-теги `0x88a8`/`0x9100`: не снимаются (обычный 802.1Q `0x8100` снимается, как у C).
     Vlan,
 }
 
@@ -286,23 +286,20 @@ pub fn udp_payload(frame: &[u8], link: LinkType) -> Option<&[u8]> {
 }
 
 /// Ответ на входящий Neighbor Solicitation для `source_ipv6` адаптера `nic[0]` (`main.c:829-840` и `:859`,
-/// `stack_ndpv6_incoming_request`, `stack-ndpv6.c:95-182`): готовый кадр Neighbor Advertisement (86 байт,
-/// `payload_length` 32) или `None`. `None` для плана без `source_ipv6` (IPv4 и Студия), для не Ethernet, для кадра
-/// не NS и для NS чужого адреса. Кадр не парсится как зонд и в результаты не попадает.
+/// `stack_ndpv6_incoming_request`, `stack-ndpv6.c:95-182`): готовый кадр Neighbor Advertisement
+/// (86 байт, 90 с тегом 802.1Q запроса или адаптера) или `None`. `None` для плана без `source_ipv6`
+/// (IPv4 и Студия), для не Ethernet, для кадра не NS и для NS чужого адреса. Кадр не парсится как зонд
+/// и в результаты не попадает.
 ///
 /// Отличие от C: адресат NS это наш адрес либо его solicited-node multicast (RFC 4861 §7.1.1); C принимает любой
 /// `ff02::/16` (`is_ipv6_multicast`, main.c:515-520).
-pub fn ndp_reply_for(
-    frame: &[u8],
-    link: LinkType,
-    plan: &ReadyPlan,
-) -> Option<[u8; NDP_FRAME_LEN]> {
+pub fn ndp_reply_for(frame: &[u8], link: LinkType, plan: &ReadyPlan) -> Option<Vec<u8>> {
     if link != LinkType::Ethernet {
         return None;
     }
     let nic = plan.nics().first()?;
     let my_ip = nic.source_ipv6?;
-    answer_neighbor_solicitation(frame, nic.binding.source_mac, my_ip)
+    answer_neighbor_solicitation_vlan(frame, nic.binding.source_mac, my_ip, nic.vlan_id)
 }
 
 /// Ответ на входящий ARP-запрос к адресу источника IPv4 адаптера `nic[0]` (`main.c:829`, `:878-887`,
@@ -328,8 +325,8 @@ pub fn arp_reply_for(
 /// там уже обработаны.
 pub(crate) fn locate_ipv6(frame: &[u8], link: LinkType) -> Result<Option<&[u8]>, ParseError> {
     match link {
-        LinkType::Ethernet => match be16_at(frame, 12) {
-            Some(0x86dd) if frame.len() >= 14 => Ok(Some(&frame[14..])),
+        LinkType::Ethernet => match ethernet_inner(frame) {
+            Ok((0x86dd, ip)) => Ok(Some(ip)),
             _ => Ok(None),
         },
         LinkType::Null => {
@@ -348,17 +345,26 @@ pub(crate) fn locate_ipv6(frame: &[u8], link: LinkType) -> Result<Option<&[u8]>,
     }
 }
 
+/// Внутренний EtherType и полезная нагрузка Ethernet-кадра после снятия тегов 802.1Q
+/// (`parse_vlan`, proto-preprocess.c:489-525; вложенные теги снимаются циклом, id не проверяется).
+fn ethernet_inner(frame: &[u8]) -> Result<(u16, &[u8]), ParseError> {
+    let mut et = be16_at(frame, 12).ok_or(ParseError::Truncated("ethernet header"))?;
+    let mut off = 14usize;
+    while et == 0x8100 {
+        et = be16_at(frame, off + 2).ok_or(ParseError::Truncated("vlan header"))?;
+        off += 4;
+    }
+    Ok((et, &frame[off..]))
+}
+
 /// Находит IPv4-заголовок. `Ok(None)`: кадр не IPv4 (ARP, IPv6, прочее).
 pub(crate) fn locate_ipv4(frame: &[u8], link: LinkType) -> Result<Option<&[u8]>, ParseError> {
     match link {
         LinkType::Ethernet => {
-            let ethertype = be16_at(frame, 12).ok_or(ParseError::Truncated("ethernet header"))?;
-            if frame.len() < 14 {
-                return Err(ParseError::Truncated("ethernet header"));
-            }
+            let (ethertype, ip) = ethernet_inner(frame)?;
             match ethertype {
-                0x0800 => Ok(Some(&frame[14..])),
-                0x8100 | 0x88a8 | 0x9100 => Err(ParseError::Unsupported(Unsupported::Vlan)),
+                0x0800 => Ok(Some(ip)),
+                0x88a8 | 0x9100 => Err(ParseError::Unsupported(Unsupported::Vlan)),
                 _ => Ok(None),
             }
         }
@@ -1118,6 +1124,7 @@ mod tests_ipv6 {
                 legacy_c_17_port_mask: false,
                 source_ipv6,
                 next_hop_mac_ipv6: None,
+                vlan_id: None,
             }],
         )
         .unwrap()

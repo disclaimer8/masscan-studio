@@ -6,8 +6,8 @@
 //!
 //! Отличия [`decode`] (резолвер и ответы ARP-скана) от C, намеренные: C пропускает hw type 6 и проверяет длины через
 //! `&&` (`protocol_length != 4 && hardware_length != 6`, то есть пропускает
-//! кадр с одной неверной длиной); здесь допустимо только 1/0x0800/6/4. VLAN
-//! возвращает [`ArpError::Vlan`]. Источник Ethernet должен совпадать с
+//! кадр с одной неверной длиной); здесь допустимо только 1/0x0800/6/4. Теги 802.1Q
+//! снимаются без проверки id, QinQ возвращает [`ArpError::Vlan`]. Источник Ethernet должен совпадать с
 //! sender MAC в ARP. Ответчик ([`incoming_request`], [`answer_request`]) принимает запрос ровно как C, со всеми этими
 //! странностями: его ответ уходит на провод и обязан совпасть с ответом C.
 
@@ -67,6 +67,24 @@ pub fn encode_request(my_mac: [u8; 6], my_ip: u32, target_ip: u32) -> [u8; ARP_F
     f
 }
 
+/// Запрос [`encode_request`] с тегом 802.1Q, когда `vlan` задан (`stack_arp_resolve`,
+/// stack-arpv4.c:121-160): тело ARP сдвигается на 4 байта внутри тех же 60 байт кадра,
+/// в тег пишутся младшие 16 бит значения, как в C.
+pub fn encode_request_vlan(
+    my_mac: [u8; 6],
+    my_ip: u32,
+    target_ip: u32,
+    vlan: Option<u32>,
+) -> [u8; ARP_FRAME_LEN] {
+    let mut f = encode_request(my_mac, my_ip, target_ip);
+    if let Some(vlan) = vlan {
+        f.copy_within(14..42, 18);
+        f[12..16].copy_from_slice(&[0x81, 0x00, (vlan >> 8) as u8, vlan as u8]);
+        f[16..18].copy_from_slice(&[0x08, 0x06]);
+    }
+    f
+}
+
 /// Кадр ответа ARP (60 байт, дополнение нулями): Ethernet от `sender_mac` к `target_mac`, opcode 2, отправитель
 /// `sender_mac`/`sender_ip`, получатель `target_mac`/`target_ip`. Раскладка `stack_arp_incoming_request`
 /// (`src/stack-arpv4.c:301-356`); им строит ответ [`answer_request`].
@@ -88,24 +106,34 @@ pub fn encode_reply(
     f
 }
 
-/// Разбирает Ethernet-кадр с ARP. Границы проверяются до чтения.
+/// Разбирает Ethernet-кадр с ARP, снимая теги 802.1Q (id не проверяется, как в
+/// `proto-preprocess.c:parse_arp` через `parse_vlan`). Границы проверяются до чтения.
 pub fn decode(frame: &[u8]) -> Result<ArpPacket, ArpError> {
-    if frame.len() < ETH_LEN + ARP_LEN {
-        // Тип можно прочитать, если он есть, чтобы VLAN назвать честно.
-        if let Some(t) = frame.get(12..14)
-            && matches!(u16::from_be_bytes([t[0], t[1]]), 0x8100 | 0x88a8 | 0x9100)
-        {
-            return Err(ArpError::Vlan);
-        }
+    let Some(t) = frame.get(12..14) else {
+        return Err(ArpError::Truncated(frame.len()));
+    };
+    let mut ethertype = u16::from_be_bytes([t[0], t[1]]);
+    if matches!(ethertype, 0x88a8 | 0x9100) {
+        return Err(ArpError::Vlan);
+    }
+    let mut off = ETH_LEN;
+    while ethertype == 0x8100 {
+        let Some(inner) = frame.get(off + 2..off + 4) else {
+            return Err(ArpError::Truncated(frame.len()));
+        };
+        ethertype = u16::from_be_bytes([inner[0], inner[1]]);
+        off += 4;
+    }
+    if matches!(ethertype, 0x88a8 | 0x9100) {
+        return Err(ArpError::Vlan);
+    }
+    if frame.len() < off + ARP_LEN {
         return Err(ArpError::Truncated(frame.len()));
     }
-    let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
-    match ethertype {
-        0x0806 => {}
-        0x8100 | 0x88a8 | 0x9100 => return Err(ArpError::Vlan),
-        other => return Err(ArpError::NotArp(other)),
+    if ethertype != 0x0806 {
+        return Err(ArpError::NotArp(ethertype));
     }
-    let a = &frame[ETH_LEN..];
+    let a = &frame[off..];
     let hw = u16::from_be_bytes([a[0], a[1]]);
     let proto = u16::from_be_bytes([a[2], a[3]]);
     if hw != 1 {
@@ -209,21 +237,30 @@ pub struct PendingResolve {
     my_mac: [u8; 6],
     my_ip: u32,
     target_ip: u32,
+    vlan_id: Option<u32>,
     resolved: Option<[u8; 6]>,
 }
 
 impl PendingResolve {
     pub fn new(my_mac: [u8; 6], my_ip: u32, target_ip: u32) -> Self {
+        Self::new_vlan(my_mac, my_ip, target_ip, None)
+    }
+
+    /// Как [`PendingResolve::new`], но запрос тегируется 802.1Q, когда `vlan_id` задан
+    /// (адаптер с `adapter->vlan_id` в `stack_arp_resolve`). Ответ принимается и с тегом, и без:
+    /// [`decode`] теги снимает без проверки id.
+    pub fn new_vlan(my_mac: [u8; 6], my_ip: u32, target_ip: u32, vlan_id: Option<u32>) -> Self {
         Self {
             my_mac,
             my_ip,
             target_ip,
+            vlan_id,
             resolved: None,
         }
     }
 
     pub fn request_frame(&self) -> [u8; ARP_FRAME_LEN] {
-        encode_request(self.my_mac, self.my_ip, self.target_ip)
+        encode_request_vlan(self.my_mac, self.my_ip, self.target_ip, self.vlan_id)
     }
 
     pub fn resolved(&self) -> Option<[u8; 6]> {

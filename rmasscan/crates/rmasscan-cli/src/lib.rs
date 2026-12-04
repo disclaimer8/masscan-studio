@@ -98,11 +98,11 @@ fn is_hello_refusal(msg: &str) -> bool {
 /// `--echo`/`--echo-all`, `--iflist`, `--readscan` и `--offline` без трассировки ничего не строят и принимают любые
 /// порты. TCP поверх IPv6 идёт живым путём и трассировкой (R7 снят в T5); план CLI повторяет эту проверку
 /// (`PlanError::Ipv6PortNotTcp`).
-fn refuse_ipv6_non_tcp(cli: &Cli, cfg: &ScanConfig) -> Result<(), String> {
+fn refuse_ipv6_non_tcp(cli: &Cli, cfg: &ScanConfig, benchmark: bool) -> Result<(), String> {
     if !cfg.targets.has_ipv6_targets() {
         return Ok(());
     }
-    let listing = cli.list || cli.echo || cli.echo_all || cli.iflist;
+    let listing = cli.list || cli.echo || cli.echo_all || cli.iflist || benchmark;
     if listing || (cli.offline && !cli.packet_trace) || !cli.readscan.is_empty() {
         return Ok(());
     }
@@ -245,6 +245,39 @@ fn readscan(
 const SHARD_SEED_WARNING: &str =
     "[-] WARNING: --seed <num> is not specified\n    HINT: all shards must share the same seed\n";
 
+/// `Operation_Benchmark` (`main.c:1790-1795`): заголовок по ширине указателя и три секции замеров
+/// в форматах C (`%5.3f`). Вызывающий после этого выходит с кодом 1, как `exit(1)` C.
+fn run_benchmark(rounds: u32, out: &mut dyn Write) -> Result<(), String> {
+    let mut s = format!(
+        "=== benchmarking ({}-bits) ===\n\n",
+        size_of::<*const ()>() * 8
+    );
+    s.push_str("-- blackrock-1 -- \n");
+    s.push_str(&format!("rounds = {rounds}\n"));
+    if let Some(rate) =
+        rmasscan_core::benchmark::benchmark_blackrock(rounds).map_err(|e| e.to_string())?
+    {
+        s.push_str(&format!("iterations/second = {rate:5.3}-million\n"));
+    }
+    s.push('\n');
+    s.push_str("-- blackrock-2 -- \n");
+    s.push_str(&format!("rounds = {rounds}\n"));
+    if let Some(rate) =
+        rmasscan_core::benchmark::benchmark_blackrock2(rounds).map_err(|e| e.to_string())?
+    {
+        s.push_str(&format!("iterations/second = {rate:5.3}-million\n"));
+    }
+    s.push('\n');
+    s.push_str("-- smack-1 -- \n");
+    if let Some(b) = rmasscan_proto::benchmark_smack() {
+        s.push_str(&format!(
+            "bits/second = {:5.3}-million\nclocks/byte = {:5.3}\nclockrate = {:5.3}-GHz\n",
+            b.bits_per_second_million, b.clocks_per_byte, b.clockrate_ghz
+        ));
+    }
+    write_out(out, &s)
+}
+
 /// Первый `--banner1` в общем порядке argv и файлов `-c` и его позиция clap (для порядка с `--nmap`):
 /// из [`Cli::resolve`], где argv и файлы применяются по позициям. При ошибке разбора файлов остаётся
 /// argv-вхождение: правее него C уже вышел, ошибки левее здесь не различаются.
@@ -310,12 +343,19 @@ pub fn run(
     }
     let cfg = cli.to_config()?;
     let full = cli.resolve()?;
-    refuse_ipv6_non_tcp(cli, &cfg)?;
+    refuse_ipv6_non_tcp(cli, &cfg, cli.benchmark || full.benchmark)?;
     // Р2, main-conf.c:3625-3627: в конце разбора командной строки, для любой операции, `--shard` с `OF > 1` и seed 0
     // (не задан ни в argv, ни в файле) печатает предупреждение: каждый процесс шарда взял бы свою энтропию.
     if cfg.shard.of > 1 && cfg.seed == 0 {
         let _ = log.write_all(SHARD_SEED_WARNING.as_bytes());
         let _ = log.flush();
+    }
+    // `Operation_Benchmark` (main.c:1790-1795): после подготовки конфигурации (исключения, optimize,
+    // 63 бита), до пустых целей скана; C после замеров делает `exit(1)`.
+    if cli.benchmark || full.benchmark {
+        validate(&cfg, Operation::Benchmark).map_err(|e| e.to_string())?;
+        run_benchmark(cfg.blackrock_rounds, out)?;
+        return Err(LOGGED.into());
     }
     // Р8: захват только для живого скана; `--echo` лишь печатает ключ `pcap-filename`.
     if full.pcap_filename.as_deref().is_some_and(|f| !f.is_empty())
@@ -1705,6 +1745,54 @@ mod tests {
             Err(ParseError::Masscan(t)) => assert_eq!(t, "banner1: empty parameter"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// `--benchmark` (`Operation_Benchmark`, main.c:1790-1795): секции и форматы C, exit 1;
+    /// числа замеров недетерминированы, проверяются заголовки, раунды и суффиксы строк.
+    #[test]
+    fn benchmark_dispatch_and_format_follow_c() {
+        let run_cli = |args: &[&str]| {
+            let cli = Cli::try_parse_masscan(args.iter().copied()).unwrap();
+            let (mut out, mut log) = (Vec::new(), Vec::new());
+            let r = run(&cli, &FakeBackend::default(), &mut out, &mut log);
+            (
+                r,
+                String::from_utf8(out).unwrap(),
+                String::from_utf8(log).unwrap(),
+            )
+        };
+        let (r, out, log) = run_cli(&["rmasscan", "--benchmark", "--blackrock-rounds", "1"]);
+        assert_eq!(r.unwrap_err(), LOGGED);
+        assert!(log.is_empty());
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "=== benchmarking (64-bits) ===");
+        assert_eq!(lines[1], "");
+        assert_eq!(lines[2], "-- blackrock-1 -- ");
+        assert_eq!(lines[3], "rounds = 1");
+        assert!(lines[4].starts_with("iterations/second = "), "{out}");
+        assert!(lines[4].ends_with("-million"), "{out}");
+        assert_eq!(lines[5], "");
+        assert_eq!(lines[6], "-- blackrock-2 -- ");
+        assert_eq!(lines[7], "rounds = 1");
+        assert!(lines[8].starts_with("iterations/second = "), "{out}");
+        assert_eq!(lines[9], "");
+        assert_eq!(lines[10], "-- smack-1 -- ");
+        assert!(lines[11].starts_with("bits/second = "), "{out}");
+        assert!(lines[11].ends_with("-million"), "{out}");
+        assert_eq!(lines[12], "clocks/byte = 0.000");
+        assert_eq!(lines[13], "clockrate = 0.000-GHz");
+        // Ключ файла ставит операцию, значение не читается; раунды берутся из разрешённой конфигурации.
+        let scratch = Scratch::new();
+        let conf = scratch
+            .write("bench.conf", b"benchmark = false\nblackrock-rounds = 2\n")
+            .display()
+            .to_string();
+        let (r, out, _) = run_cli(&["rmasscan", "-c", &conf]);
+        assert_eq!(r.unwrap_err(), LOGGED);
+        assert!(out.contains("rounds = 2"), "{out}");
+        // С другими операциями argv конфликтует на разборе, как остальные операции порта.
+        assert!(Cli::try_parse_masscan(["rmasscan", "--benchmark", "--selftest"]).is_err());
+        assert!(Cli::try_parse_masscan(["rmasscan", "--benchmark", "--echo"]).is_err());
     }
 
     #[test]

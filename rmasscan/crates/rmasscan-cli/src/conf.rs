@@ -89,6 +89,8 @@ pub struct FullConf {
     pub banner1: Option<String>,
     /// Позиция clap этого `banner1` (для файла — позиция его маркера `-c`): порядок против `--nmap`.
     pub banner1_pos: Option<usize>,
+    /// Ключ `benchmark` файла (`Operation_Benchmark`, main-conf.c:2976-2978); argv-флаг держит `Cli`.
+    pub benchmark: bool,
 }
 
 /// Глубина вложенности `conf =` / `resume =` / `includefile =` (Р7): больше
@@ -300,6 +302,8 @@ pub fn apply_conf_key(
                 base.banner1 = Some(value.to_string());
             }
         }
+        // main-conf.c:2976-2978: значение не читается, операция ставится всегда.
+        "benchmark" => base.benchmark = true,
         "bannertypes" | "bannertype" | "bannerapps" | "bannerapp" => {
             base.scan.banner_types.insert(banner_app(value)?);
         }
@@ -740,6 +744,7 @@ mod tests {
             port_default: 0,
             banner1: None,
             banner1_pos: None,
+            benchmark: false,
         }
     }
 

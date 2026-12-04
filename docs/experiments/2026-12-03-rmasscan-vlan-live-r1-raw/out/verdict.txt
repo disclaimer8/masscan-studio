@@ -1,0 +1,4 @@
+rust: open=True banner=True vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: PASS

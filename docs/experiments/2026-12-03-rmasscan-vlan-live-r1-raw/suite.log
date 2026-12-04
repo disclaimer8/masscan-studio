@@ -1,0 +1,355 @@
+[vlan-live] start 2026-12-03T02:25:10Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T02:25:10Z
+[vlan-live] start 2026-12-03T02:25:10Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=0
+[vlan-live] rust rc=0
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=0
+[vlan-live] control rc=0
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+[vlan-live] verdict rc=1 at 2026-12-03T02:25:41Z
+[vlan-live] verdict rc=1 at 2026-12-03T02:25:41Z
+[vlan-live] ALL DONE 2026-12-03T02:25:41Z
+[vlan-live] ALL DONE 2026-12-03T02:25:41Z
+[vlan-live] start 2026-12-03T02:42:14Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T02:42:14Z
+[vlan-live] start 2026-12-03T02:42:14Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=0
+[vlan-live] rust rc=0
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=0
+[vlan-live] control rc=0
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+[vlan-live] verdict rc=1 at 2026-12-03T02:42:45Z
+[vlan-live] verdict rc=1 at 2026-12-03T02:42:45Z
+[vlan-live] ALL DONE 2026-12-03T02:42:45Z
+[vlan-live] ALL DONE 2026-12-03T02:42:45Z
+[vlan-live] start 2026-12-03T02:44:04Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T02:44:04Z
+[vlan-live] start 2026-12-03T02:44:04Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=1
+[vlan-live] rust rc=1
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=1
+[vlan-live] control rc=1
+rust: open=False banner=False vlan42_in_pcap=False
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+rust: open=False banner=False vlan42_in_pcap=False
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+[vlan-live] verdict rc=1 at 2026-12-03T02:44:25Z
+[vlan-live] verdict rc=1 at 2026-12-03T02:44:25Z
+[vlan-live] ALL DONE 2026-12-03T02:44:25Z
+[vlan-live] ALL DONE 2026-12-03T02:44:25Z
+[vlan-live] start 2026-12-03T02:48:01Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T02:48:01Z
+[vlan-live] start 2026-12-03T02:48:01Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=0
+[vlan-live] rust rc=0
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=0
+[vlan-live] control rc=0
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+[vlan-live] verdict rc=1 at 2026-12-03T02:48:31Z
+[vlan-live] verdict rc=1 at 2026-12-03T02:48:31Z
+[vlan-live] ALL DONE 2026-12-03T02:48:31Z
+[vlan-live] ALL DONE 2026-12-03T02:48:31Z
+[vlan-live] start 2026-12-03T02:56:36Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T02:56:37Z
+[vlan-live] start 2026-12-03T02:56:37Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=0
+[vlan-live] rust rc=0
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=0
+[vlan-live] control rc=0
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+[vlan-live] verdict rc=1 at 2026-12-03T02:57:08Z
+[vlan-live] verdict rc=1 at 2026-12-03T02:57:08Z
+[vlan-live] ALL DONE 2026-12-03T02:57:08Z
+[vlan-live] ALL DONE 2026-12-03T02:57:08Z
+[vlan-live] start 2026-12-03T05:19:18Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T05:19:19Z
+[vlan-live] start 2026-12-03T05:19:19Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=0
+[vlan-live] rust rc=0
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=0
+[vlan-live] control rc=0
+rust: open=True banner=True vlan42_in_pcap=True
+oracle: open=False banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+rust: open=True banner=True vlan42_in_pcap=True
+oracle: open=False banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+[vlan-live] verdict rc=1 at 2026-12-03T05:19:56Z
+[vlan-live] verdict rc=1 at 2026-12-03T05:19:56Z
+[vlan-live] ALL DONE 2026-12-03T05:19:56Z
+[vlan-live] ALL DONE 2026-12-03T05:19:56Z
+[vlan-live] start 2026-12-03T05:20:55Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T05:20:55Z
+[vlan-live] start 2026-12-03T05:20:55Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=0
+[vlan-live] rust rc=0
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=0
+[vlan-live] control rc=0
+rust: open=True banner=True vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+rust: open=True banner=True vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+[vlan-live] verdict rc=1 at 2026-12-03T05:21:26Z
+[vlan-live] verdict rc=1 at 2026-12-03T05:21:26Z
+[vlan-live] ALL DONE 2026-12-03T05:21:26Z
+[vlan-live] ALL DONE 2026-12-03T05:21:26Z
+[vlan-live] start 2026-12-03T05:28:24Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+/home/a1/rm-vlan-live-ee88bf60/run-vlan-labpeer.sh: line 8: 4: lab bin
+[vlan-live] start 2026-12-03T13:27:22Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T13:27:22Z
+[vlan-live] start 2026-12-03T13:27:22Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=0
+[vlan-live] rust rc=0
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=0
+[vlan-live] control rc=0
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=False banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=False banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+[vlan-live] verdict rc=1 at 2026-12-03T13:27:59Z
+[vlan-live] verdict rc=1 at 2026-12-03T13:27:59Z
+[vlan-live] ALL DONE 2026-12-03T13:27:59Z
+[vlan-live] ALL DONE 2026-12-03T13:27:59Z
+[vlan-live] start 2026-12-03T13:48:24Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T13:48:24Z
+[vlan-live] start 2026-12-03T13:48:24Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=0
+[vlan-live] rust rc=0
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=0
+[vlan-live] control rc=0
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=False banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=False banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+[vlan-live] verdict rc=1 at 2026-12-03T13:49:02Z
+[vlan-live] verdict rc=1 at 2026-12-03T13:49:02Z
+[vlan-live] ALL DONE 2026-12-03T13:49:02Z
+[vlan-live] ALL DONE 2026-12-03T13:49:02Z
+[vlan-live] start 2026-12-03T13:52:42Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T13:52:42Z
+[vlan-live] start 2026-12-03T13:52:42Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=0
+[vlan-live] rust rc=0
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=0
+[vlan-live] control rc=0
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=False banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+rust: open=False banner=False vlan42_in_pcap=True
+oracle: open=False banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+[vlan-live] verdict rc=1 at 2026-12-03T13:53:19Z
+[vlan-live] verdict rc=1 at 2026-12-03T13:53:19Z
+[vlan-live] ALL DONE 2026-12-03T13:53:19Z
+[vlan-live] ALL DONE 2026-12-03T13:53:19Z
+[vlan-live] start 2026-12-03T15:41:36Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T15:41:36Z
+[vlan-live] start 2026-12-03T15:41:36Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=0
+[vlan-live] rust rc=0
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=0
+[vlan-live] control rc=0
+rust: open=True banner=True vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+rust: open=True banner=True vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+[vlan-live] verdict rc=1 at 2026-12-03T15:42:14Z
+[vlan-live] verdict rc=1 at 2026-12-03T15:42:14Z
+[vlan-live] ALL DONE 2026-12-03T15:42:14Z
+[vlan-live] ALL DONE 2026-12-03T15:42:14Z
+[vlan-live] start 2026-12-03T20:11:26Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T20:11:26Z
+[vlan-live] start 2026-12-03T20:11:26Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=0
+[vlan-live] rust rc=0
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=0
+[vlan-live] control rc=0
+rust: open=True banner=True vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+rust: open=True banner=True vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: FAIL
+[vlan-live] verdict rc=1 at 2026-12-03T20:12:04Z
+[vlan-live] verdict rc=1 at 2026-12-03T20:12:04Z
+[vlan-live] ALL DONE 2026-12-03T20:12:04Z
+[vlan-live] ALL DONE 2026-12-03T20:12:04Z
+[vlan-live] start 2026-12-03T20:15:59Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] start 2026-12-03T20:15:59Z
+[vlan-live] start 2026-12-03T20:15:59Z
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+580c1f184ff6badaa386f8cb93db2f9e641f3dcf36818bbd7c7ce6a2ebd4ab0b  /home/a1/rm-vlan-live-ee88bf60/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[vlan-live] rust rc=0
+[vlan-live] rust rc=0
+[vlan-live] oracle rc=0
+[vlan-live] oracle rc=0
+[vlan-live] control rc=0
+[vlan-live] control rc=0
+rust: open=True banner=True vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: PASS
+rust: open=True banner=True vlan42_in_pcap=True
+oracle: open=True banner=False vlan42_in_pcap=True
+control(no --vlan): open=False (want False)
+verdict: PASS
+[vlan-live] verdict rc=0 at 2026-12-03T20:16:30Z
+[vlan-live] verdict rc=0 at 2026-12-03T20:16:30Z
+[vlan-live] ALL DONE 2026-12-03T20:16:30Z
+[vlan-live] ALL DONE 2026-12-03T20:16:30Z

@@ -169,6 +169,7 @@ fn name(app: u16) -> &'static str {
         28 => "coap",
         35 => "isakmp",
         9 => "ssl",
+        10 => "smb",
         15 => "X509",
         16 => "X509CA",
         20 => "vuln",
@@ -753,7 +754,7 @@ fn tcp_wire(c: &TcpCase, who: Who, t0: f64) -> (Frames, Vec<SimRec>, (usize, usi
                 port: h.dp,
                 sport: h.sp,
                 syn_seq: h.seq,
-                sc: tcp_scenario(h.dp, h.dst),
+                sc: tcp_scenario_for(Some(c.tag), h.dp, h.dst),
                 snd_nxt: 0,
                 rcv_nxt: h.seq.wrapping_add(1),
                 established: false,
@@ -1061,7 +1062,7 @@ fn tcp_wire(c: &TcpCase, who: Who, t0: f64) -> (Frames, Vec<SimRec>, (usize, usi
                         port: g.key.remote_port,
                         sport,
                         syn_seq: g.seq,
-                        sc: tcp_scenario(g.key.remote_port, ip),
+                        sc: tcp_scenario_for(Some(c.tag), g.key.remote_port, ip),
                         snd_nxt: isn.wrapping_add(1),
                         rcv_nxt: g.seq.wrapping_add(1),
                         established: false,
@@ -1853,7 +1854,8 @@ fn the_case_table_is_the_window_of_the_plan() {
             "t09_quiet_timers",
             "t10_tls4",
             "t11_tls6",
-            "t12_heartbleed"
+            "t12_heartbleed",
+            "t13_smb4"
         ]
     );
     let s = steps("b01_banners").unwrap();
@@ -2008,7 +2010,7 @@ fn tcp_scenarios_make_the_declared_banners_and_their_scripts_follow_the_parsers(
     assert!(about(25, 2).contains("454") && about(21, 2).contains("530"));
     assert!(about(25, 5).contains("\"220-\" on 25"));
     assert!(TCP_SCENARIOS.iter().filter(|x| x.split).count() >= 4);
-    // Every scenario is found at its IPv4 and its IPv6 peer.
+    // Every scenario is found at its IPv4 and its IPv6 peer, case-specific ones only in their case.
     for sc in &TCP_SCENARIOS {
         let v6 = IpAddr::V6(Ipv6Addr::new(
             0xfd00,
@@ -2020,8 +2022,16 @@ fn tcp_scenarios_make_the_declared_banners_and_their_scripts_follow_the_parsers(
             0,
             u16::from(sc.peer),
         ));
-        assert_eq!(tcp_scenario(sc.port, v6), Some(sc));
-        assert_eq!(tcp_scenario(sc.port, ip4(sc.peer)), Some(sc));
+        assert_eq!(tcp_scenario_for(sc.only_case, sc.port, v6), Some(sc));
+        assert_eq!(
+            tcp_scenario_for(sc.only_case, sc.port, ip4(sc.peer)),
+            Some(sc)
+        );
+        if sc.only_case.is_none() {
+            assert_eq!(tcp_scenario(sc.port, ip4(sc.peer)), Some(sc));
+        } else {
+            assert_ne!(tcp_scenario(sc.port, ip4(sc.peer)), Some(sc));
+        }
     }
     assert_eq!(tcp_scenario(80, ip4(9)), None);
     // A held connection never has its hello read (Peek, then Hold): its close resets, no socket stays on the 4-tuple.
@@ -2134,8 +2144,13 @@ fn the_tcp_cases_scan_from_their_own_source_with_one_argv_for_both_scanners() {
     assert!(after("--tcp-ips").ends_with("fd00:198:18::5"));
     assert_eq!(
         after("--tcp-ports"),
-        "21,22,23,25,80,110,143,443,3389,5900,11211,25565"
+        "21,22,23,25,80,110,139,143,443,445,3389,5900,11211,25565"
     );
+    // Only the SMB case names itself to the responder (its 445 scenarios replace the TLS ones).
+    assert!(!r.contains(&"--tcp-case".to_owned()));
+    let r_smb = tcp_responder_args(&tcp_case("t13_smb4").unwrap());
+    let at = r_smb.iter().position(|x| x == "--tcp-case").unwrap();
+    assert_eq!(r_smb[at + 1], "t13_smb4");
     assert_eq!(after("--heartbeat-iface"), "veth-b");
     assert_eq!(after("--heartbeat-dst"), "02:aa:00:00:00:01");
     assert_eq!(after("--heartbeat-secs"), "22");

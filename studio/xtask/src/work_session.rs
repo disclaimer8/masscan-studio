@@ -1034,7 +1034,11 @@ fn start(root: &Path, runner: &Path, replace: bool) -> Result<()> {
 pub fn main_entry(root: &Path) -> Result<()> {
     let args = std::env::args().skip(2).collect::<Vec<_>>();
     let a = args.iter().map(String::as_str).collect::<Vec<_>>();
-    match a.as_slice(){
+    dispatch(root, &a)
+}
+
+fn dispatch(root: &Path, args: &[&str]) -> Result<()> {
+    match args {
   ["capabilities"]=>request(Request::Capabilities{}),
   ["single-target","inspect"]=>request(Request::SingleTarget{operation:SingleTarget::Inspect{}}),
   ["single-target","capture",generation]=>request(Request::SingleTarget{operation:SingleTarget::Capture{generation:(*generation).into()}}),
@@ -1066,6 +1070,21 @@ pub fn main_entry(root: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+    #[test]
+    fn legacy_stage_refuses_before_opening_sources_or_contacting_a_host() {
+        let error = dispatch(
+            Path::new("/nonexistent"),
+            &[
+                "stage",
+                "/nonexistent/studio-tool",
+                "/nonexistent/studio-runner",
+            ],
+        )
+        .unwrap_err();
+        assert!(error.contains("IPC build staging is disabled"), "{error}");
+        assert!(error.contains("work-session replace"), "{error}");
+    }
+
     #[test]
     fn authentication_peer_fixture() {
         let Some(path) = std::env::var_os("STUDIO_AUTH_TEST_SOCKET") else {

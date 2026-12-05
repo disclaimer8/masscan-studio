@@ -103,14 +103,8 @@ mod tests {
         let ui = MainWindow::new().unwrap();
         ui.window().set_size(slint::LogicalSize::new(1160., 740.));
         let rows = Rc::new(Rows {
-            observations: RefCell::new(HashMap::new()),
-            hosts: RefCell::new(HashMap::new()),
-            table: RefCell::new(Table::new(0)),
-            keys: RefCell::new(HashMap::new()),
-            notify: ModelNotify::default(),
-            summary_dirty: Cell::new(true),
             simulation: Cell::new(true),
-            archived: Cell::new(false),
+            ..Rows::default()
         });
         rows.add(
             (2..62)

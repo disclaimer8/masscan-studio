@@ -6,6 +6,11 @@ fixture-only. The separate macOS fixture profiles keep their admission checks.
 The engine includes the IPv4 CLI protocol work merged in PR #55. Studio's
 profiles remain TCP-only; UDP, ICMP, SCTP and ARP scanning are not exposed in its UI.
 
+The [working-session security correction](../docs/experiments/2026-11-13-work-session-security.md)
+removes IPC installation and selection of executable builds. Development hosts
+must pin their original hashes; build changes require OS-authorized replacement.
+Previously installed hosts need replacement separately from source integration.
+
 Builds, CI, Simulation and physical-network acceptance are separate evidence.
 Historical native results belong to the package identified in their dated report;
 rebuilding after the history rewrite does not transfer that acceptance.

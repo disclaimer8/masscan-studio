@@ -1,4 +1,5 @@
-//! Fixed-purpose, explicitly authorized working host. It never accepts a shell command.
+//! Fixed-purpose host pinned to the executables approved at administrator launch.
+//! No request may install code or expand the executable allowlist.
 use std::{
     collections::BTreeSet,
     fs::{self, File, OpenOptions},
@@ -16,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use studio_platform::{
-    audit::Peer,
+    audit::{CodeIdentity, Peer},
     unix::Identity,
     work_session::{self as wire, Config, Fixture, Request, Response, SingleTarget},
 };
@@ -34,8 +35,6 @@ struct State {
     capture_busy: bool,
     runs: BTreeSet<String>,
     stopping: bool,
-    selected: Option<(String, String)>,
-    callers: BTreeSet<String>,
 }
 impl State {
     fn new() -> Self {
@@ -50,26 +49,15 @@ impl State {
             capture_busy: false,
             runs: BTreeSet::new(),
             stopping: false,
-            selected: None,
-            callers: BTreeSet::new(),
         }
     }
 }
 struct Shared {
     config: Config,
+    caller_code: CodeIdentity,
     dir: PathBuf,
     state: Mutex<State>,
     sequence: AtomicUsize,
-}
-impl Shared {
-    fn snapshot(&self) -> Config {
-        let mut c = self.config.clone();
-        if let Some((tool, runner)) = &self.state.lock().unwrap().selected {
-            c.caller_hash = tool.clone();
-            c.runner_hash = runner.clone();
-        }
-        c
-    }
 }
 fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -90,69 +78,10 @@ fn protected_tool(c: &Config) -> Result<PathBuf> {
     studio_platform::trusted::verify(&p, &c.tool_hash)?;
     Ok(p)
 }
-fn selected_tool(c: &Config) -> Result<PathBuf> {
+fn approved_tool(c: &Config) -> Result<PathBuf> {
     let p = studio_platform::macos::installed_path(&c.caller_hash)?;
     studio_platform::trusted::verify(&p, &c.caller_hash)?;
     Ok(p)
-}
-struct StageDir(PathBuf);
-impl Drop for StageDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(self.0.join("studio-runner"));
-        let _ = fs::remove_dir(&self.0);
-    }
-}
-fn copy_build(build: &wire::Build, uid: u32, destination: &Path) -> Result<()> {
-    let source = wire::open_build(build, uid)?;
-    let mut output = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(destination)
-        .map_err(error)?;
-    let size = std::io::copy(&mut source.take(wire::MAX_BUILD + 1), &mut output).map_err(error)?;
-    if size == 0 || size > wire::MAX_BUILD {
-        return Err("Staged source exceeded build bound".into());
-    }
-    output.sync_all().map_err(error)?;
-    if studio_platform::trusted::file_hash(destination)? != build.sha256 {
-        return Err("Staged source hash changed or differs from requested build".into());
-    }
-    Ok(())
-}
-fn install_build(build: &wire::Build, uid: u32) -> Result<()> {
-    build.validate()?;
-    let destination = studio_platform::macos::installed_path(&build.sha256)?;
-    let parent = destination.parent().unwrap().parent().unwrap();
-    wire::protected(parent, false)?;
-    if destination.try_exists().map_err(error)? {
-        return studio_platform::trusted::verify(&destination, &build.sha256);
-    }
-    let staging_path = parent.join(format!(
-        ".work-stage-{}",
-        studio_protocol::id_text(studio_protocol::new_id()?)
-    ));
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&staging_path)
-        .map_err(error)?;
-    let stage = StageDir(staging_path);
-    let copy = stage.0.join("studio-runner");
-    copy_build(build, uid, &copy)?;
-    super::runner_setup::validate(&copy).map_err(error)?;
-    fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).map_err(error)?;
-    // A root-owned parent and exclusive session reservation prevent user races.
-    // create_dir refuses any existing version, including a dangling link.
-    let target = destination.parent().unwrap();
-    fs::DirBuilder::new()
-        .mode(0o755)
-        .create(target)
-        .map_err(error)?;
-    if let Err(e) = fs::rename(&copy, &destination) {
-        let _ = fs::remove_dir(target);
-        return Err(error(e));
-    }
-    studio_platform::trusted::verify(&destination, &build.sha256)
 }
 fn build_single_target_permit(
     intent: studio_protocol::single_target::Intent,
@@ -200,9 +129,7 @@ fn build_single_target_permit(
 }
 fn fixture_allowed(shared: &Shared) -> Result<()> {
     if shared.state.lock().unwrap().single_target.is_some() {
-        return Err(
-            "Revoke the single-target permit before using the fixture or changing builds".into(),
-        );
+        return Err("Revoke the single-target permit before using the fixture".into());
     }
     Ok(())
 }
@@ -226,7 +153,7 @@ fn reserve_revocation(shared: &Arc<Shared>) -> Result<Reservation> {
         return Err("Working session busy; revocation refused".into());
     }
     // Exactly one control operation may exceed the ordinary helper/job limit.
-    // It grants no child/scan capacity and excludes creation/staging/fixture work.
+    // It grants no child/scan capacity and excludes permit creation and fixture work.
     state.active += 1;
     state.fixture_busy = true;
     Ok(Reservation {
@@ -271,7 +198,7 @@ fn single_target(
                     "Remove existing fixture/permit before creating a single-target permit".into(),
                 );
             }
-            let config = shared.snapshot();
+            let config = shared.config.clone();
             protected_tool(&config)?;
             let runner = studio_platform::macos::installed_path(&config.runner_hash)?;
             studio_platform::trusted::verify(&runner, &config.runner_hash)?;
@@ -317,57 +244,6 @@ fn single_target(
         },
     )
 }
-fn reserve_stage(shared: &Arc<Shared>) -> Result<Reservation> {
-    let reservation = reserve(shared, false, true, true)?;
-    fixture_allowed(shared)?;
-    if shared.state.lock().unwrap().generation.is_some() {
-        return Err("Take down the owned fixture before changing builds".into());
-    }
-    Ok(reservation)
-}
-fn publish_selection(shared: &Shared, tool: String, runner: String) -> Result<()> {
-    let mut config = shared.config.clone();
-    config.caller_hash = tool.clone();
-    config.runner_hash = runner.clone();
-    wire::validate_config(&config)?;
-    let path = shared.dir.join(format!(
-        "host-{}.json",
-        studio_protocol::id_text(studio_protocol::new_id()?)
-    ));
-    let result = (|| {
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o644)
-            .open(&path)
-            .map_err(error)?;
-        file.write_all(&serde_json::to_vec(&config).map_err(error)?)
-            .map_err(error)?;
-        file.sync_all().map_err(error)?;
-        // Keep readers of the selected pair and caller allowlist together.
-        let mut state = shared.state.lock().unwrap();
-        fs::rename(&path, shared.dir.join("host.json")).map_err(error)?;
-        state.callers.insert(tool.clone());
-        state.selected = Some((tool, runner));
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(path);
-    }
-    result
-}
-fn stage(
-    shared: &Arc<Shared>,
-    stream: &mut UnixStream,
-    tool: wire::Build,
-    runner: wire::Build,
-) -> Result<()> {
-    let _reservation = reserve_stage(shared)?;
-    install_build(&tool, shared.config.uid)?;
-    install_build(&runner, shared.config.uid)?;
-    publish_selection(shared, tool.sha256, runner.sha256)?;
-    wire::write(stream, &Response::Done { code: 0 })
-}
 fn fixture_state() -> Result<Option<studio_protocol::sealed_fixture::State>> {
     let p = Path::new(studio_platform::sealed_fixture::STATE);
     match fs::symlink_metadata(p) {
@@ -389,7 +265,7 @@ fn own_fixture(shared: &Shared) -> Result<()> {
         .clone()
         .ok_or("This work session owns no fixture")?;
     let state = fixture_state()?.ok_or("Owned fixture disappeared")?;
-    if state.generation != expected || state.tooling_sha256 != shared.snapshot().caller_hash {
+    if state.generation != expected || state.tooling_sha256 != shared.config.caller_hash {
         return Err("Fixture generation/tool differs from this work session".into());
     }
     Ok(())
@@ -451,7 +327,8 @@ fn reserve(
         fixture,
     })
 }
-fn authenticate(stream: &UnixStream, shared: &Shared) -> Result<Identity> {
+fn authenticate(stream: &UnixStream, shared: &Shared, deadline: Instant) -> Result<Identity> {
+    studio_platform::sealed_fixture::check(deadline, &|| false)?;
     let c = &shared.config;
     let audit = Peer::from_stream(stream)?;
     if audit.uid != c.uid {
@@ -461,12 +338,14 @@ fn authenticate(stream: &UnixStream, shared: &Shared) -> Result<Identity> {
     if owner.uid != audit.uid || owner.executable != audit.executable {
         return Err("Caller identity changed".into());
     }
-    let hash = studio_platform::trusted::file_hash(&audit.executable)?;
-    if hash != c.caller_hash && !shared.state.lock().unwrap().callers.contains(&hash) {
+    // The host's protected image is also the only authorized caller build.
+    // Compare its cached kernel identity, never a user-controlled pathname.
+    if c.caller_hash != c.tool_hash || audit.code_identity()? != shared.caller_code {
         return Err("Caller build is not authorized for this working session".into());
     }
     owner.verify(stream)?;
     audit.verify(stream)?;
+    studio_platform::sealed_fixture::check(deadline, &|| false)?;
     Ok(owner)
 }
 fn helper(
@@ -477,8 +356,8 @@ fn helper(
     owner: Identity,
 ) -> Result<()> {
     let _reservation = reserve(shared, true, false, false)?;
-    if hash != shared.snapshot().runner_hash {
-        return Err("Helper selection changed; retry with the current build".into());
+    if hash != shared.config.runner_hash {
+        return Err("Helper differs from the build approved at session launch".into());
     }
     let path = studio_platform::macos::installed_path(&hash)?;
     studio_platform::trusted::verify(&path, &hash)?;
@@ -623,7 +502,7 @@ fn reconcile_up(
     state: Option<studio_protocol::sealed_fixture::State>,
 ) -> Result<()> {
     if let Some(state) = state {
-        if state.generation != generation || state.tooling_sha256 != shared.snapshot().caller_hash {
+        if state.generation != generation || state.tooling_sha256 != shared.config.caller_hash {
             return Err("Another operation owns the fixture journal; refusing adoption".into());
         }
         shared.state.lock().unwrap().generation = Some(generation.into());
@@ -634,8 +513,8 @@ fn reconcile_up(
 fn fixture(shared: &Arc<Shared>, stream: &mut UnixStream, op: Fixture) -> Result<()> {
     let exclusive = matches!(op, Fixture::Up {} | Fixture::Down {});
     let _reservation = reserve(shared, false, true, exclusive)?;
-    let config = shared.snapshot();
-    let mut cmd = command(&selected_tool(&config)?);
+    let config = shared.config.clone();
+    let mut cmd = command(&approved_tool(&config)?);
     cmd.arg("network-acceptance");
     let mut supervise = false;
     let mut up: Option<String> = None;
@@ -745,12 +624,18 @@ impl Drop for Closing {
 }
 
 fn handle(shared: &Arc<Shared>, mut stream: UnixStream) -> Result<()> {
-    let owner = authenticate(&stream, shared)?;
-    let request: Request =
-        wire::read(&mut stream, Duration::from_secs(3), &AtomicBool::new(false))?;
-    wire::validate_request(&request, &shared.snapshot(), &owner)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let owner = authenticate(&stream, shared, deadline)?;
+    let request: Request = wire::read(
+        &mut stream,
+        deadline.saturating_duration_since(Instant::now()),
+        &AtomicBool::new(false),
+    )?;
+    wire::validate_request(&request, &shared.config, &owner)?;
     // Revalidate process incarnation after receiving a possibly slow frame.
-    owner.verify(&stream)?;
+    if authenticate(&stream, shared, deadline)? != owner {
+        return Err("Caller changed while sending request".into());
+    }
     match request {
         Request::Capabilities {} => wire::write(
             &mut stream,
@@ -764,7 +649,7 @@ fn handle(shared: &Arc<Shared>, mut stream: UnixStream) -> Result<()> {
         Request::Status {} => wire::write(
             &mut stream,
             &Response::Status {
-                config: shared.snapshot(),
+                config: shared.config.clone(),
                 active: shared.state.lock().unwrap().active,
             },
         ),
@@ -782,7 +667,7 @@ fn handle(shared: &Arc<Shared>, mut stream: UnixStream) -> Result<()> {
                     shared.state.lock().unwrap().closing = false;
                     return Err(e);
                 }
-                let mut cmd = command(&selected_tool(&shared.snapshot())?);
+                let mut cmd = command(&approved_tool(&shared.config)?);
                 cmd.args(["network-acceptance", "down"]);
                 let result = run_job(shared, &mut stream, cmd, Duration::from_secs(45), false);
                 match result {
@@ -811,7 +696,6 @@ fn handle(shared: &Arc<Shared>, mut stream: UnixStream) -> Result<()> {
         } => helper(shared, &mut stream, hash, endpoint, owner),
         Request::Fixture { operation } => fixture(shared, &mut stream, operation),
         Request::Export { nonce } => export(shared, &mut stream, nonce),
-        Request::Stage { tool, runner } => stage(shared, &mut stream, tool, runner),
     }
 }
 fn serve(uid: u32, runner_hash: String, caller_hash: String) -> Result<()> {
@@ -828,11 +712,15 @@ fn serve(uid: u32, runner_hash: String, caller_hash: String) -> Result<()> {
         caller_hash,
     };
     wire::validate_config(&config)?;
+    if config.caller_hash != config.tool_hash {
+        return Err("Work-session caller must be the authorized host build".into());
+    }
     if exe != protected_tool(&config)? {
         return Err("Work-session host must be the protected installed tool".into());
     }
     let runner = studio_platform::macos::installed_path(&config.runner_hash)?;
     studio_platform::trusted::verify(&runner, &config.runner_hash)?;
+    let caller_code = CodeIdentity::current()?;
     // Global fixture state is shared across users; only one host may own it.
     let lock_path = Path::new("/Library/PrivilegedHelperTools/MasscanStudio/work-fixture.lock");
     let lock = match OpenOptions::new()
@@ -879,6 +767,7 @@ fn serve(uid: u32, runner_hash: String, caller_hash: String) -> Result<()> {
     meta.sync_all().map_err(error)?;
     let shared = Arc::new(Shared {
         config,
+        caller_code,
         dir,
         state: Mutex::new(initial_state),
         sequence: AtomicUsize::new(0),
@@ -1045,11 +934,17 @@ fn request(request: Request) -> Result<()> {
     }
 }
 
-fn build(path: &Path) -> Result<wire::Build> {
-    let path = fs::canonicalize(path).map_err(error)?;
-    let sha256 = studio_platform::trusted::file_hash(&path)?;
-    Ok(wire::Build { path, sha256 })
+fn prepared_install_script(dir: &Path, expected_hash: &str) -> Result<String> {
+    let source = dir.join("studio-runner");
+    if studio_platform::trusted::file_hash(&source)? != expected_hash {
+        return Err("Prepared executable differs from the selected build".into());
+    }
+    // Only generated text enters the administrator-authorized command. The
+    // review artifact on disk is mutable and must never supply executable text.
+    // The generated installer verifies copied bytes against this same hash.
+    studio_platform::macos::install_script(&source, expected_hash)
 }
+
 fn start(root: &Path, runner: &Path, replace: bool) -> Result<()> {
     let previous = wire::connect()?.map(|(_, config)| config);
     if previous.is_some() && !replace {
@@ -1067,7 +962,7 @@ fn start(root: &Path, runner: &Path, replace: bool) -> Result<()> {
         studio_platform::trusted::verify(&installed, &hash)?;
     } else {
         script.push_str("(\n");
-        script.push_str(&fs::read_to_string(tool_dir.join("install.sh")).map_err(error)?);
+        script.push_str(&prepared_install_script(&tool_dir, &hash)?);
         script.push_str("\n)\n");
     }
     let installed_runner = studio_platform::macos::installed_path(&runner_hash)?;
@@ -1076,11 +971,11 @@ fn start(root: &Path, runner: &Path, replace: bool) -> Result<()> {
     } else {
         let p = super::runner_setup::prepare_source(root, &runner).map_err(error)?;
         script.push_str("(\n");
-        script.push_str(&fs::read_to_string(p.join("install.sh")).map_err(error)?);
+        script.push_str(&prepared_install_script(&p, &runner_hash)?);
         script.push_str("\n)\n");
     }
     if let Some(old) = &previous {
-        let old_client = selected_tool(old)?;
+        let old_client = approved_tool(old)?;
         let old_dir = wire::directory(old.uid);
         script.push_str(&format!(
             "/usr/bin/sudo -u '#{}' -- {} work-session stop\n\
@@ -1151,7 +1046,8 @@ pub fn main_entry(root: &Path) -> Result<()> {
   },
   ["start",runner]=>start(root,Path::new(runner),false),
   ["replace",runner]=>start(root,Path::new(runner),true),
-  ["stage",tool,runner]=>request(Request::Stage{tool:build(Path::new(tool))?,runner:build(Path::new(runner))?}),["status"]=>request(Request::Status{}),["stop"]=>request(Request::Stop{}),
+  ["stage", ..]=>Err("IPC build staging is disabled; use work-session replace RUNNER with fresh administrator authorization".into()),
+  ["status"]=>request(Request::Status{}),["stop"]=>request(Request::Stop{}),
   ["probe",runner]=>{
       let(_,config)=wire::connect()?.ok_or("No working session; probe will not request a password")?;
       if studio_platform::trusted::file_hash(Path::new(runner))?!=config.runner_hash{return Err("Probe helper differs from working session".into());}
@@ -1162,7 +1058,7 @@ pub fn main_entry(root: &Path) -> Result<()> {
   ["fixture","supervise",case,driver]=>request(Request::Fixture{operation:Fixture::Supervise{case:(*case).into(),driver:(*driver).into(),prior:None}}),
   ["fixture","supervise",case,driver,prior]=>request(Request::Fixture{operation:Fixture::Supervise{case:(*case).into(),driver:(*driver).into(),prior:Some((*prior).into())}}),
   ["export",nonce]=>request(Request::Export{nonce:(*nonce).into()}),
-  _=>Err("Usage: work-session start/replace RUNNER | stage TOOL RUNNER | status | stop | probe RUNNER | fixture up/down/status | fixture supervise CASE DIR [PAUSE_NONCE] | export NONCE | capabilities | single-target create IP PORT[,PORT] SEED | single-target inspect | single-target revoke/capture/export GENERATION".into())
+  _=>Err("Usage: work-session start/replace RUNNER | status | stop | probe RUNNER | fixture up/down/status | fixture supervise CASE DIR [PAUSE_NONCE] | export NONCE | capabilities | single-target create IP PORT[,PORT] SEED | single-target inspect | single-target revoke/capture/export GENERATION".into())
  }
 }
 
@@ -1170,8 +1066,223 @@ pub fn main_entry(root: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+    #[test]
+    fn authentication_peer_fixture() {
+        let Some(path) = std::env::var_os("STUDIO_AUTH_TEST_SOCKET") else {
+            return;
+        };
+        let mut socket = UnixStream::connect(path).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut done = [0];
+        socket.read_exact(&mut done).unwrap();
+    }
+    #[test]
+    fn authentication_uses_running_image_after_executable_path_replacement() {
+        authenticate_after_path_replacement(false);
+    }
+    #[test]
+    fn authentication_does_not_open_a_fifo_at_the_executable_path() {
+        authenticate_after_path_replacement(true);
+    }
+    fn authenticate_after_path_replacement(fifo: bool) {
+        let host = shared();
+        let executable = host.dir.join("peer");
+        fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+        let path = PathBuf::from("/private/tmp").join(format!(
+            "studio-auth-{}",
+            studio_protocol::id_text(studio_protocol::new_id().unwrap())
+        ));
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut child = Command::new(&executable)
+            .args([
+                "--exact",
+                "work_session::tests::authentication_peer_fixture",
+            ])
+            .env("STUDIO_AUTH_TEST_SOCKET", &path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let stream = loop {
+            if let Ok((stream, _)) = listener.accept() {
+                break Some(stream);
+            }
+            if Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let result = if let Some(mut stream) = stream {
+            fs::remove_file(&executable).unwrap();
+            if fifo {
+                assert!(
+                    Command::new("/usr/bin/mkfifo")
+                        .arg(&executable)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            } else {
+                fs::write(&executable, b"unrelated replacement at the same pathname").unwrap();
+            }
+            let (send, receive) = std::sync::mpsc::channel();
+            let shared = host.clone();
+            let worker = std::thread::spawn(move || {
+                let result =
+                    authenticate(&stream, &shared, Instant::now() + Duration::from_secs(3));
+                let _ = send.send(result.map(|owner| owner.pid));
+                let _ = stream.write_all(&[1]);
+            });
+            let result = receive.recv_timeout(Duration::from_secs(1));
+            if result.is_err() && fifo {
+                // A regression to File::open would block on this owned FIFO.
+                // Release it before failing, so the test cannot hang the suite.
+                let file = OpenOptions::new()
+                    .write(true)
+                    .custom_flags(0x0004) // macOS O_NONBLOCK
+                    .open(&executable);
+                drop(file);
+            }
+            if result.is_err() {
+                let _ = receive.recv_timeout(Duration::from_secs(4));
+            }
+            if result.is_ok() || worker.is_finished() {
+                worker.join().unwrap();
+            }
+            result
+                .map_err(|_| "Authentication blocked on executable pathname".to_string())
+                .and_then(|result| result)
+        } else {
+            Err("Fixture peer failed to connect".into())
+        };
+        let pid = child.id();
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(listener);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(&host.dir).unwrap();
+        assert_eq!(
+            result.unwrap(),
+            pid,
+            "Identity must describe loaded code, not its pathname"
+        );
+    }
+    #[test]
+    fn authentication_refuses_other_loaded_code_even_with_approved_path_bytes() {
+        let host = shared();
+        let executable = host.dir.join("peer");
+        fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+        // Alter only this owned fixture's CodeDirectory identity. No signing
+        // key or installed executable is involved in this ad-hoc test signature.
+        let signing = Command::new("/usr/bin/codesign")
+            .args([
+                "--force",
+                "--sign",
+                "-",
+                "--identifier",
+                "studio.authentication.negative-fixture",
+            ])
+            .arg(&executable)
+            .output()
+            .unwrap();
+        assert!(
+            signing.status.success(),
+            "{}",
+            String::from_utf8_lossy(&signing.stderr)
+        );
+        let path = PathBuf::from("/private/tmp").join(format!(
+            "studio-auth-{}",
+            studio_protocol::id_text(studio_protocol::new_id().unwrap())
+        ));
+        let listener = UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut child = Command::new(&executable)
+            .env_clear()
+            .args([
+                "--exact",
+                "work_session::tests::authentication_peer_fixture",
+            ])
+            .env("STUDIO_AUTH_TEST_SOCKET", &path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let stream = loop {
+            if let Ok((stream, _)) = listener.accept() {
+                break Some(stream);
+            }
+            if Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let result = stream.map(|stream| {
+            fs::remove_file(&executable).unwrap();
+            fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
+            assert_eq!(
+                studio_platform::trusted::file_hash(&executable).unwrap(),
+                host.config.caller_hash
+            );
+            authenticate(&stream, &host, Instant::now() + Duration::from_secs(3))
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(listener);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(&host.dir).unwrap();
+        let rejection = result.expect("Fixture peer must connect").unwrap_err();
+        assert!(
+            rejection.contains("Caller build is not authorized"),
+            "{rejection}"
+        );
+    }
+    #[test]
+    fn authorization_script_is_independent_of_mutable_prepared_script() {
+        let host = shared();
+        let source = host.dir.join("studio-runner");
+        fs::write(&source, b"selected binary").unwrap();
+        let hash = studio_platform::trusted::file_hash(&source).unwrap();
+        let path = host.dir.join("install.sh");
+        fs::write(&path, "printf original").unwrap();
+        let selected = prepared_install_script(&host.dir, &hash).unwrap();
+        fs::write(&path, "printf substituted").unwrap();
+        let after_replace = prepared_install_script(&host.dir, &hash).unwrap();
+        fs::remove_file(&path).unwrap();
+        let after_remove = prepared_install_script(&host.dir, &hash);
+        fs::remove_dir_all(&host.dir).unwrap();
+        assert_eq!(
+            selected, after_replace,
+            "A disk script must not alter authorization"
+        );
+        assert_eq!(
+            selected,
+            after_remove.unwrap(),
+            "No disk script is required"
+        );
+    }
+    #[test]
+    fn authorization_script_refuses_a_different_prepared_binary() {
+        let host = shared();
+        let source = host.dir.join("studio-runner");
+        fs::write(&source, b"selected binary").unwrap();
+        let hash = studio_platform::trusted::file_hash(&source).unwrap();
+        fs::write(host.dir.join("install.sh"), "printf original").unwrap();
+        fs::write(&source, b"replacement binary").unwrap();
+        let result = prepared_install_script(&host.dir, &hash);
+        fs::remove_dir_all(&host.dir).unwrap();
+        assert!(
+            result.is_err(),
+            "The authorization must retain the selected binary hash"
+        );
+    }
     pub(super) fn shared() -> Arc<Shared> {
         let owner = Identity::current().unwrap();
+        let hash = studio_platform::trusted::file_hash(&owner.executable).unwrap();
         let path = std::env::temp_dir().join(format!(
             "studio-work-test-{}",
             studio_protocol::id_text(studio_protocol::new_id().unwrap())
@@ -1181,14 +1292,49 @@ mod tests {
             config: Config {
                 uid: owner.uid,
                 pid: owner.pid,
-                tool_hash: "a".repeat(64),
+                tool_hash: hash.clone(),
                 runner_hash: "b".repeat(64),
-                caller_hash: studio_platform::trusted::file_hash(&owner.executable).unwrap(),
+                caller_hash: hash,
             },
+            caller_code: CodeIdentity::current().unwrap(),
             dir: path,
             state: Mutex::new(State::new()),
             sequence: AtomicUsize::new(0),
         })
+    }
+    #[test]
+    fn legacy_stage_is_rejected_before_installation_and_preserves_session() {
+        let host = shared();
+        let initial = host.config.clone();
+        let metadata = serde_json::to_vec(&initial).unwrap();
+        fs::write(host.dir.join("host.json"), &metadata).unwrap();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        wire::write(
+            &mut client,
+            &serde_json::json!({
+                "request": "Stage",
+                "tool": { "path": "/tmp/client-selected-tool", "sha256": "c".repeat(64) },
+                "runner": { "path": "/tmp/client-selected-runner", "sha256": "d".repeat(64) }
+            }),
+        )
+        .unwrap();
+        let rejection = handle(&host, server).unwrap_err();
+        assert!(rejection.contains("unknown variant `Stage`"), "{rejection}");
+        assert_eq!(fs::read(host.dir.join("host.json")).unwrap(), metadata);
+        assert_eq!(fs::read_dir(&host.dir).unwrap().count(), 1);
+        let (mut client, server) = UnixStream::pair().unwrap();
+        wire::write(&mut client, &Request::Status {}).unwrap();
+        handle(&host, server).unwrap();
+        match wire::read::<Response>(&mut client, Duration::from_secs(1), &AtomicBool::new(false))
+            .unwrap()
+        {
+            Response::Status { config, active } => {
+                assert_eq!(config, initial);
+                assert_eq!(active, 0);
+            }
+            other => panic!("Unexpected status: {other:?}"),
+        }
+        fs::remove_dir_all(&host.dir).unwrap();
     }
     #[test]
     fn revocation_has_one_control_slot_when_all_helper_slots_are_occupied() {
@@ -1200,7 +1346,6 @@ mod tests {
         assert_eq!(host.state.lock().unwrap().active, wire::MAX_ACTIVE + 1);
         assert!(reserve_revocation(&host).is_err());
         assert!(reserve(&host, true, false, false).is_err());
-        assert!(reserve_stage(&host).is_err());
         drop(revoke);
         assert_eq!(host.state.lock().unwrap().active, wire::MAX_ACTIVE);
         assert!(reserve(&host, true, false, false).is_err());
@@ -1226,7 +1371,7 @@ mod tests {
         };
         let permit = build_single_target_permit(
             intent.clone(),
-            &host.snapshot(),
+            &host.config,
             plan.clone(),
             1000,
             "1".repeat(32),
@@ -1243,127 +1388,44 @@ mod tests {
             .next_hops
             .insert("8.8.8.8".parse().unwrap(), "10.0.0.1".parse().unwrap());
         assert!(
-            build_single_target_permit(
-                intent.clone(),
-                &host.snapshot(),
-                extra,
-                1000,
-                "1".repeat(32)
-            )
-            .is_err()
+            build_single_target_permit(intent.clone(), &host.config, extra, 1000, "1".repeat(32))
+                .is_err()
         );
         let mut wrong = plan;
         wrong.interface_name = "utun0".into();
         assert!(
-            build_single_target_permit(intent, &host.snapshot(), wrong, 1000, "1".repeat(32))
-                .is_err()
+            build_single_target_permit(intent, &host.config, wrong, 1000, "1".repeat(32)).is_err()
         );
         fs::remove_dir(&host.dir).unwrap();
     }
     #[test]
-    fn active_permit_blocks_fixture_creation_and_build_staging() {
+    fn active_permit_blocks_fixture_creation() {
         let host = shared();
         host.state.lock().unwrap().single_target = Some("1".repeat(32));
         assert!(fixture_allowed(&host).is_err());
-        assert!(reserve_stage(&host).is_err());
         assert_eq!(host.state.lock().unwrap().active, 0);
         host.state.lock().unwrap().single_target = None;
         fixture_allowed(&host).unwrap();
-        drop(reserve_stage(&host).unwrap());
         fs::remove_dir(&host.dir).unwrap();
     }
     #[test]
-    fn staged_copy_pins_requested_bytes_and_does_not_replace_existing_files() {
+    fn helper_rejects_any_hash_not_approved_at_session_launch() {
         let host = shared();
-        let source = host.dir.join("source");
-        fs::write(&source, b"first reviewed bytes").unwrap();
-        let build = build(&source).unwrap();
-        let target = host.dir.join("copy");
-        copy_build(&build, host.config.uid, &target).unwrap();
-        assert_eq!(fs::read(&target).unwrap(), b"first reviewed bytes");
-        assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, 0o600);
-        assert!(copy_build(&build, host.config.uid, &target).is_err());
-        fs::write(&source, b"changed after selection").unwrap();
-        assert!(
-            copy_build(&build, host.config.uid, &host.dir.join("changed"))
-                .unwrap_err()
-                .contains("hash changed")
-        );
-        fs::remove_dir_all(&host.dir).unwrap();
-    }
-    #[test]
-    fn staging_requires_idle_session_without_owned_fixture() {
-        let host = shared();
-        let helper = reserve(&host, true, false, false).unwrap();
-        assert!(reserve_stage(&host).is_err());
-        drop(helper);
-        host.state.lock().unwrap().generation = Some("1".repeat(32));
-        assert!(reserve_stage(&host).is_err());
-        assert_eq!(host.state.lock().unwrap().active, 0);
-        host.state.lock().unwrap().generation = None;
-        let stage = reserve_stage(&host).unwrap();
-        assert!(reserve_stage(&host).is_err());
-        assert!(reserve(&host, true, false, false).is_err());
-        drop(stage);
-        fs::remove_dir(&host.dir).unwrap();
-    }
-    #[test]
-    fn selection_keeps_host_identity_and_previous_clients_and_is_atomic_on_failure() {
-        let host = shared();
-        let original = host.snapshot();
-        publish_selection(&host, "c".repeat(64), "d".repeat(64)).unwrap();
-        let selected = host.snapshot();
-        assert_eq!(selected.tool_hash, original.tool_hash);
-        assert_eq!(selected.pid, original.pid);
-        assert_eq!(selected.caller_hash, "c".repeat(64));
-        assert_eq!(selected.runner_hash, "d".repeat(64));
-        assert_eq!(
-            serde_json::from_slice::<Config>(&fs::read(host.dir.join("host.json")).unwrap())
-                .unwrap(),
-            selected
-        );
-        let (a, _b) = UnixStream::pair().unwrap();
-        authenticate(&a, &host).unwrap(); // original client still authorized
-        publish_selection(&host, "e".repeat(64), "f".repeat(64)).unwrap();
-        assert!(host.state.lock().unwrap().callers.contains(&"c".repeat(64)));
-        let before_failure = host.snapshot();
-        fs::remove_file(host.dir.join("host.json")).unwrap();
-        fs::create_dir(host.dir.join("host.json")).unwrap();
-        assert!(publish_selection(&host, "1".repeat(64), "2".repeat(64)).is_err());
-        assert_eq!(host.snapshot(), before_failure);
-        assert!(!host.state.lock().unwrap().callers.contains(&"1".repeat(64)));
-        assert_eq!(fs::read_dir(&host.dir).unwrap().count(), 1);
-        fs::remove_dir_all(&host.dir).unwrap();
-    }
-    #[test]
-    fn selected_client_authentication_and_stale_helper_selection() {
-        let mut host = shared();
-        let current_hash = host.config.caller_hash.clone();
-        Arc::get_mut(&mut host).unwrap().config.caller_hash = "a".repeat(64);
-        let (mut client, mut server) = UnixStream::pair().unwrap();
-        assert!(authenticate(&server, &host).is_err());
-        publish_selection(&host, current_hash, "d".repeat(64)).unwrap();
-        let owner = authenticate(&server, &host).unwrap();
+        let (mut server, _client) = UnixStream::pair().unwrap();
+        let owner = authenticate(&server, &host, Instant::now() + Duration::from_secs(3)).unwrap();
         assert!(
             helper(
                 &host,
                 &mut server,
-                "b".repeat(64),
+                "c".repeat(64),
                 "/tmp/unused".into(),
-                owner
+                owner,
             )
             .unwrap_err()
-            .contains("selection changed")
+            .contains("approved at session launch")
         );
         assert_eq!(host.state.lock().unwrap().active, 0);
-        wire::write(&mut client, &Request::Status {}).unwrap();
-        handle(&host, server).unwrap();
-        assert!(matches!(
-            wire::read::<Response>(&mut client, Duration::from_secs(1), &AtomicBool::new(false))
-                .unwrap(),
-            Response::Status { active: 0, .. }
-        ));
-        fs::remove_dir_all(&host.dir).unwrap();
+        fs::remove_dir(&host.dir).unwrap();
     }
     #[test]
     fn fixture_conflicts_and_capacity_preserve_status_and_next_client() {
@@ -1403,15 +1465,16 @@ mod tests {
         let host = shared();
         let (a, _b) = UnixStream::pair().unwrap();
         assert_eq!(
-            authenticate(&a, &host).unwrap(),
+            authenticate(&a, &host, Instant::now() + Duration::from_secs(3)).unwrap(),
             Identity::current().unwrap()
         );
+        assert!(authenticate(&a, &host, Instant::now()).is_err());
         let mut bad = shared();
         Arc::get_mut(&mut bad).unwrap().config.uid += 1;
-        assert!(authenticate(&a, &bad).is_err());
+        assert!(authenticate(&a, &bad, Instant::now() + Duration::from_secs(3)).is_err());
         Arc::get_mut(&mut bad).unwrap().config.uid = host.config.uid;
         Arc::get_mut(&mut bad).unwrap().config.caller_hash = "c".repeat(64);
-        assert!(authenticate(&a, &bad).is_err());
+        assert!(authenticate(&a, &bad, Instant::now() + Duration::from_secs(3)).is_err());
         fs::remove_dir(&bad.dir).unwrap();
         fs::remove_dir(&host.dir).unwrap();
     }
@@ -1424,7 +1487,7 @@ mod tests {
             generation: generation.clone(),
             created_utc_seconds: 1,
             expires_utc_seconds: 1801,
-            tooling_sha256: host.snapshot().caller_hash,
+            tooling_sha256: host.config.caller_hash.clone(),
             sealed: false,
             scanner: None,
             peer: None,

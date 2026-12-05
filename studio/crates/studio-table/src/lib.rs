@@ -3,7 +3,7 @@
 pub mod benchmark;
 pub mod producer;
 
-use std::{collections::HashSet, net::Ipv4Addr};
+use std::{cmp::Ordering, collections::HashSet, net::Ipv4Addr};
 
 pub const INITIAL_ROWS: usize = 100_000;
 pub const COLUMNS: [&str; 7] = [
@@ -163,6 +163,22 @@ pub struct Table {
     order: Option<(usize, bool)>,
 }
 
+fn compare_column(a: &Row, b: &Row, column: usize) -> Ordering {
+    match column {
+        0 => a.ip.cmp(&b.ip),
+        2 => a.port.cmp(&b.port),
+        _ => a.cells[column].cmp(&b.cells[column]),
+    }
+}
+
+fn compare_indices(rows: &[Row], order: Option<(usize, bool)>, a: usize, b: usize) -> Ordering {
+    let Some((column, descending)) = order else {
+        return a.cmp(&b);
+    };
+    let order = compare_column(&rows[a], &rows[b], column).then(rows[a].id.cmp(&rows[b].id));
+    if descending { order.reverse() } else { order }
+}
+
 impl Table {
     pub fn new(count: usize) -> Self {
         Self {
@@ -195,19 +211,56 @@ impl Table {
                 .enumerate()
                 .filter_map(|(i, r)| r.search.contains(&self.query).then_some(i)),
         );
-        if let Some((col, desc)) = self.order {
+        if self.order.is_some() {
             let rows = &self.rows;
-            self.view.sort_unstable_by(|&a, &b| {
-                let a = &rows[a];
-                let b = &rows[b];
-                let order = match col {
-                    0 => a.ip.cmp(&b.ip),
-                    2 => a.port.cmp(&b.port),
-                    _ => a.cells[col].cmp(&b.cells[col]),
+            let order = self.order;
+            self.view
+                .sort_unstable_by(|&a, &b| compare_indices(rows, order, a, b));
+        }
+    }
+
+    /// Reevaluate only changed rows, then merge them into the unaffected view.
+    /// `previous_len` distinguishes existing positions from new appends.
+    fn update_view(&mut self, mut changed: Vec<usize>, previous_len: usize) {
+        if changed.is_empty() {
+            return;
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        let existing = changed.partition_point(|&i| i < previous_len);
+        if existing != 0 {
+            let removed: HashSet<_> = changed[..existing].iter().copied().collect();
+            self.view.retain(|i| !removed.contains(i));
+        }
+        changed.retain(|&i| self.rows[i].search.contains(&self.query));
+        if changed.is_empty() {
+            return;
+        }
+        let rows = &self.rows;
+        let order = self.order;
+        let compare = |a, b| compare_indices(rows, order, a, b);
+        if order.is_some() {
+            changed.sort_unstable_by(|&a, &b| compare(a, b));
+        }
+        if self.view.is_empty() || compare(*self.view.last().unwrap(), changed[0]).is_lt() {
+            self.view.extend(changed);
+        } else if compare(*changed.last().unwrap(), self.view[0]).is_lt() {
+            self.view.splice(0..0, changed);
+        } else {
+            let mut merged = Vec::with_capacity(self.view.len() + changed.len());
+            let (mut a, mut b) = (0, 0);
+            while a < self.view.len() && b < changed.len() {
+                if compare(self.view[a], changed[b]).is_le() {
+                    merged.push(self.view[a]);
+                    a += 1;
+                } else {
+                    merged.push(changed[b]);
+                    b += 1;
                 }
-                .then(a.id.cmp(&b.id));
-                if desc { order.reverse() } else { order }
-            });
+            }
+            merged.extend_from_slice(&self.view[a..]);
+            merged.extend_from_slice(&changed[b..]);
+            self.view = merged;
         }
     }
     pub fn row(&self, visual: usize) -> Option<&Row> {
@@ -290,14 +343,22 @@ impl Table {
         self.append_rows((start..start + count as u64).map(Row::synthetic).collect());
     }
     pub fn append_rows(&mut self, batch: Vec<Row>) {
+        let previous_len = self.rows.len();
         self.received += batch.len();
         self.rows.extend(batch);
-        self.rebuild();
+        if self.is_plain() {
+            self.view.extend(previous_len..self.rows.len());
+        } else {
+            self.update_view((previous_len..self.rows.len()).collect(), previous_len);
+        }
     }
     pub fn is_plain(&self) -> bool {
         self.query.is_empty() && self.order.is_none()
     }
     pub fn apply(&mut self, batch: Vec<Change>) {
+        let previous_len = self.rows.len();
+        let plain = self.is_plain();
+        let mut changed = Vec::new();
         for change in batch {
             match change {
                 Change::Append(row) => {
@@ -306,17 +367,37 @@ impl Table {
                         self.rows.len() as u64,
                         "synthetic IDs must be contiguous"
                     );
+                    if !plain {
+                        changed.push(self.rows.len());
+                    }
                     self.rows.push(row);
                 }
                 Change::Update(row) => {
                     let index = row.id as usize;
                     assert_eq!(self.rows[index].id, row.id);
+                    if !plain {
+                        let old = &self.rows[index];
+                        let was_visible = old.search.contains(&self.query);
+                        let visible = row.search.contains(&self.query);
+                        if was_visible != visible
+                            || (visible
+                                && self.order.is_some_and(|(column, _)| {
+                                    compare_column(old, &row, column) != Ordering::Equal
+                                }))
+                        {
+                            changed.push(index);
+                        }
+                    }
                     self.rows[index] = row;
                     self.updated += 1;
                 }
             }
             self.received += 1;
         }
-        self.rebuild();
+        if plain {
+            self.view.extend(previous_len..self.rows.len());
+        } else {
+            self.update_view(changed, previous_len);
+        }
     }
 }

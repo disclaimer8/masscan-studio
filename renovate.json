@@ -2,5 +2,19 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "slint",
+        "slint-build",
+        "i-slint-backend-testing"
+      ],
+      "groupName": "Studio Slint",
+      "groupSlug": "studio-slint"
+    }
   ]
 }

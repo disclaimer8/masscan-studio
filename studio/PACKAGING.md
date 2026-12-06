@@ -43,7 +43,7 @@ complete package coverage; rebuild those packages to use this command. A hash
 manifest establishes consistency with the accompanying manifest, not publisher
 authenticity or native scan acceptance.
 
-## Platform contents
+## Platform contents produced by the package command
 
 | Platform | Contents | Distribution status |
 | --- | --- | --- |
@@ -57,6 +57,21 @@ does not validate native installation, authorization or packet delivery on the
 other platforms.
 
 ## Linux baseline release
+
+For the extracted x86-64 archive on an Ubuntu 24.04 X11 desktop, install the
+[runtime packages](scripts/ubuntu-24.04-x11-packages.txt). Save the linked text file,
+then run these commands from its directory.
+
+```sh
+sudo apt-get update
+xargs -a ubuntu-24.04-x11-packages.txt sudo apt-get install -y --no-install-recommends
+```
+
+The X11 keyboard backend loads `libxkbcommon-x11-0` at startup. A missing copy
+can cause an immediate exit even when `ldd studio-ui` resolves every library.
+Release CI extracts the archive in a fresh Ubuntu container, installs the same
+list plus Xvfb and xauth, and runs all three Simulation checks as an ordinary user.
+For native helper requirements see [Scanner setup](README.md#scanner-setup).
 
 From a clean repository root, with Docker available:
 
@@ -130,17 +145,7 @@ notarization. The current package command deliberately records `signing: ad-hoc`
 and `notarized: false`. Switching to an optimized profile does not satisfy these
 requirements. See [Apple's notarization documentation](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
-On 2026-11-10, read-only `security find-identity -v -p codesigning` found Apple
-Development and iPhone Distribution identities, but no Developer ID Application
-identity. `notarytool` and `stapler` are installed. The package command has no
-notarization profile configuration, and no notary-specific environment variable
-names were present in the read-only check. No keychain credentials were read,
-so the presence of an independently stored notary profile remains unknown.
-
-Before a public release, configure the Developer ID Application identity and a
-notary credential profile, sign every nested executable/library and then the
-application using hardened runtime and secure timestamps, verify the signature,
-submit the archive, inspect Apple's result, staple the accepted ticket and test
-Gatekeeper acceptance. The final manifest must be regenerated after signing and
-stapling because those operations change the package. That distribution workflow
-is not implemented or claimed as verified by the local package command.
+The arm64 candidate archive for `6d64cabc` was subsequently signed with
+Developer ID, notarized by Apple and stapled. The final archive passed inventory,
+strict signature and Gatekeeper checks after extraction. For future candidates,
+repeat those steps on the new package and regenerate the manifest after stapling.

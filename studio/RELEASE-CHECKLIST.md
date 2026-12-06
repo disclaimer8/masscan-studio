@@ -1,6 +1,6 @@
 # Path to a usable release
 
-Updated 2026-11-11. This development branch has ordinary IPv4/TCP profiles for
+Updated 2026-12-06. This development branch has ordinary IPv4/TCP profiles for
 macOS, Linux and Windows, with IPC v5 and matching packaged helpers. It is not
 fixture-only. The separate macOS fixture profiles keep their admission checks.
 The engine includes the IPv4 CLI protocol work merged in PR #55. Studio's
@@ -59,8 +59,12 @@ Fault follow-up: [sealed network interruption, recovery and coverage](../docs/ex
   stand: 96 direct/routed probes, partial neighbour coverage, and interface-down
   interruption after 5 probes. Reopen/export Interrupted history in the release
   GUI and confirm Repeat settings creates only a draft.
-- [ ] Verify routed delivery and partial neighbour coverage on ordinary physical
-  profiles; the sealed MacNetwork stand does not establish that acceptance.
+- [x] Verify routed delivery on the notarized macOS arm64 candidate at `6d64cabc`.
+  The ordinary MacPhysical profile sent one TCP probe to an owned server. Studio
+  saved the port as open. An independent server capture recorded the SYN and its
+  matching SYN-ACK. Lock closed the helper session.
+- [ ] Verify routed delivery on Linux and Windows and partial neighbour coverage
+  on ordinary physical profiles.
 - [ ] Exercise network loss, route/interface changes, sleep/wake and stale
   observations; compare Interrupted status and partial history with packet capture.
 
@@ -81,8 +85,9 @@ accepted; do not generalize an isolated fixture or direct peer to routed network
 - [x] Reconcile current profile documentation with the implemented native gates.
 - [ ] Accept first install, denied authorization, retry and update on the final
   native package. Retained development authorization is not a clean-install test.
-- [ ] Obtain Developer ID/notarization and Windows publisher signing where
-  required; ad-hoc/unsigned packages are local development artifacts.
+- [x] Verify Developer ID signing, notarization, stapling and Gatekeeper on the
+  extracted macOS arm64 archive for `6d64cabc`.
+- [ ] Obtain and verify publisher signing for the Windows distribution package.
 - [ ] Complete the remaining native/distribution acceptance before publishing a
   release. Repository integration is authorized separately and does not establish
   installation, publisher-signing or untested physical-network acceptance.
@@ -95,9 +100,7 @@ report it explicitly instead of claiming the whole Windows package has none.
 
 Linux and Windows native profiles are implemented, but CI and Simulation do not
 establish desktop polkit/UAC or physical packet acceptance. Linux needs ordinary
-user/desktop authorization and independent packet evidence. Windows manual
-GUI/UAC/raw acceptance is excluded from the current work by user instruction;
-it remains open for distribution readiness, not implicitly passed.
+user/desktop authorization and independent packet evidence. Windows desktop UAC and native packet delivery remain open for the candidate.
 
 Historical evidence:
 [platform release follow-up](../docs/experiments/2026-11-10-studio-release-followup.md),

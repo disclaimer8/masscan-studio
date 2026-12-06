@@ -1,0 +1,10 @@
+fonts-dejavu-core
+libfontconfig1
+libsqlite3-0
+libx11-6
+libx11-xcb1
+libxcb-xkb1
+libxcursor1
+libxi6
+libxkbcommon0
+libxkbcommon-x11-0

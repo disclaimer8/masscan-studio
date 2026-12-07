@@ -1,0 +1,3 @@
+rust: open=True banner=True routed_ttl254_at_target=True
+oracle: open=True banner=False routed_ttl254_at_target=True
+verdict: PASS

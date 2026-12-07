@@ -1550,7 +1550,12 @@ mod tests {
         assert_eq!(snapshot[1].hostname, Some("fixture.local".into()));
         let json = studio_inspection::json(&snapshot).unwrap();
         assert!(!json.contains("secret-hidden-port"));
-        assert!(!json.contains("443"));
+        let export: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let exported_rows = export["rows"].as_array().unwrap();
+        assert_eq!(exported_rows.len(), 2);
+        assert!(exported_rows.iter().all(|row| row["port"] == 80));
+        assert!(exported_rows[0]["inspection"].is_null());
+        assert_eq!(exported_rows[1]["inspection"]["port"], 80);
         assert!(snapshot.iter().all(|r| r.discovered_at.is_none()));
         let coverage = studio_inspection::ExportCoverage {
             original_job: studio_inspection::ExportJob {

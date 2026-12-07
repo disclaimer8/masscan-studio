@@ -40,7 +40,7 @@ allow-build-scripts = [
     { name = "quote", version = "=1.0.47" },
     { name = "serde", version = "=1.0.229" },
     { name = "serde_core", version = "=1.0.229" },
-    { name = "serde_json", version = "=1.0.154" },
+    { name = "serde_json", version = "=1.0.157" },
     { name = "thiserror", version = "=2.0.21" },
     { name = "num-traits", version = "=0.2.19" },
     { name = "zmij", version = "=1.0.23" },

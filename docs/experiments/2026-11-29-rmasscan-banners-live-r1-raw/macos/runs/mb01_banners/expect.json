@@ -1,0 +1,22 @@
+{
+  "connection_timeout": 8,
+  "ports": [
+    [
+      2222,
+      22
+    ],
+    [
+      8080,
+      80
+    ],
+    [
+      8443,
+      443
+    ]
+  ],
+  "reference": "t01_tcp4/oracle-list",
+  "source": "198.18.0.1",
+  "stand": "macos",
+  "tag": "mb01_banners",
+  "wait": 14
+}

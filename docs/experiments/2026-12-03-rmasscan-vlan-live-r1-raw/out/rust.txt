@@ -1,0 +1,6 @@
+#masscan
+open tcp 80 198.18.10.2 1796328961
+banner tcp 80 198.18.10.2 1796328963 http.server vlan-lab
+banner tcp 80 198.18.10.2 1796328963 title vlan
+banner tcp 80 198.18.10.2 1796328963 http HTTP/1.0 200 OK\x0d\x0aServer: vlan-lab\x0d\x0aContent-Type: text/html\x0d\x0a\x0d
+# end

@@ -21,6 +21,7 @@
 //!   Address запроса игнорируют оба.
 //! * Расширения IPv6 в кадрах NDP не допускаются (`next_header` обязан быть 58): C проходит цепочку расширений.
 
+use crate::bytes::{array_at, be16_at, be128_at};
 use crate::checksum::checksum_ipv6;
 
 /// Длина кадра NS и NA: Ethernet 14 + IPv6 40 + ICMPv6 32 (заголовок 8, адрес цели 16, одна опция 8).
@@ -178,30 +179,38 @@ pub enum NdpError {
 }
 
 /// Общая проверка RFC 4861 §7.1: кадр Ethernet/IPv6, `next_header` 58, hop limit 255, code 0, длина >= 24, сумма.
+/// Теги 802.1Q снимаются перед IPv6, как `parse_vlan` у C; id не проверяется.
 /// Возвращает (адреса, ICMPv6 после обрезки Ethernet-трейлера по `payload_length`).
 fn common(frame: &[u8], icmp_type: u8) -> Result<(u128, u128, &[u8]), NdpError> {
-    if frame.len() < ETH + IP + 4 {
+    let truncated = || NdpError::Truncated(frame.len());
+    let mut ethertype = be16_at(frame, 12).ok_or_else(truncated)?;
+    let mut off = ETH;
+    while ethertype == 0x8100 {
+        ethertype = be16_at(frame, off + 2).ok_or_else(truncated)?;
+        off += 4;
+    }
+    if frame.len() < off + IP + 4 {
         return Err(NdpError::Truncated(frame.len()));
     }
-    let ethertype = u16::from_be_bytes([frame[12], frame[13]]);
+    // Длина проверена выше (не короче заголовка Ethernet с тегами, IPv6 и 4 байт): чтения ниже не отказывают.
     if ethertype != 0x86dd {
         return Err(NdpError::NotIpv6(ethertype));
     }
-    let ip = &frame[ETH..];
+    let ip = &frame[off..];
     if ip[0] >> 4 != 6 {
         return Err(NdpError::NotIpv6(ethertype));
     }
     if ip[6] != NEXT_HEADER_ICMPV6 {
         return Err(NdpError::NotIcmpv6(ip[6]));
     }
-    let payload = usize::from(u16::from_be_bytes([ip[4], ip[5]]));
+    let payload = usize::from(be16_at(ip, 4).ok_or_else(truncated)?);
     let available = ip.len() - IP;
     if payload > available {
         return Err(NdpError::PayloadBeyondFrame { payload, available });
     }
     let icmp = &ip[IP..IP + payload];
-    let src = u128::from_be_bytes(ip[8..24].try_into().expect("16 bytes"));
-    let dst = u128::from_be_bytes(ip[24..40].try_into().expect("16 bytes"));
+    let src = be128_at(ip, 8).ok_or_else(truncated)?;
+    let dst = be128_at(ip, 24).ok_or_else(truncated)?;
     if icmp.len() < 4 {
         return Err(NdpError::Length(icmp.len()));
     }
@@ -217,7 +226,7 @@ fn common(frame: &[u8], icmp_type: u8) -> Result<(u128, u128, &[u8]), NdpError> 
     if icmp.len() < 24 {
         return Err(NdpError::Length(icmp.len()));
     }
-    let stored = u16::from_be_bytes([icmp[2], icmp[3]]);
+    let stored = be16_at(icmp, 2).ok_or(NdpError::Length(icmp.len()))?;
     if checksum_ipv6(src, dst, NEXT_HEADER_ICMPV6, icmp) != stored {
         return Err(NdpError::Checksum);
     }
@@ -237,11 +246,21 @@ fn find_lla(options: &[u8], wanted: u8) -> Result<Option<[u8; 6]>, NdpError> {
             return Err(NdpError::BadOption);
         }
         if o[0] == wanted && len == 8 && found.is_none() {
-            found = Some(o[2..8].try_into().expect("6 bytes"));
+            found = Some(array_at::<6>(o, 2).ok_or(NdpError::BadOption)?);
         }
         o = &o[len..];
     }
     Ok(found)
+}
+
+/// Кадр `frame` с тегом 802.1Q (TCI `tci`) после MAC источника; длина вырастает на 4 байта.
+fn tag_frame(frame: &[u8; NDP_FRAME_LEN], tci: u16) -> Vec<u8> {
+    let mut v = Vec::with_capacity(NDP_FRAME_LEN + 4);
+    v.extend_from_slice(&frame[..12]);
+    v.extend_from_slice(&[0x81, 0x00]);
+    v.extend_from_slice(&tci.to_be_bytes());
+    v.extend_from_slice(&frame[12..]);
+    v
 }
 
 /// Разобранный Neighbor Advertisement.
@@ -263,7 +282,7 @@ pub struct NeighborAdvertisement {
 pub fn decode_neighbor_advertisement(frame: &[u8]) -> Result<NeighborAdvertisement, NdpError> {
     let (src, dst, icmp) = common(frame, NEIGHBOR_ADVERTISEMENT)?;
     let flags = icmp[4];
-    let target = u128::from_be_bytes(icmp[8..24].try_into().expect("16 bytes"));
+    let target = be128_at(icmp, 8).ok_or(NdpError::Length(icmp.len()))?;
     if is_multicast(target) {
         return Err(NdpError::TargetMulticast);
     }
@@ -272,8 +291,8 @@ pub fn decode_neighbor_advertisement(frame: &[u8]) -> Result<NeighborAdvertiseme
     }
     let target_lla = find_lla(&icmp[24..], OPT_TLLA)?.ok_or(NdpError::NoTargetLla)?;
     Ok(NeighborAdvertisement {
-        eth_dst: frame[0..6].try_into().expect("6 bytes"),
-        eth_src: frame[6..12].try_into().expect("6 bytes"),
+        eth_dst: array_at::<6>(frame, 0).ok_or(NdpError::Truncated(frame.len()))?,
+        eth_src: array_at::<6>(frame, 6).ok_or(NdpError::Truncated(frame.len()))?,
         src_ip: src,
         dst_ip: dst,
         flags,
@@ -295,7 +314,7 @@ pub struct NeighborSolicitation {
 /// Источник `::` (DAD) это `UnspecifiedSource`: ответа на него нет.
 pub fn decode_neighbor_solicitation(frame: &[u8]) -> Result<NeighborSolicitation, NdpError> {
     let (src, dst, icmp) = common(frame, NEIGHBOR_SOLICITATION)?;
-    let target = u128::from_be_bytes(icmp[8..24].try_into().expect("16 bytes"));
+    let target = be128_at(icmp, 8).ok_or(NdpError::Length(icmp.len()))?;
     if is_multicast(target) {
         return Err(NdpError::TargetMulticast);
     }
@@ -304,7 +323,7 @@ pub fn decode_neighbor_solicitation(frame: &[u8]) -> Result<NeighborSolicitation
     }
     find_lla(&icmp[24..], OPT_SLLA)?;
     Ok(NeighborSolicitation {
-        eth_src: frame[6..12].try_into().expect("6 bytes"),
+        eth_src: array_at::<6>(frame, 6).ok_or(NdpError::Truncated(frame.len()))?,
         src_ip: src,
         dst_ip: dst,
         target,
@@ -334,28 +353,82 @@ pub fn answer_neighbor_solicitation(
     ))
 }
 
+/// TCI первого тега 802.1Q кадра, если он тегирован.
+fn incoming_tci(frame: &[u8]) -> Option<u16> {
+    if be16_at(frame, 12) == Some(0x8100) {
+        be16_at(frame, 14)
+    } else {
+        None
+    }
+}
+
+/// [`answer_neighbor_solicitation`] с тегом 802.1Q на ответе: тег входящего кадра сохраняется
+/// (C копирует запрос целиком как шаблон ответа, stack-ndpv6.c:145), иначе ставится `vlan_id`
+/// адаптера. Длина ответа 90 байт с тегом, 86 без.
+pub fn answer_neighbor_solicitation_vlan(
+    frame: &[u8],
+    my_mac: [u8; 6],
+    my_ip: u128,
+    vlan_id: Option<u32>,
+) -> Option<Vec<u8>> {
+    let na = answer_neighbor_solicitation(frame, my_mac, my_ip)?;
+    match incoming_tci(frame).or_else(|| vlan_id.map(|v| v as u16)) {
+        Some(tci) => Some(tag_frame(&na, tci)),
+        None => Some(na.to_vec()),
+    }
+}
+
+/// Neighbor Solicitation [`encode_neighbor_solicitation`] с тегом 802.1Q, когда `vlan` задан
+/// (90 байт; без тега — те же 86 байт вектором).
+pub fn encode_neighbor_solicitation_vlan(
+    my_mac: [u8; 6],
+    my_ip: u128,
+    target: u128,
+    vlan: Option<u32>,
+) -> Vec<u8> {
+    let f = encode_neighbor_solicitation(my_mac, my_ip, target);
+    match vlan {
+        Some(v) => tag_frame(&f, v as u16),
+        None => f.to_vec(),
+    }
+}
+
 /// Ожидающее разрешение соседа, как `arp::PendingResolve`: принимает только NA, подходящий под наш NS.
 #[derive(Clone, Debug)]
 pub struct PendingNdp {
     my_mac: [u8; 6],
     my_ip: u128,
     target: u128,
+    vlan_id: Option<u32>,
     resolved: Option<[u8; 6]>,
 }
 
 impl PendingNdp {
     pub fn new(my_mac: [u8; 6], my_ip: u128, target: u128) -> Self {
+        Self::new_vlan(my_mac, my_ip, target, None)
+    }
+
+    /// Как [`PendingNdp::new`], но запрос тегируется 802.1Q, когда `vlan_id` задан;
+    /// кадр запроса тогда даёт [`PendingNdp::request_frame_vec`] (90 байт).
+    pub fn new_vlan(my_mac: [u8; 6], my_ip: u128, target: u128, vlan_id: Option<u32>) -> Self {
         Self {
             my_mac,
             my_ip,
             target,
+            vlan_id,
             resolved: None,
         }
     }
 
-    /// Кадр запроса (86 байт).
+    /// Кадр запроса (86 байт, без тега даже у VLAN-разрешения: тегированный кадр даёт
+    /// [`PendingNdp::request_frame_vec`]).
     pub fn request_frame(&self) -> [u8; NDP_FRAME_LEN] {
         encode_neighbor_solicitation(self.my_mac, self.my_ip, self.target)
+    }
+
+    /// Кадр запроса с учётом тега: 90 байт с 802.1Q, иначе те же 86 байт вектором.
+    pub fn request_frame_vec(&self) -> Vec<u8> {
+        encode_neighbor_solicitation_vlan(self.my_mac, self.my_ip, self.target, self.vlan_id)
     }
 
     /// Принимает кадр: NA по RFC 4861 §7.1.2, цель равна искомой, адресован нам (IPv6 и Ethernet), опция Target

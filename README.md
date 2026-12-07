@@ -4,9 +4,9 @@ A Rust-only repository. It holds a pure-Rust port of the
 [masscan](https://github.com/robertdavidgraham/masscan) scanner core (`rmasscan/`),
 its laboratory and acceptance tooling, and the design record. The separate
 [Rust/Slint Studio workspace](studio/README.md) now connects its UI to a session
-runner and SQLite history. Start/Pause/Resume/Stop work with the real engine's
-simulation adapter; raw scanning is gated off pending complete preflight and
-privileged bootstrap. See [Studio verification](studio/VERIFICATION.md).
+runner and SQLite history. Studio supports Simulation and ordinary IPv4/TCP scanning through each platform's
+native profile and authorized helper. The [release checklist](studio/RELEASE-CHECKLIST.md)
+records which packages and network paths have passed native acceptance.
 
 The Swift v0.3 macOS app was retired on 2026-10-24. It lives in git history; the last
 commit that contains it is `5b2f88bc949d6cdfa1a75d7122074aa22581d513`

@@ -171,6 +171,35 @@ pub fn resolve_next_hop_until(
     clock: &dyn Clock,
     interrupted: &mut dyn FnMut() -> bool,
 ) -> Result<Option<ArpReport>, ArpResolveError> {
+    resolve_next_hop_until_vlan(
+        io,
+        ifname,
+        my_mac,
+        my_ip,
+        target,
+        kind,
+        policy,
+        clock,
+        None,
+        interrupted,
+    )
+}
+
+/// [`resolve_next_hop_until`] с тегом 802.1Q на запросах, когда `vlan_id` задан
+/// (`stack_arp_resolve` с `adapter->vlan_id`, stack-arpv4.c:144-152).
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_next_hop_until_vlan(
+    io: &mut AdapterPair,
+    ifname: &str,
+    my_mac: [u8; 6],
+    my_ip: Ipv4Addr,
+    target: Ipv4Addr,
+    kind: NextHopKind,
+    policy: &ArpPolicy,
+    clock: &dyn Clock,
+    vlan_id: Option<u32>,
+    interrupted: &mut dyn FnMut() -> bool,
+) -> Result<Option<ArpReport>, ArpResolveError> {
     let interval_us =
         micros(policy.interval)
             .filter(|&us| us != 0)
@@ -186,9 +215,10 @@ pub fn resolve_next_hop_until(
         .ok_or(ArpResolveError::InvalidPolicy(
             "absolute deadline exceeds the clock range",
         ))?;
-    let mut pending = PendingResolve::new(my_mac, u32::from(my_ip), u32::from(target));
+    let mut pending =
+        PendingResolve::new_vlan(my_mac, u32::from(my_ip), u32::from(target), vlan_id);
     let frame = pending.request_frame();
-    let max_io_us = MAX_IO_TIMEOUT.as_micros() as u64;
+    let max_io_us = u64::try_from(MAX_IO_TIMEOUT.as_micros()).unwrap_or(u64::MAX);
     let mut next_send = t0;
     let mut requests_sent = 0u32;
     let mut buf = [0u8; 2048];

@@ -6,7 +6,7 @@
 use std::net::Ipv6Addr;
 
 use super::*;
-use crate::discover::{Iface, RouteV6};
+use crate::discover::RouteV6;
 
 fn v6(s: &str) -> Ipv6Addr {
     s.parse().unwrap()
@@ -43,8 +43,8 @@ fn rtattr(ty: u16, payload: &[u8]) -> Vec<u8> {
     b
 }
 
-fn route6_msg(kind: u8, dst_len: u8, table: u8, attrs: &[Vec<u8>]) -> Vec<u8> {
-    let mut b = vec![LINUX_AF_INET6, dst_len, 0, 0, table, 3, 0, kind];
+fn route6_msg(kind: RouteKind, dst_len: u8, table: u8, attrs: &[Vec<u8>]) -> Vec<u8> {
+    let mut b = vec![LINUX_AF_INET6, dst_len, 0, 0, table, 3, 0, kind.0];
     b.extend(0u32.to_ne_bytes());
     for a in attrs {
         b.extend(a);
@@ -129,7 +129,7 @@ fn netlink_ipv6_route_reply_parses_oif_gateway_and_prefsrc() {
         ],
     );
     // Чужое семейство (IPv4) в той же датаграмме: не маршрут IPv6.
-    let mut v4 = vec![AF_INET, 32, 0, 0, 254, 3, 0, RTN_UNICAST];
+    let mut v4 = vec![AF_INET, 32, 0, 0, 254, 3, 0, RTN_UNICAST.0];
     v4.extend(0u32.to_ne_bytes());
     v4.extend(rtattr(RTA_OIF, &7u32.to_ne_bytes()));
     buf.extend(nlmsg(RTM_NEWROUTE, 0, &v4));
@@ -142,6 +142,8 @@ fn netlink_ipv6_route_reply_parses_oif_gateway_and_prefsrc() {
             table: 254,
             oif: Some(3),
             gateway: Some(v6("fe80::1")),
+            nh_id: None,
+            hops: Vec::new(),
             prefsrc: Some(v6("2001:db8:1::5")),
             priority: 1024,
         }]
@@ -184,12 +186,25 @@ fn netlink_ipv6_route_kinds_local_unreachable_and_short_attributes() {
             &[rtattr(RTA_OIF, &1u32.to_ne_bytes())],
         ))
         .unwrap();
-        assert_eq!(route6_from_nl(&x[0], |_| "lo".into()), None, "kind {kind}");
+        assert_eq!(
+            route6_from_nl(&x[0], |_| "lo".into()),
+            None,
+            "kind {}",
+            kind.0
+        );
     }
-    // Без RTA_OIF (например RTA_MULTIPATH) маршрута нет.
-    let multi =
-        parse_netlink_routes6(&route6_msg(RTN_UNICAST, 0, 254, &[rtattr(9, &[0; 8])])).unwrap();
-    assert_eq!(route6_from_nl(&multi[0], |_| "x".into()), None);
+    // Без RTA_OIF и без hops маршрута нет; битый RTA_MULTIPATH (`rtnh_len == 0`) — ошибка разбора.
+    let no_oif = parse_netlink_routes6(&route6_msg(RTN_UNICAST, 0, 254, &[])).unwrap();
+    assert_eq!(route6_from_nl(&no_oif[0], |_| "x".into()), None);
+    assert!(matches!(
+        parse_netlink_routes6(&route6_msg(
+            RTN_UNICAST,
+            0,
+            254,
+            &[rtattr(RTA_MULTIPATH, &[0; 8])],
+        )),
+        Err(NlError::Malformed(_))
+    ));
     // Шлюз короче 16 байт это искажённый ответ, а не чтение за границей.
     let short = route6_msg(
         RTN_UNICAST,
@@ -236,7 +251,7 @@ fn netlink_ipv6_defaults_are_main_table_unicast_with_oif_by_priority() {
         &[rtattr(RTA_OIF, &4u32.to_ne_bytes())],
     ));
     buf.extend(done());
-    let d = netlink_defaults6(parse_netlink_routes6(&buf).unwrap());
+    let d = netlink_defaults(parse_netlink_routes6(&buf).unwrap());
     let gws: Vec<_> = d.iter().map(|r| (r.oif, r.gateway)).collect();
     assert_eq!(
         gws,
@@ -260,7 +275,7 @@ fn netlink_ipv6_addr_dump_skips_tentative_and_dadfailed() {
     ));
     buf.extend(addr6_msg(
         2,
-        IFA_F_TENTATIVE as u8,
+        IFA_F_TENTATIVE.0 as u8,
         0,
         &[rtattr(IFA_ADDRESS, &v6("2001:db8:1::4").octets())],
     ));
@@ -270,7 +285,7 @@ fn netlink_ipv6_addr_dump_skips_tentative_and_dadfailed() {
         0,
         &[
             rtattr(IFA_ADDRESS, &v6("2001:db8:1::5").octets()),
-            rtattr(IFA_FLAGS, &IFA_F_DEPRECATED.to_ne_bytes()),
+            rtattr(IFA_FLAGS, &IFA_F_DEPRECATED.0.to_ne_bytes()),
         ],
     ));
     buf.extend(addr6_msg(
@@ -279,7 +294,7 @@ fn netlink_ipv6_addr_dump_skips_tentative_and_dadfailed() {
         0,
         &[
             rtattr(IFA_ADDRESS, &v6("2001:db8:1::6").octets()),
-            rtattr(IFA_FLAGS, &(IFA_F_DADFAILED | 0x100).to_ne_bytes()),
+            rtattr(IFA_FLAGS, &(IFA_F_DADFAILED.0 | 0x100).to_ne_bytes()),
         ],
     ));
     buf.extend(addr6_msg(
@@ -335,12 +350,12 @@ fn sdl(index: u16, name: &str) -> Vec<u8> {
     b
 }
 
-fn rt_reply(flags: i32, index: u16, addrs: i32, sockaddrs: &[Vec<u8>]) -> Vec<u8> {
+fn rt_reply(flags: RtFlags, index: u16, addrs: i32, sockaddrs: &[Vec<u8>]) -> Vec<u8> {
     let mut b = vec![0u8; RT_MSGHDR_LEN];
     b[OFF_VERSION] = RTM_VERSION;
     b[OFF_TYPE] = RTM_GET;
     b[OFF_INDEX..OFF_INDEX + 2].copy_from_slice(&index.to_ne_bytes());
-    b[OFF_FLAGS..OFF_FLAGS + 4].copy_from_slice(&flags.to_ne_bytes());
+    b[OFF_FLAGS..OFF_FLAGS + 4].copy_from_slice(&flags.0.to_ne_bytes());
     b[OFF_ADDRS..OFF_ADDRS + 4].copy_from_slice(&addrs.to_ne_bytes());
     b[OFF_PID..OFF_PID + 4].copy_from_slice(&77i32.to_ne_bytes());
     b[OFF_SEQ..OFF_SEQ + 4].copy_from_slice(&5i32.to_ne_bytes());
@@ -487,23 +502,21 @@ fn rtm_get_ipv6_reply_strips_the_kame_gateway_scope() {
 
 // ---------- Windows IP Helper ----------
 
-fn win_iface(name: &str, index: u32) -> Iface {
-    Iface {
-        name: name.into(),
-        index,
-        device_id: format!("\\Device\\NPF_{{{name}}}"),
-        description: Some(name.into()),
-        mac: Some([2, 0, 0, 0, 0, index as u8]),
-        mac_masked: false,
-        ethernet: true,
-        up: true,
+fn win_adapter(name: &str, if_index: u32) -> WinAdapter {
+    WinAdapter {
+        if_index,
+        if_type: IF_TYPE_ETHERNET_CSMACD,
+        oper_up: true,
+        adapter_name: format!("{{{name}}}"),
+        friendly_name: Some(name.into()),
+        mac: Some([2, 0, 0, 0, 0, if_index as u8]),
         ipv4: Vec::new(),
     }
 }
 
 #[test]
 fn windows_best_route_ipv6_gateway_source_and_local() {
-    let ifaces = [win_iface("Ethernet 2", 7), win_iface("Loopback", 1)];
+    let adapters = [win_adapter("Ethernet 2", 7), win_adapter("Loopback", 1)];
     let row = Fwd6 {
         ifindex: 7,
         prefix_len: 0,
@@ -517,7 +530,7 @@ fn windows_best_route_ipv6_gateway_source_and_local() {
         Some(v6("2001:db8:1::5")),
         v6("2001:db8:9::1"),
         &[],
-        &ifaces,
+        &adapters,
     );
     assert_eq!(
         r,
@@ -535,18 +548,18 @@ fn windows_best_route_ipv6_gateway_source_and_local() {
         prefix_len: 64,
         ..row
     };
-    let r = route6_from_best(&onlink, None, v6("fd00:198:18::2"), &[], &ifaces);
+    let r = route6_from_best(&onlink, None, v6("fd00:198:18::2"), &[], &adapters);
     assert_eq!((r.gateway, r.local), (None, false));
     // Свой адрес или loopback-интерфейс: local, без шлюза.
     let own = [v6("fd00:198:18::1")];
-    let r = route6_from_best(&onlink, None, v6("fd00:198:18::1"), &own, &ifaces);
+    let r = route6_from_best(&onlink, None, v6("fd00:198:18::1"), &own, &adapters);
     assert!(r.local);
     let lo = Fwd6 {
         ifindex: 1,
         loopback_if: true,
         ..row
     };
-    let r = route6_from_best(&lo, None, v6("2001:db8::1"), &[], &ifaces);
+    let r = route6_from_best(&lo, None, v6("2001:db8::1"), &[], &adapters);
     assert!(r.local);
     assert_eq!(r.gateway, None);
     // Маршруты по умолчанию IPv6: prefix 0, не loopback, по метрике.
@@ -563,7 +576,7 @@ fn windows_best_route_ipv6_gateway_source_and_local() {
         },
         lo,
     ];
-    let d = defaults6_from_table(&rows, &ifaces);
+    let d = defaults6_from_table(&rows, &adapters);
     let got: Vec<_> = d.iter().map(|r| (r.ifindex, r.gateway)).collect();
     assert_eq!(
         got,
@@ -575,11 +588,11 @@ fn windows_best_route_ipv6_gateway_source_and_local() {
 #[test]
 fn windows_ipv6_addresses_follow_dad_state() {
     let entries = [
-        (v6("fe80::aa"), WIN_DAD_PREFERRED),
-        (v6("2001:db8:1::4"), WIN_DAD_TENTATIVE),
-        (v6("2001:db8:1::5"), WIN_DAD_DEPRECATED),
-        (v6("2001:db8:1::6"), WIN_DAD_DUPLICATE),
-        (v6("fd00:198:18::1"), WIN_DAD_PREFERRED),
+        (v6("fe80::aa"), WIN_DAD_PREFERRED.0),
+        (v6("2001:db8:1::4"), WIN_DAD_TENTATIVE.0),
+        (v6("2001:db8:1::5"), WIN_DAD_DEPRECATED.0),
+        (v6("2001:db8:1::6"), WIN_DAD_DUPLICATE.0),
+        (v6("fd00:198:18::1"), WIN_DAD_PREFERRED.0),
         (v6("2001:db8:1::7"), 0),
     ];
     assert_eq!(
@@ -623,4 +636,209 @@ fn windows_ipv6_rows_are_joined_with_the_adapters() {
     let d = defaults6_from_rows(vec![row(1, "::"), row(7, "fe80::1")], &adapters);
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].ifindex, 7);
+}
+
+fn rtnexthop(flags: u8, ifindex: i32, attrs: &[Vec<u8>]) -> Vec<u8> {
+    let body: Vec<u8> = attrs.iter().flatten().copied().collect();
+    let len = (RTNH_HDRLEN + body.len()) as u16;
+    let mut b = Vec::new();
+    b.extend(len.to_ne_bytes());
+    b.push(flags);
+    b.push(0); // rtnh_hops
+    b.extend(ifindex.to_ne_bytes());
+    b.extend(body);
+    while b.len() % 4 != 0 {
+        b.push(0);
+    }
+    b
+}
+
+fn nh_msg(family: u8, flags: u32, attrs: &[Vec<u8>]) -> Vec<u8> {
+    let mut payload = vec![family, 0, 0, 0];
+    payload.extend(flags.to_ne_bytes());
+    for a in attrs {
+        payload.extend(a);
+    }
+    nlmsg(RTM_NEWNEXTHOP, 0, &payload)
+}
+
+/// Linux IPv6: `RTA_MULTIPATH` и `RTA_NH_ID` (лист и ECMP-группа) в `default_routes_v6` и `lookup_v6`.
+#[test]
+fn netlink_ipv6_multipath_and_nh_id_resolve_live_hops() {
+    let mp = [
+        rtnexthop(
+            RTNH_F_DEAD,
+            2,
+            &[rtattr(RTA_GATEWAY, &v6("fe80::dead").octets())],
+        ),
+        rtnexthop(0, 3, &[rtattr(RTA_GATEWAY, &v6("fe80::3").octets())]),
+        rtnexthop(0, 4, &[rtattr(RTA_GATEWAY, &v6("fe80::4").octets())]),
+    ]
+    .concat();
+    let mut routes = parse_netlink_routes6(&route6_msg(
+        RTN_UNICAST,
+        0,
+        254,
+        &[rtattr(RTA_MULTIPATH, &mp)],
+    ))
+    .unwrap();
+    assert!(!needs_nexthops(&routes));
+    let defs = netlink_defaults(routes.clone());
+    let expanded: Vec<RouteV6> = defs
+        .iter()
+        .flat_map(|r| routes6_from_nl(r, |i| format!("eth{i}")))
+        .collect();
+    assert_eq!(expanded.len(), 2);
+    assert_eq!(
+        (expanded[0].ifindex, expanded[0].gateway),
+        (3, Some(v6("fe80::3")))
+    );
+    assert_eq!(
+        (expanded[1].ifindex, expanded[1].gateway),
+        (4, Some(v6("fe80::4")))
+    );
+
+    // `RTA_NH_ID` на группу из двух nexthop-объектов IPv6.
+    routes = parse_netlink_routes6(&route6_msg(
+        RTN_UNICAST,
+        0,
+        254,
+        &[rtattr(RTA_NH_ID, &100u32.to_ne_bytes())],
+    ))
+    .unwrap();
+    assert!(needs_nexthops(&routes));
+    let mut grp = Vec::new();
+    for id in [10u32, 11u32] {
+        grp.extend(id.to_ne_bytes());
+        grp.extend([0u8; 4]);
+    }
+    let mut nh_buf = Vec::new();
+    nh_buf.extend(nh_msg(
+        AF_INET6_LINUX,
+        0,
+        &[
+            rtattr(NHA_ID, &10u32.to_ne_bytes()),
+            rtattr(NHA_OIF, &5u32.to_ne_bytes()),
+            rtattr(NHA_GATEWAY, &v6("fe80::5").octets()),
+        ],
+    ));
+    nh_buf.extend(nh_msg(
+        AF_INET6_LINUX,
+        0,
+        &[
+            rtattr(NHA_ID, &11u32.to_ne_bytes()),
+            rtattr(NHA_OIF, &6u32.to_ne_bytes()),
+            rtattr(NHA_GATEWAY, &v6("fe80::6").octets()),
+        ],
+    ));
+    nh_buf.extend(nh_msg(
+        0,
+        0,
+        &[
+            rtattr(NHA_ID, &100u32.to_ne_bytes()),
+            rtattr(NHA_GROUP, &grp),
+        ],
+    ));
+    let objs = parse_netlink_nexthops(&nh_buf).unwrap();
+    resolve_nexthops(&mut routes, &objs);
+    let expanded: Vec<RouteV6> = netlink_defaults(routes)
+        .iter()
+        .flat_map(|r| routes6_from_nl(r, |i| format!("eth{i}")))
+        .collect();
+    assert_eq!(expanded.len(), 2);
+    assert_eq!(
+        (expanded[0].ifindex, expanded[0].gateway),
+        (5, Some(v6("fe80::5")))
+    );
+    assert_eq!(
+        (expanded[1].ifindex, expanded[1].gateway),
+        (6, Some(v6("fe80::6")))
+    );
+}
+
+/// Darwin `NET_RT_DUMP2` IPv6: scoped `RTF_IFSCOPE` default на `en0` с зоной KAME в шлюзе виден поверх VPN `utun`.
+#[test]
+fn darwin_rt_dump2_ipv6_includes_scoped_lan_default_and_clears_kame_zone() {
+    let sin6 = |addr: Ipv6Addr| {
+        let mut b = [0u8; SIN6_LEN];
+        b[0] = SIN6_LEN as u8;
+        b[1] = AF_INET6_DARWIN;
+        b[SIN6_ADDR..SIN6_ADDR + 16].copy_from_slice(&addr.octets());
+        b.to_vec()
+    };
+    let mut kame_gw = [0u8; SIN6_LEN];
+    kame_gw[0] = SIN6_LEN as u8;
+    kame_gw[1] = AF_INET6_DARWIN;
+    let mut raw = v6("fe80::1").octets();
+    raw[2] = 0;
+    raw[3] = 14; // зона KAME ifindex 14
+    kame_gw[SIN6_ADDR..SIN6_ADDR + 16].copy_from_slice(&raw);
+
+    let make_msg = |flags: RtFlags, ifindex: u16, addrs: &[(usize, Vec<u8>)]| {
+        let mut mask = 0i32;
+        let mut body = Vec::new();
+        for (idx, sa) in addrs {
+            mask |= 1 << idx;
+            body.extend(sa);
+            let pad = sa_roundup(sa.len()) - sa.len();
+            body.extend(std::iter::repeat_n(0u8, pad));
+        }
+        let mut h = vec![0u8; RT_MSGHDR_LEN];
+        let len = (RT_MSGHDR_LEN + body.len()) as u16;
+        h[OFF_MSGLEN..OFF_MSGLEN + 2].copy_from_slice(&len.to_ne_bytes());
+        h[OFF_VERSION] = RTM_VERSION;
+        h[OFF_TYPE] = RTM_GET2;
+        h[OFF_INDEX..OFF_INDEX + 2].copy_from_slice(&ifindex.to_ne_bytes());
+        h[OFF_FLAGS..OFF_FLAGS + 4].copy_from_slice(&flags.0.to_ne_bytes());
+        h[OFF_ADDRS..OFF_ADDRS + 4].copy_from_slice(&mask.to_ne_bytes());
+        h.extend(body);
+        h
+    };
+    let zero_mask = vec![0u8; 0]; // sa_len == 0 -> roundup 4 байта
+    let mut dump = Vec::new();
+    // Scoped default на en0 (ifindex 14) со шлюзом fe80:e::1.
+    dump.extend(make_msg(
+        RTF_UP | RTF_GATEWAY | RTF_IFSCOPE,
+        14,
+        &[
+            (0, sin6(Ipv6Addr::UNSPECIFIED)),
+            (1, kame_gw.to_vec()),
+            (2, zero_mask.clone()),
+        ],
+    ));
+    // Не-default подсеть 2001:db8::/64 — должна игнорироваться.
+    dump.extend(make_msg(
+        RTF_UP | RTF_GATEWAY,
+        14,
+        &[
+            (0, sin6(v6("2001:db8::"))),
+            (1, sin6(v6("fe80::9"))),
+            (2, sin6(v6("ffff:ffff:ffff:ffff::"))),
+        ],
+    ));
+    let primary = RtReply {
+        flags: RTF_UP,
+        ifp: Some("utun3".into()),
+        ifindex: 9,
+        gateway_in: None,
+        gateway_in6: None,
+        gateway_is_link: true,
+    };
+    let routes = merge_defaults6_rt(Some(&primary), &dump, |i| {
+        if i == 14 {
+            "en0".into()
+        } else {
+            format!("if{i}")
+        }
+    })
+    .unwrap();
+    assert_eq!(routes.len(), 2);
+    assert_eq!(
+        (routes[0].ifname.as_str(), routes[0].gateway),
+        ("utun3", None)
+    );
+    assert_eq!(
+        (routes[1].ifname.as_str(), routes[1].gateway),
+        ("en0", Some(v6("fe80::1")))
+    );
 }

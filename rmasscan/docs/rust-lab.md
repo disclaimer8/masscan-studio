@@ -264,6 +264,14 @@ compare row by row. `--tx-mode sendqueue|single` (default `sendqueue`) is the TX
 must find in `identity.tx_mode`; it only records `tx_mode_expected` in `manifest.json` and does not
 change what runs on the guest. A directory keeps the mode it was started with.
 
+Linux reports `tx_mode` `sendqueue` too (since 2026-11): its adapter sends batches of up to 64 frames with one
+`sendmmsg` (`identity.tx_batch_cap` 64; `net.tx_batches` and `net.tx_batch_max` count the calls of two or more frames,
+which the engine forms only when its throttle window holds more than one frame), retrying from the first frame the
+kernel did not take. Linux does not measure `tx_over_budget` (always 0, which is
+not evidence), so the call budget rule below does not apply to Linux; the checks below apply only to Windows directories
+whose manifest has `tx_mode_expected`. The Linux suite (`wire_suite.rs`) checks `tx_sent`, `tx_uncertain`, `tx_errors`
+and the pause boundaries, not the TX mode.
+
 ```sh
 rmasscan/target/release/rmasscan-lab windows-suite \
   --out docs/experiments/2026-10-25-rmasscan-windows-sendqueue-acceptance-raw/perf-r2 \
@@ -1016,6 +1024,7 @@ UDP поверх IPv6 в окне нет: этап IPv6 отказывает UDP
 | `t10_tls4` | `198.18.0.9` | `.2`-`.5`, 25, 443 | `--banners --connection-timeout 8 --source-port 40000-40015`, 14 | `-oB`, `-oL` | TLS подэтапа 4c: ClientHello и FIN за ним, второе соединение со следующего порта с hello TLS 1.3 и его cookie, ServerHello и цепочки сертификатов целиком и в трёх сегментах, heartbeat и alert, STARTTLS на 25 с настоящим TLS после согласия |
 | `t11_tls6` | `fd00:198:18::9` | `[fd00:198:18::2]`-`::5`, 25, 443 | то же | `-oB`, `-oL` | то же по IPv6 |
 | `t12_heartbleed` | `198.18.0.9` | `198.18.0.5`, 443 | `--banners --heartbleed --connection-timeout 8 --source-port 40000-40015`, 14 | `-oB`, `-oL` | режим heartbleed: hello с heartbeat-расширением (поле random маскируется, отклонение `tls-hello-random`), все кадры от hello с окном 600, запись `vuln` по объявленной длине ответа |
+| `t13_smb4` | `198.18.0.9` | `.2`-`.5`, 139, 445 | `--banners --connection-timeout 8`, 14 | `-oB`, `-oL` | SMB подэтапа 4d живьём: NetBIOS-сессия и SMB1/SPNEGO/NTLMSSP на 139 (вектор EPSON из C selftest целиком и в двух сегментах, отказ сессии, SMB1 без extended security), SMB1 и SMB2 Negotiate/SessionSetup на 445; сценарии кейса заменяют TLS-сценарии порта 445 только в этом кейсе (ответчику передаётся `--tcp-case t13_smb4`) |
 
 Постоянные записи соседей в netns пира (для `t01`-`t06`) — отступление от буквы Р9 (решение контролёра 22, запись §11 в
 задаче 19): так провода двух сканеров сравнимы. Кейсы `t07` и `t08` проверяют сам Р9: записи для `198.18.0.10` и

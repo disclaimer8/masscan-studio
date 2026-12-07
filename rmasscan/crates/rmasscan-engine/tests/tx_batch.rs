@@ -14,7 +14,7 @@ use common::*;
 use rmasscan_core::probe::ReadyPlan;
 use rmasscan_core::throttle::Clock;
 use rmasscan_engine::fake::{BatchStep, FakeAdapter, ManualClock};
-use rmasscan_engine::io::{AdapterPair, IoError, SendStatus, Tx, TxBatch};
+use rmasscan_engine::io::{AdapterPair, IoError, SendStatus, Tx, TxBatch, TxBatchError};
 use rmasscan_engine::{
     CancelHandle, Checkpoint, Engine, EngineHandle, Event, FailReason, MAX_TX_BATCH, Outcome,
     Reason,
@@ -532,11 +532,11 @@ impl Tx for WideTx {
         usize::MAX
     }
 
-    fn send_batch(&mut self, frames: &[&[u8]], _: Duration) -> Result<TxBatch, IoError> {
+    fn send_batch(&mut self, frames: &[&[u8]], _: Duration) -> Result<TxBatch, TxBatchError> {
         let n = frames.len();
         self.max_seen.fetch_max(n, Ordering::Relaxed);
         if n >= MAX_TX_BATCH {
-            return Err(IoError::new("clamp reached"));
+            return Err(IoError::new("clamp reached").into());
         }
         Ok(TxBatch {
             sent: n,
@@ -602,7 +602,7 @@ fn a_command_lands_on_the_end_of_its_own_adapter_batch() {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Cmd {
     Stop,
     Pause,
@@ -647,4 +647,81 @@ fn run_with_command_at_mb(
     let cp = h.checkpoint();
     let (out, events) = h.join_drain().unwrap();
     (fake, out, events, cp)
+}
+
+/// Фатальная ошибка после принятого префикса в `send_batch` (`Err(TxBatchError { sent, error })`)
+/// засчитывает префикс, сразу завершает скан с точным текстом `TxError` и не теряет ошибку,
+/// даже если одновременно пришёл `Pause` или `Stop`.
+#[test]
+fn batch_fatal_error_after_prefix_never_loses_tx_error_on_pause_or_stop() {
+    let (j, _n) = first_batch_at_least(8);
+    let before: usize = dry_sizes(CAP)[..j].iter().sum();
+    let keep = 3usize;
+    let done = before + keep;
+    for cmd in [None, Some(Cmd::Pause), Some(Cmd::Stop)] {
+        let fake = quiet_fake(CAP);
+        script_after(
+            &fake,
+            j,
+            [BatchStep::PrefixFail {
+                sent: keep,
+                message: "send: Network is down".into(),
+            }],
+        );
+        let cell: Arc<OnceLock<CancelHandle>> = Arc::default();
+        if let Some(cmd) = cmd {
+            let hook_cell = cell.clone();
+            fake.set_send_hook(move |sent| {
+                if sent == done {
+                    let c = loop {
+                        if let Some(c) = hook_cell.get() {
+                            break c;
+                        }
+                        std::thread::yield_now();
+                    };
+                    match cmd {
+                        Cmd::Stop => c.stop(),
+                        Cmd::Pause => c.pause(),
+                    }
+                }
+            });
+        }
+        let clock = ManualClock::new();
+        let c: Arc<dyn Clock + Send + Sync> = clock.clone();
+        let h = Engine::start_with_clock(big_plan(), fake.pair(), opts(), c).unwrap();
+        cell.set(h.cancel_handle()).ok();
+        let out = h.join().unwrap();
+        assert_eq!(
+            out.reason,
+            Reason::Failed(FailReason::TxError("send: Network is down".into())),
+            "cmd={cmd:?}"
+        );
+        assert_eq!(
+            out.progress.sent, done as u64,
+            "accepted prefix must be counted (cmd={cmd:?})"
+        );
+        assert_eq!(fake.sent_count(), done);
+        assert_eq!(
+            fake.batch_calls() as usize,
+            j + 1,
+            "no second send_batch needed (cmd={cmd:?})"
+        );
+    }
+}
+
+/// Нарушение инварианта `TxBatchError { sent >= frames.len() }` переводится в `TxUncertain`.
+#[test]
+fn batch_error_with_sent_ge_batch_len_is_tx_uncertain() {
+    let (j, n) = first_batch_at_least(4);
+    let fake = quiet_fake(CAP);
+    script_after(
+        &fake,
+        j,
+        [BatchStep::PrefixFail {
+            sent: n,
+            message: "impossible".into(),
+        }],
+    );
+    let (out, _events) = run_big(&fake);
+    assert_eq!(out.reason, Reason::Failed(FailReason::TxUncertain));
 }

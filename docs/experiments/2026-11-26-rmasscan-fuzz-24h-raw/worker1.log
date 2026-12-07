@@ -1,0 +1,29 @@
+[w1] start 2026-11-25T12:19:22Z
+[w1] === udp (2h) ===
+fuzz udp ports [53, 123, 137, 161, 500, 5683, 11211, 16464] seed 20261125: 3979827541 inputs in 7200 s, crashes 0, slow 0, invariant failures 0, rss growth Some(64) KiB: CLEAN
+[w1] udp rc=0 at 2026-11-25T14:19:22Z
+[w1] === tcp:smb (90m) ===
+fuzz tcp family smb seed 20261125: 55125146 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(764) KiB: CLEAN
+[w1] tcp:smb rc=0 at 2026-11-25T15:49:22Z
+[w1] === tcp:tls (90m) ===
+fuzz tcp family tls seed 20261125: 37392502 inputs in 5400 s, crashes 0, slow 421, invariant failures 0, split mismatches 0, rss growth Some(1660) KiB: FINDINGS
+[w1] tcp:tls rc=1 at 2026-11-25T17:19:22Z
+[w1] === tcp:x509 (90m) ===
+fuzz tcp family x509 seed 20261125: 38059421 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(264) KiB: CLEAN
+[w1] tcp:x509 rc=0 at 2026-11-25T18:49:22Z
+[w1] === tcp:http (90m) ===
+fuzz tcp family http seed 20261125: 36789260 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(204) KiB: CLEAN
+[w1] tcp:http rc=0 at 2026-11-25T20:19:22Z
+[w1] === tcp:ftp (90m) ===
+fuzz tcp family ftp seed 20261125: 34323531 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(312) KiB: CLEAN
+[w1] tcp:ftp rc=0 at 2026-11-25T21:49:22Z
+[w1] === tcp:smtp (90m) ===
+fuzz tcp family smtp seed 20261125: 55746969 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(96) KiB: CLEAN
+[w1] tcp:smtp rc=0 at 2026-11-25T23:19:22Z
+[w1] === tcp:pop3 (90m) ===
+fuzz tcp family pop3 seed 20261125: 51490865 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(40) KiB: CLEAN
+[w1] tcp:pop3 rc=0 at 2026-11-26T00:49:22Z
+[w1] === tcp:imap4 (90m) ===
+fuzz tcp family imap4 seed 20261125: 71631385 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(12) KiB: CLEAN
+[w1] tcp:imap4 rc=0 at 2026-11-26T02:19:22Z
+[w1] ALL DONE 2026-11-26T02:19:22Z

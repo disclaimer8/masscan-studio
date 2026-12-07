@@ -105,6 +105,7 @@ mod tests {
     use slint::{ComponentHandle, platform::Key};
 
     slint::slint! {
+        #[edition = "1.19"]
         export component InputProbe inherits Window {
             in-out property <string> value <=> input.text;
             input := TextInput { single-line: true; }

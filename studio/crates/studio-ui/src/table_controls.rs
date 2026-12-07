@@ -91,6 +91,7 @@ mod tests {
     use slint::platform::{Key, WindowEvent};
 
     slint::slint! {
+        #[edition = "1.19"]
         export component ClipboardProbe inherits Window {
             input := TextInput { single-line: false; }
             public function read-clipboard() -> string {

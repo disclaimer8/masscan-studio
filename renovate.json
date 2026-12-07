@@ -15,6 +15,21 @@
       ],
       "groupName": "Studio Slint",
       "groupSlug": "studio-slint"
+    },
+    {
+      "description": "Update each shared crate across the Studio and engine workspaces in one patch PR.",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "getrandom",
+        "serde_json",
+        "sha2"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "groupName": "Cargo {{{depName}}} patches"
     }
   ]
 }

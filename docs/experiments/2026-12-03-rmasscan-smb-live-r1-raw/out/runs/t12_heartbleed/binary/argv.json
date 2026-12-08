@@ -1,0 +1,26 @@
+{
+  "argv": [
+    "198.18.0.5",
+    "-p443",
+    "--banners",
+    "--heartbleed",
+    "--connection-timeout",
+    "8",
+    "--adapter-ip",
+    "198.18.0.9",
+    "--router-mac",
+    "02-aa-00-00-00-02",
+    "-oB",
+    "output.bin",
+    "--seed",
+    "1",
+    "--rate",
+    "100",
+    "--wait",
+    "14",
+    "--source-port",
+    "40000-40015",
+    "--retries",
+    "0"
+  ]
+}

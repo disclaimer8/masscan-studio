@@ -53,6 +53,8 @@ pub(crate) struct Table {
     seed: u64,
     source: SourceRanges,
     no_port: u64,
+    /// `--debug-tcp` источника сессий: ставится каждому новому блоку.
+    debug_tcp: bool,
 }
 
 impl Table {
@@ -64,6 +66,7 @@ impl Table {
         seed: u64,
         source: SourceRanges,
     ) -> Table {
+        let debug_tcp = sessions.debug_tcp();
         Table {
             conns: HashMap::with_hasher(FxBuild::default()),
             timers: BTreeMap::new(),
@@ -77,6 +80,7 @@ impl Table {
             seed,
             source,
             no_port: 0,
+            debug_tcp,
         }
     }
 
@@ -117,6 +121,7 @@ impl Table {
             return false;
         }
         let mut tcb = Tcb::new(key, seqno_me, seqno_them, ttl, now);
+        tcb.debug = self.debug_tcp;
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let deadline = tcb.deadline_micros.unwrap_or(now).min(self.ceiling(&tcb));

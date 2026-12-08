@@ -58,8 +58,8 @@ use crate::{Counters, NetError, NetStatsHandle, OpenedAdapter};
 pub(crate) const IO_BUDGET: Duration = Duration::from_millis(33);
 /// Ethernet-заголовок без полезной нагрузки.
 pub(crate) const MIN_TX_FRAME: usize = 14;
-/// Максимум кадра на отправку: MTU 1500 + заголовок 14, VLAN не принимается.
-pub(crate) const MAX_TX_FRAME: usize = 1514;
+/// Максимум кадра на отправку: MTU 1500 + заголовок 14 + тег 802.1Q 4.
+pub(crate) const MAX_TX_FRAME: usize = 1518;
 /// Максимальная пауза между повторами (EINTR, ENOBUFS) против busy-spin.
 pub(crate) const BACKOFF_MAX: Duration = Duration::from_millis(1);
 /// Буфер TX дескриптора (захват отключён фильтром, нужен минимум).

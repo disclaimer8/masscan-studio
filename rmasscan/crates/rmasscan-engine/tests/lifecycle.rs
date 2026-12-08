@@ -554,11 +554,10 @@ fn vlan_tag(frame: &[u8]) -> Vec<u8> {
     v
 }
 
-/// VLAN остаётся явно неподдержанным: корректный по содержимому ответ в
-/// 802.1Q-теге не становится результатом, считается отброшенным, скан не
-/// падает. Контроль: те же ответы без тега доставляются.
+/// Ответы в теге 802.1Q разбираются после снятия тега, как `parse_vlan` у C: доставляются
+/// так же, как без тега (контроль вторым прогоном), и скан не падает.
 #[test]
-fn vlan_tagged_replies_are_unsupported_discarded_and_never_delivered() {
+fn vlan_tagged_replies_are_stripped_and_delivered() {
     let p = plan(1_000_000.0, 3);
     let clock = ManualClock::new();
     let fake = rmasscan_engine::fake::FakeAdapter::new().with_clock(clock.clone());
@@ -576,12 +575,13 @@ fn vlan_tagged_replies_are_unsupported_discarded_and_never_delivered() {
         Reason::Completed,
         "VLAN input must not fail the scan"
     );
-    assert!(
-        all_replies(&events).is_empty(),
-        "tagged replies were delivered"
+    assert_eq!(
+        all_replies(&events).len() as u64,
+        PROBES,
+        "tagged replies were not delivered"
     );
-    assert_eq!(o.progress.received, 0);
-    assert_eq!(o.progress.discarded, PROBES, "{:?}", o.progress);
+    assert_eq!(o.progress.received, PROBES);
+    assert_eq!(o.progress.discarded, 0, "{:?}", o.progress);
 
     // Контроль: без тега те же ответы доставляются.
     let clock2 = ManualClock::new();

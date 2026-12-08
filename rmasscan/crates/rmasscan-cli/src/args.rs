@@ -323,6 +323,18 @@ pub struct Cli {
         help = "Use the Windows send queue (already used on Windows; no effect elsewhere, as in masscan)"
     )]
     pub sendq: bool,
+    // `--debug if` (main-conf.c:2777-2780): значение следующим словом забирает препроцесс, как у
+    // `--banner1`; операция ставится только при значении `if`, прочее игнорируется, как у C.
+    #[arg(
+        long = "debug",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "",
+        action = clap::ArgAction::Append,
+        value_name = "WHAT",
+        help = "Debug operation: only 'if' (adapter self-test) is implemented, as in masscan"
+    )]
+    pub debug: Vec<String>,
     // Р9: `badsum` - singleton (main-conf.c:2758, :3074).
     #[arg(
         long,
@@ -502,12 +514,28 @@ pub struct Cli {
         help = "Run the built-in regression checks and exit (alias: --regress)"
     )]
     pub selftest: bool,
+    // `Operation_Benchmark` (main.c:1790-1795): замеры blackrock-1, blackrock-2 и smack, exit 1 у C.
+    #[arg(
+        long = "benchmark",
+        conflicts_with_all = ["list", "echo", "echo_all", "echo_cidr", "readrange", "selftest", "offline", "iflist", "readscan", "packet_trace"],
+        help = "Benchmark BlackRock (1 and 2) and smack and exit (with status 1, as in masscan)"
+    )]
+    pub benchmark: bool,
     // `--nmap` (main-conf.c:2868-2871): справка в стиле nmap в stdout и exit 1, как у C.
     #[arg(
         long = "nmap",
         help = "Print the nmap-style help and exit (with status 1, as in masscan)"
     )]
     pub nmap: bool,
+    // `--banner1 FILE` (main-conf.c:2760-2762): C выполняет `banner1_test` прямо при разборе и выходит с
+    // кодом 1; значение следующим словом как есть забирает [`preprocess_args`], первое вхождение решает.
+    #[arg(
+        long = "banner1",
+        value_name = "FILE",
+        action = clap::ArgAction::Append,
+        help = "Read a pcap file through the banner1 test harness and exit (with status 1, as in masscan)"
+    )]
+    pub banner1: Vec<String>,
     #[arg(
         long = "echo-all",
         conflicts_with = "packet_trace",
@@ -550,6 +578,19 @@ pub struct Cli {
         help = "Report banners: UDP replies (dns-ver, ntp, nbtstat, snmp, isakmp, coap, memcached, zeroaccess and raw) and TCP connections through a user-mode TCP stack (http, ftp, smtp, pop3, imap4, ssh, telnet, vnc, rdp, memcached, minecraft; alias: --banner)"
     )]
     pub banners: Vec<String>,
+    // `debug-tcp`/`tcp-debug` (`F_BOOL`, `SET_debug_tcp`, main-conf.c:2348-2357, :2425): строки `LOGtcb`
+    // стека TCP в stderr; применяется по порядку argv вместе с баннерами ([`Cli::banner_steps`]).
+    #[arg(
+        long = "debug-tcp",
+        alias = "tcp-debug",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "",
+        action = clap::ArgAction::Append,
+        value_name = "BOOL",
+        help = "Print TCP stack debug lines (LOGtcb) to stderr (alias: --tcp-debug)"
+    )]
+    pub debug_tcp: Vec<String>,
     // `nobanners`/`nobanner` (`F_BOOL`, `src/main-conf.c:1546-1554`, :2379): `is_banners = !parseBoolean(value)`.
     #[arg(
         long = "nobanners",
@@ -903,6 +944,12 @@ pub struct Cli {
     /// Строки stderr, которые C печатает по ходу разбора argv и продолжает ([`preprocess_args_with_notes`]).
     #[arg(skip)]
     notes: Vec<String>,
+    /// Позиция clap первого `--banner1`: C выполняет его и `--nmap` прямо при разборе, решает левейший.
+    #[arg(skip)]
+    banner1_pos: Option<usize>,
+    /// Позиция clap первого `--nmap` (пара к `banner1_pos`).
+    #[arg(skip)]
+    nmap_pos: Option<usize>,
 }
 
 /// Один шаг опций баннеров в порядке argv: обычный ключ ядра или опция, чей смысл читается из набранного
@@ -940,7 +987,7 @@ fn port_default(udp: bool, sctp: bool) -> u32 {
 
 /// Идентификаторы clap опций, которые кладутся в `ScanConfig` позиционно (ключи правее `--resume` переопределяют
 /// файл, ключи левее переопределяются им, `masscan_set_parameter` вызывается в порядке argv).
-const POSITIONAL_KEYS: [&str; 35] = [
+const POSITIONAL_KEYS: [&str; 36] = [
     "pcap",
     "nmap_payloads",
     "pcap_payloads",
@@ -970,6 +1017,7 @@ const POSITIONAL_KEYS: [&str; 35] = [
     "vlan",
     "pfring",
     "sendq",
+    "debug",
     "badsum",
     "noreset",
     "tcp_mss",
@@ -980,7 +1028,8 @@ const POSITIONAL_KEYS: [&str; 35] = [
 
 /// Опции баннеров: идентификатор clap и ключ `masscan_set_parameter` (`src/main-conf.c:2377-2403`,
 /// `connection-timeout` старого стиля `:2765-2767`).
-const BANNER_KEYS: [(&str, &str); 18] = [
+const BANNER_KEYS: [(&str, &str); 19] = [
+    ("debug_tcp", "debug-tcp"),
     ("banners", "banners"),
     ("nobanners", "nobanners"),
     ("rawudp", "rawudp"),
@@ -1215,6 +1264,24 @@ where
             && let Some(v) = it.next_if(|v| v.starts_with('-'))
         {
             out.push(format!("{a}={v}"));
+            continue;
+        }
+        // `--banner1 FILE` (`main-conf.c:2760-2762`, значение по `:3286-3294`): следующее слово это имя
+        // файла как есть, даже с `-`; без него `<имя>: empty parameter` (`:3300-3303`, имя здесь
+        // каноническое после `EQUALS`). Форма `--banner1=…` сюда не попадает.
+        if a == "--banner1" {
+            let v = it
+                .next()
+                .ok_or_else(|| "banner1: empty parameter".to_string())?;
+            out.push(format!("--banner1={v}"));
+            continue;
+        }
+        // `--debug if` (`main-conf.c:2777-2780`): то же взятие значения следующим словом как есть.
+        if a == "--debug" {
+            let v = it
+                .next()
+                .ok_or_else(|| "debug: empty parameter".to_string())?;
+            out.push(format!("--debug={v}"));
             continue;
         }
         if let Some((name, inline)) = numable_split(&a) {
@@ -1802,6 +1869,8 @@ impl Cli {
             .map_err(from_clap)?;
         let mut cli = Cli::from_arg_matches(&m).map_err(ParseError::Clap)?;
         cli.notes = notes;
+        cli.banner1_pos = m.indices_of("banner1").and_then(|mut i| i.next());
+        cli.nmap_pos = m.indices_of("nmap").and_then(|mut i| i.next());
         // `src/main-conf.c:2688-2696`: неизвестное имя это выход с кодом 1 прямо при разборе.
         for name in &cli.banner_types {
             banner_app(name).map_err(ParseError::Masscan)?;
@@ -1901,6 +1970,17 @@ impl Cli {
     /// по порядку argv; [`crate::run`] печатает их первыми.
     pub fn parse_notes(&self) -> &[String] {
         &self.notes
+    }
+
+    /// Позиция clap первого `--banner1` в argv; пара [`Cli::nmap_first_pos`] решает порядок двух
+    /// операций, которые C выполняет прямо при разборе.
+    pub fn banner1_first_pos(&self) -> Option<usize> {
+        self.banner1_pos
+    }
+
+    /// Позиция clap первого `--nmap` в argv.
+    pub fn nmap_first_pos(&self) -> Option<usize> {
+        self.nmap_pos
     }
 
     /// Задана ли хоть одна опция вывода или статуса (Р19: они допустимы только со сканом и `--readscan`).
@@ -2042,10 +2122,23 @@ impl Cli {
             if self.in_segment("ndjson_status", seg) {
                 full.ndjson_status = self.ndjson_status_flag();
             }
+            // Первый `--banner1` сегмента ставится до файла сегмента: в общем порядке argv и файлов
+            // решает первое вхождение (C выполняет его на месте, main-conf.c:2760-2762).
+            if full.banner1.is_none()
+                && let Some(pos) = self.banner1_pos
+                && self.segment_of(pos) == seg
+                && let Some(v) = self.banner1.first()
+            {
+                full.banner1 = Some(v.clone());
+                full.banner1_pos = Some(pos);
+            }
             if let Some(mk) = self.markers.get(seg) {
                 full.output.touched.clear();
                 full.port_default = self.port_default_at(mk.pos);
                 apply_conf_key(mk.kind, &mk.path, &mut full, &mut loader, 0, None)?;
+                if full.banner1.is_some() && full.banner1_pos.is_none() {
+                    full.banner1_pos = Some(mk.pos);
+                }
                 for group in std::mem::take(&mut full.output.touched) {
                     full.output.file_pos.insert(group, mk.pos);
                 }
@@ -2307,6 +2400,11 @@ impl Cli {
             && let Some(v) = &self.datadir
         {
             apply_core_kv(cfg, "datadir", v).map_err(|e| e.to_string())?;
+        }
+        if take("debug") {
+            for v in &self.debug {
+                apply_core_kv(cfg, "debug", v).map_err(|e| e.to_string())?;
+            }
         }
         if take("vlan")
             && let Some(v) = &self.vlan
@@ -4230,7 +4328,28 @@ adapter-ip = 198.18.0.9\noutput-filename = base.xml\n",
     fn equals_rewrites_every_long_option() {
         use clap::error::ErrorKind;
         use clap::parser::ValueSource;
+        // `--banner1` без значения это ошибка ещё в препроцессе (C: `banner1: empty parameter`,
+        // main-conf.c:3300-3303); его три формы проверяются явно здесь, до цикла.
+        assert_eq!(
+            preprocess_args(["rmasscan", "--banner1"]).unwrap_err(),
+            "banner1: empty parameter"
+        );
+        assert_eq!(
+            pre(&["--BANNER1", "x.pcap"]),
+            ["rmasscan", "--banner1=x.pcap"]
+        );
+        assert_eq!(pre(&["--banner1=x.pcap"]), ["rmasscan", "--banner1=x.pcap"]);
+        // `--debug` без значения — та же ошибка препроцесса, что у `--banner1`.
+        assert_eq!(
+            preprocess_args(["rmasscan", "--debug"]).unwrap_err(),
+            "debug: empty parameter"
+        );
+        assert_eq!(pre(&["--DEBUG", "if"]), ["rmasscan", "--debug=if"]);
+        assert_eq!(pre(&["--debug=if"]), ["rmasscan", "--debug=if"]);
         for (name, id) in clap_long_names() {
+            if name == "banner1" || name == "debug" {
+                continue;
+            }
             let shout = format!("--{}", name.to_uppercase().replace('-', "_"));
             let plain = format!("--{name}");
             for (typed, canon) in [
@@ -4660,6 +4779,12 @@ adapter-ip = 198.18.0.9\noutput-filename = base.xml\n",
                 .to_config()
                 .is_err()
         );
+        // `debug-tcp`/`tcp-debug` (`F_BOOL`): голый флаг, `=false` и последнее вхождение решает.
+        assert!(cfg(&["--debug-tcp"]).debug_tcp);
+        assert!(!cfg(&["--debug-tcp=false"]).debug_tcp);
+        assert!(cfg(&["--tcp-debug"]).debug_tcp);
+        assert!(!cfg(&["--debug-tcp", "--debug-tcp=false"]).debug_tcp);
+        assert!(cfg(&["--debug-tcp=false", "--debug-tcp"]).debug_tcp);
         let cli = parse(&[
             "--max-rate",
             "50",

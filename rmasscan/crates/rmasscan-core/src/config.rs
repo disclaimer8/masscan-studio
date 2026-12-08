@@ -34,6 +34,9 @@ use crate::targets::{
 /// Операция, для которой готовится конфигурация (`masscan->op`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
+    /// `--benchmark` (`Operation_Benchmark`, main.c:1790-1795): та же подготовка, что у
+    /// [`Operation::Echo`], но `blackrock_rounds` проверяются (замеры строят перестановки).
+    Benchmark,
     /// `--echo` / `--echo-all`: C доходит до `masscan_echo` только через
     /// `apply_excludes`, `optimize` и 63-битную проверку (main.c:1673-1704,
     /// :1799-1805); пустые цели и порты не ошибка.
@@ -121,10 +124,6 @@ pub enum ConfigError {
     /// тем же текстом, имя как набрано.
     #[error("nmap({name}): {text}")]
     NmapUnsupported { name: String, text: &'static str },
-    /// Кадры с тегом 802.1Q порт не строит и не разбирает (`receive::Unsupported::Vlan`); живой скан
-    /// с `--vlan` отказывает до первого кадра вместо тихого скана без тега.
-    #[error("VLAN-tagged frames are not supported")]
-    VlanUnsupported,
     /// `--pfring` без бэкенда PF_RING: строка C при недоступном адаптере (`rawsock.c:642-645`).
     #[error(
         "No pfring adapter available. Please install pfring or run masscan without the --pfring option."
@@ -272,6 +271,12 @@ pub struct ScanConfig {
     /// (pcap_sendqueue); бэкенд Windows у порта очередь отправки использует и без флага, поэтому
     /// хранится без эффекта и без эхо.
     pub sendq: bool,
+    /// `--debug-tcp`/`--tcp-debug` (`SET_debug_tcp`, main-conf.c:2348-2357, таблица :2425): глобальный
+    /// `is_tcp_debug` C; строки `LOGtcb` стека TCP в stderr. В эхо не пишется, как у C (глобал, не поле).
+    pub debug_tcp: bool,
+    /// `--debug if` (`Operation_DebugIF`, main-conf.c:2777-2780, main.c:1755-1758): самопроверка
+    /// каждого настроенного адаптера вместо скана. В эхо не пишется, как у C (операция, не ключ таблицы).
+    pub debug_if: bool,
 }
 
 /// Значения `--http-*` одного скана (`struct Masscan::http`, `src/main-conf.c:1300-1505`). Одиночные опции
@@ -361,6 +366,8 @@ impl Default for ScanConfig {
             datadir: None,
             pfring: false,
             sendq: false,
+            debug_tcp: false,
+            debug_if: false,
         }
     }
 }
@@ -677,16 +684,10 @@ pub fn validate(cfg: &ScanConfig, op: Operation) -> Result<EffectiveConfig, Conf
     if op == Operation::List && cfg.infinite {
         return Err(ConfigError::InfiniteWithList);
     }
-    // Живой скан (включая --offline с построением кадров) с VLAN или PF_RING отказывает до первого кадра:
-    // теги 802.1Q порт не строит и не разбирает, бэкенда PF_RING нет. -sL/--echo кадров не строят и,
-    // как у C, ключи просто хранят.
-    if op == Operation::Scan {
-        if cfg.pfring {
-            return Err(ConfigError::PfringUnsupported);
-        }
-        if cfg.nics.iter().any(|n| n.vlan_id.is_some()) {
-            return Err(ConfigError::VlanUnsupported);
-        }
+    // Живой скан (включая --offline с построением кадров) с PF_RING отказывает до первого кадра:
+    // бэкенда PF_RING нет. -sL/--echo кадров не строят и, как у C, ключ просто хранят.
+    if op == Operation::Scan && cfg.pfring {
+        return Err(ConfigError::PfringUnsupported);
     }
     check_shard(cfg.shard)?;
     if op != Operation::Echo && cfg.blackrock_rounds >= 64 {
@@ -716,7 +717,7 @@ pub fn validate(cfg: &ScanConfig, op: Operation) -> Result<EffectiveConfig, Conf
 
     massip.try_range()?;
 
-    if op == Operation::Echo {
+    if op == Operation::Echo || op == Operation::Benchmark {
         return Ok(effective(cfg, op, massip, source_targets, source_excludes));
     }
 
@@ -2214,10 +2215,19 @@ pub fn apply_core_kv(cfg: &mut ScanConfig, key: &str, val: &str) -> Result<bool,
         }
         // main-conf.c:2768-2769: строка без потребителя.
         "datadir" => cfg.datadir = Some(value.to_string()),
+        // main-conf.c:2777-2780: операция ставится только при значении `if` (сравнение EQUALS:
+        // без регистра и разделителей, как `normalize_key`); прочее значение игнорируется.
+        "debug" => {
+            if normalize_key(value) == "if" {
+                cfg.debug_if = true;
+            }
+        }
         // main-conf.c:2882-2884, :2967: значение игнорируется, флаг ставится; отказывает живой скан
         // в [`validate`] (pfring) либо хранится без эффекта (sendq вне Windows у C эффекта нет).
         "pfring" => cfg.pfring = true,
         "sendq" | "sendqueue" => cfg.sendq = true,
+        // `SET_debug_tcp` (main-conf.c:2348-2357): пустое значение это 1, иначе `parseBoolean`.
+        "debugtcp" | "tcpdebug" => cfg.debug_tcp = parse_bool(value),
         // `SET_randomize_hosts` (main-conf.c:1851-1860): значение игнорируется, эхо пусто; порядок хостов и так
         // перемешивает BlackRock.
         "randomizehosts" => {}
@@ -2255,6 +2265,14 @@ mod tests {
         assert_eq!(err(&cfg, Operation::Scan), ConfigError::ZeroSeed);
         assert_eq!(err(&cfg, Operation::List), ConfigError::ZeroSeed);
         assert!(validate(&cfg, Operation::Echo).is_ok());
+        // Benchmark не строит план скана: пустые цели и seed 0 допустимы, раунды проверяются.
+        assert!(validate(&cfg_with("", ""), Operation::Benchmark).is_ok());
+        let mut bench = cfg.clone();
+        bench.blackrock_rounds = 64;
+        assert_eq!(
+            err(&bench, Operation::Benchmark),
+            ConfigError::BadBlackrockRounds(64)
+        );
         // Earlier errors keep their order over ZeroSeed.
         assert_eq!(
             err(
@@ -2446,17 +2464,15 @@ mod tests {
         assert_eq!(err(&cfg, Operation::List), ConfigError::EmptyTargets);
     }
 
-    /// `--vlan`/`--pfring` хранятся, но живой скан отказывает до первого кадра; `-sL` и `--echo`
-    /// ключи просто хранят (кадров не строят), `--sendq` ничему не мешает.
+    /// `--pfring` хранится, но живой скан отказывает до первого кадра; `--vlan` живой скан
+    /// принимает (теги строят шаблоны IPv4), `-sL` и `--echo` ключи просто хранят
+    /// (кадров не строят), `--sendq` ничему не мешает.
     #[test]
-    fn validate_refuses_vlan_and_pfring_for_scan_only() {
+    fn validate_refuses_pfring_for_scan_only_and_accepts_vlan() {
         let mut cfg =
             read_paused_conf("seed = 1\nrange = 10.0.0.1\nports = 80\nvlan = 7\n").unwrap();
         assert_eq!(cfg.nics[0].vlan_id, Some(7));
-        assert_eq!(
-            validate(&cfg, Operation::Scan).unwrap_err(),
-            ConfigError::VlanUnsupported
-        );
+        assert!(validate(&cfg, Operation::Scan).is_ok());
         assert!(validate(&cfg, Operation::List).is_ok());
         assert!(validate(&cfg, Operation::Echo).is_ok());
         cfg.nics[0].vlan_id = None;

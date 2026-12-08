@@ -1770,6 +1770,29 @@ fn sink_finish_failure_still_prints_finished() {
     );
 }
 
+/// `--debug if` (`Operation_DebugIF`): строки самопроверки адаптера C на fake-бэкенде,
+/// MAC шлюза разрешён настоящим ARP через fake-адаптер.
+#[test]
+fn debug_if_prints_adapter_selftest_lines() {
+    let b = FakeBackend::new();
+    let (r, out, log) = cli(&b, &["--debug", "if"]);
+    r.unwrap();
+    assert_eq!(
+        out,
+        "[+] if = eth0\n\
+         [+] pcap = opened\n\
+         [+] source-ipv4 = 192.0.2.5\n\
+         [-] source-ipv6 = not found\n\
+         [+] source-mac = 02:aa:00:00:00:01\n\
+         [+] router-ip = 192.0.2.1\n\
+         [+] router-mac-ipv4 = 02:aa:00:00:00:02\n"
+    );
+    assert!(log.is_empty(), "{log}");
+    // Прочее значение операции не ставит: обычный путь скана требует целей, как у C после разбора.
+    let (r, _, _) = cli(&b, &["--debug", "foo"]);
+    assert!(r.is_err());
+}
+
 #[test]
 fn iflist_prints_interfaces_and_default_routes() {
     let mut b = FakeBackend::new();

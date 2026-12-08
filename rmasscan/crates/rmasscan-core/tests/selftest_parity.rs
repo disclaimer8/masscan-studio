@@ -134,14 +134,21 @@ const PARITY: &[Entry] = &[
         c_test: "smack_selftest",
         main_c_line: 1828,
         c_def: "smack1.c:1690",
-        status: Partial,
-        rust: &[(
-            "proto/src/banner1/classify.rs",
-            "classifier_matches_c_table",
-        )],
+        status: Ported,
+        rust: &[
+            (
+                "proto/src/banner1/classify.rs",
+                "classifier_matches_c_table",
+            ),
+            (
+                "proto/src/banner1/classify.rs",
+                "smack_selftest_sequence_matches_c",
+            ),
+        ],
         reason: "Таблица шаблонов и стадии компиляции smack сверены с выводом оракула `patterns.out` \
-                 (60 шаблонов байт в байт); собственный regress автомата C (smack_search на строках) \
-                 отдельно не воспроизведён, поиск покрыт golden tcp-banners.",
+                 (60 шаблонов байт в байт); собственный regress автомата воспроизведён: та же строка, \
+                 номера и смещения совпадений и оба SMACK_ANCHOR_END через search_next_end \
+                 (конечные шаблоны под номерами таблицы 30/31 вместо сентинелов C 9001/9002).",
     },
     Entry {
         c_test: "sctp_selftest",
@@ -172,17 +179,22 @@ const PARITY: &[Entry] = &[
         c_test: "banner1_selftest",
         main_c_line: 1831,
         c_def: "proto-banner1.c:706",
-        status: Partial,
+        status: Ported,
         rust: &[
             (
                 "proto/src/banner1/classify.rs",
                 "classifier_matches_c_table",
             ),
+            (
+                "proto/src/banner1/mod.rs",
+                "banner1_selftest_http_header_byte_by_byte_and_whole",
+            ),
             ("proto/tests/tcp_golden.rs", "tcp_golden_matches_c"),
         ],
         reason: "Классификатор и парсеры banner1 сверены golden-корпусом tcp-banners от C-оракула; \
-                 собственный regress C (прогон строк через banner1) отдельно не воспроизведён. \
-                 TLS/X.509 покрыты только golden (tls_golden/x509_golden), живые окна 4c/4d не прогнаны.",
+                 собственный regress C воспроизведён: тот же HTTP-заголовок побайтно и целиком, \
+                 запись HTTP начинается с `HTTP/1.0 302`. Подселфтесты SSL/SMB/HTTP/Telnet/RDP \
+                 покрыты своими модулями и golden; живые окна не критерий selftest.",
     },
     Entry {
         c_test: "output_selftest",
@@ -410,13 +422,17 @@ const PARITY: &[Entry] = &[
         c_test: "icmp_selftest",
         main_c_line: 1851,
         c_def: "proto-icmp.c:57",
-        status: Partial,
-        rust: &[(
-            "tests/receive.rs",
-            "icmp_port_unreachable_marks_closed_across_protocols",
-        )],
-        reason: "Разбор ICMP 3/3 (parse_port_unreachable) и echo покрыты тестами receive; два регрессионных \
-                 блоба C (короткий пакет и порядок px) как отдельные векторы не воспроизведены.",
+        status: Ported,
+        rust: &[
+            (
+                "tests/receive.rs",
+                "icmp_port_unreachable_marks_closed_across_protocols",
+            ),
+            ("tests/receive.rs", "icmp_selftest_c_blobs"),
+        ],
+        reason: "Разбор ICMP 3/3 (parse_port_unreachable) и echo покрыты тестами receive; оба регрессионных \
+                 блоба C (короткий пакет и порядок px) воспроизведены байт-в-байт отдельными векторами \
+                 на кадровом уровне (план под адреса блоба, строгие проверки приёмника жёстче C).",
     },
 ];
 
@@ -438,8 +454,8 @@ const FILE_MAP: &[FileFate] = &[
     ("crypto-blackrock.h", P, "core/blackrock.rs"),
     (
         "crypto-blackrock2.c",
-        N,
-        "только benchmark в C; черновик wip/blackrock2-2026-11-28 без C-векторов",
+        P,
+        "core/blackrock2.rs с векторами C-оракула; потребитель — `--benchmark`",
     ),
     (
         "crypto-lcg.c",
@@ -667,9 +683,13 @@ const FILE_MAP: &[FileFate] = &[
     (
         "rawsock-pcapfile.c",
         PART,
-        "cli/pcap_writer.rs запись; поиск вперёд по битым pcap не сверён",
+        "cli/pcap_writer.rs запись; cli/banner1.rs чтение с поиском вперёд по битым pcap (дифференциал с C)",
     ),
-    ("rawsock-pcapfile.h", PART, "cli/pcap_writer.rs"),
+    (
+        "rawsock-pcapfile.h",
+        PART,
+        "cli/pcap_writer.rs + cli/banner1.rs",
+    ),
     (
         "rawsock.c",
         R,
@@ -887,6 +907,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "proto/src/banner1/classify.rs",
         include_str!("../../rmasscan-proto/src/banner1/classify.rs"),
+    ),
+    (
+        "proto/src/banner1/mod.rs",
+        include_str!("../../rmasscan-proto/src/banner1/mod.rs"),
     ),
     (
         "proto/src/tcp/rstfilter.rs",

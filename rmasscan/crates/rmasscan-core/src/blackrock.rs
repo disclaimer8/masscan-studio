@@ -179,6 +179,25 @@ impl BlackRock {
         }
         c
     }
+
+    /// Как [`BlackRock::unshuffle`], но возвращает `None` там, где C зациклился
+    /// бы навсегда (cycle-walk :282-290 не доходит до значения `< range`).
+    /// Условие то же, что у [`BlackRock::shuffle_bounded`]: на области `[0, a*b)`
+    /// `unencrypt` — перестановка, значений `>= range` ровно `h = a*b - range`,
+    /// и больше `h + 1` шагов подряд вне области означают цикл целиком выше `range`.
+    pub fn unshuffle_bounded(&self, m: u64) -> Option<u64> {
+        let h = self.domain().saturating_sub(self.range);
+        let mut c = unencrypt(self.rounds, self.a, self.b, m, self.seed);
+        let mut steps = 0u64;
+        while c >= self.range {
+            if steps > h.saturating_add(1) {
+                return None;
+            }
+            c = unencrypt(self.rounds, self.a, self.b, c, self.seed);
+            steps += 1;
+        }
+        Some(c)
+    }
 }
 
 /// Делители `a` и `b` одной [`BlackRock`] для [`BlackRock::shuffle_batch_with`].

@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod args;
+pub mod banner1;
 pub mod banner_settings;
 pub mod conf;
 pub mod live;
@@ -97,11 +98,11 @@ fn is_hello_refusal(msg: &str) -> bool {
 /// `--echo`/`--echo-all`, `--iflist`, `--readscan` и `--offline` без трассировки ничего не строят и принимают любые
 /// порты. TCP поверх IPv6 идёт живым путём и трассировкой (R7 снят в T5); план CLI повторяет эту проверку
 /// (`PlanError::Ipv6PortNotTcp`).
-fn refuse_ipv6_non_tcp(cli: &Cli, cfg: &ScanConfig) -> Result<(), String> {
+fn refuse_ipv6_non_tcp(cli: &Cli, cfg: &ScanConfig, benchmark: bool) -> Result<(), String> {
     if !cfg.targets.has_ipv6_targets() {
         return Ok(());
     }
-    let listing = cli.list || cli.echo || cli.echo_all || cli.iflist;
+    let listing = cli.list || cli.echo || cli.echo_all || cli.iflist || benchmark;
     if listing || (cli.offline && !cli.packet_trace) || !cli.readscan.is_empty() {
         return Ok(());
     }
@@ -244,6 +245,49 @@ fn readscan(
 const SHARD_SEED_WARNING: &str =
     "[-] WARNING: --seed <num> is not specified\n    HINT: all shards must share the same seed\n";
 
+/// `Operation_Benchmark` (`main.c:1790-1795`): заголовок по ширине указателя и три секции замеров
+/// в форматах C (`%5.3f`). Вызывающий после этого выходит с кодом 1, как `exit(1)` C.
+fn run_benchmark(rounds: u32, out: &mut dyn Write) -> Result<(), String> {
+    let mut s = format!(
+        "=== benchmarking ({}-bits) ===\n\n",
+        size_of::<*const ()>() * 8
+    );
+    s.push_str("-- blackrock-1 -- \n");
+    s.push_str(&format!("rounds = {rounds}\n"));
+    if let Some(rate) =
+        rmasscan_core::benchmark::benchmark_blackrock(rounds).map_err(|e| e.to_string())?
+    {
+        s.push_str(&format!("iterations/second = {rate:5.3}-million\n"));
+    }
+    s.push('\n');
+    s.push_str("-- blackrock-2 -- \n");
+    s.push_str(&format!("rounds = {rounds}\n"));
+    if let Some(rate) =
+        rmasscan_core::benchmark::benchmark_blackrock2(rounds).map_err(|e| e.to_string())?
+    {
+        s.push_str(&format!("iterations/second = {rate:5.3}-million\n"));
+    }
+    s.push('\n');
+    s.push_str("-- smack-1 -- \n");
+    if let Some(b) = rmasscan_proto::benchmark_smack() {
+        s.push_str(&format!(
+            "bits/second = {:5.3}-million\nclocks/byte = {:5.3}\nclockrate = {:5.3}-GHz\n",
+            b.bits_per_second_million, b.clocks_per_byte, b.clockrate_ghz
+        ));
+    }
+    write_out(out, &s)
+}
+
+/// Первый `--banner1` в общем порядке argv и файлов `-c` и его позиция clap (для порядка с `--nmap`):
+/// из [`Cli::resolve`], где argv и файлы применяются по позициям. При ошибке разбора файлов остаётся
+/// argv-вхождение: правее него C уже вышел, ошибки левее здесь не различаются.
+fn banner1_winner(cli: &Cli) -> Option<(String, usize)> {
+    if let Ok(full) = cli.resolve() {
+        return full.banner1.zip(full.banner1_pos);
+    }
+    cli.banner1.first().cloned().zip(cli.banner1_first_pos())
+}
+
 /// Выполняет разобранную командную строку. `backend` - единственный шов к ОС; `out` получает stdout (строки
 /// `Discovered`, вывод `-o… -`, трассу, `-sL`, `--echo`, `--iflist`), `log` строки `[+]` и `[-]`. `Ok` значит
 /// exit 0.
@@ -257,8 +301,22 @@ pub fn run(
     for note in cli.parse_notes() {
         let _ = writeln!(log, "{note}");
     }
-    // `--nmap` (main-conf.c:2868-2871): справка в stdout и exit(1) прямо при разборе; `LOGGED` глушит
-    // повторную печать ошибки в stderr.
+    // `--nmap` (main-conf.c:2868-2871) и `--banner1` (:2760-2762) C выполняет прямо при разборе и
+    // выходит с кодом 1: решает левейший в общем порядке argv и файлов `-c`; `LOGGED` глушит повторную
+    // печать ошибки в stderr.
+    let banner1 = banner1_winner(cli);
+    let nmap_first = cli.nmap
+        && banner1
+            .as_ref()
+            .is_none_or(|(_, bp)| cli.nmap_first_pos().is_some_and(|np| np < *bp));
+    if nmap_first {
+        write_out(out, NMAP_HELP)?;
+        return Err(LOGGED.into());
+    }
+    if let Some((file, _)) = banner1 {
+        crate::banner1::run_banner1(&file, out, log);
+        return Err(LOGGED.into());
+    }
     if cli.nmap {
         write_out(out, NMAP_HELP)?;
         return Err(LOGGED.into());
@@ -285,12 +343,24 @@ pub fn run(
     }
     let cfg = cli.to_config()?;
     let full = cli.resolve()?;
-    refuse_ipv6_non_tcp(cli, &cfg)?;
+    refuse_ipv6_non_tcp(cli, &cfg, cli.benchmark || full.benchmark)?;
     // Р2, main-conf.c:3625-3627: в конце разбора командной строки, для любой операции, `--shard` с `OF > 1` и seed 0
     // (не задан ни в argv, ни в файле) печатает предупреждение: каждый процесс шарда взял бы свою энтропию.
     if cfg.shard.of > 1 && cfg.seed == 0 {
         let _ = log.write_all(SHARD_SEED_WARNING.as_bytes());
         let _ = log.flush();
+    }
+    // `Operation_Benchmark` (main.c:1790-1795): после подготовки конфигурации (исключения, optimize,
+    // 63 бита), до пустых целей скана; C после замеров делает `exit(1)`.
+    if cli.benchmark || full.benchmark {
+        validate(&cfg, Operation::Benchmark).map_err(|e| e.to_string())?;
+        run_benchmark(cfg.blackrock_rounds, out)?;
+        return Err(LOGGED.into());
+    }
+    // `Operation_DebugIF` (main.c:1755-1758): самопроверка адаптеров вместо скана, итог всегда успех.
+    if cfg.debug_if {
+        live::run_debug_if(&cfg, backend, out, log)?;
+        return finish(out);
     }
     // Р8: захват только для живого скана; `--echo` лишь печатает ключ `pcap-filename`.
     if full.pcap_filename.as_deref().is_some_and(|f| !f.is_empty())
@@ -1602,6 +1672,132 @@ mod tests {
         .unwrap();
         assert_eq!(plain, with);
         assert!(!with.contains("reason"), "{with}");
+    }
+
+    /// `--banner1` (main-conf.c:2760-2762): выполняется при разборе и выходит с кодом 1 всегда;
+    /// против `--nmap` решает левейший, против `--selftest` всегда `banner1`; файл из `-c` виден
+    /// в общем порядке. Таксономия строк — `banner1::tests` на той же матрице, что у оракула C.
+    #[test]
+    fn banner1_dispatch_and_order_follow_c() {
+        use crate::args::ParseError;
+        let scratch = Scratch::new();
+        let mut good = vec![0xd4, 0xc3, 0xb2, 0xa1];
+        good.extend_from_slice(&2u16.to_le_bytes());
+        good.extend_from_slice(&4u16.to_le_bytes());
+        good.extend_from_slice(&[0; 8]);
+        good.extend_from_slice(&262_144u32.to_le_bytes());
+        good.extend_from_slice(&1u32.to_le_bytes());
+        for x in [1_700_000_000u32, 0, 60, 60] {
+            good.extend_from_slice(&x.to_le_bytes());
+        }
+        good.extend([0u8; 60]);
+        let good = scratch.write("good.pcap", &good);
+        let good = good.display().to_string();
+        let missing = scratch.path("nope.pcap").display().to_string();
+        let run_cli = |args: &[&str]| {
+            let cli = Cli::try_parse_masscan(args.iter().copied()).unwrap();
+            let (mut out, mut log) = (Vec::new(), Vec::new());
+            let r = run(&cli, &FakeBackend::default(), &mut out, &mut log);
+            (
+                r,
+                String::from_utf8(out).unwrap(),
+                String::from_utf8(log).unwrap(),
+            )
+        };
+        // Хороший файл: тишина и exit 1 (Err(LOGGED)).
+        let (r, out, log) = run_cli(&["rmasscan", "--banner1", &good]);
+        assert_eq!(r.unwrap_err(), LOGGED);
+        assert!(out.is_empty() && log.is_empty());
+        // Нет файла: три строки C в stderr.
+        let (r, out, log) = run_cli(&["rmasscan", "--banner1", &missing]);
+        assert_eq!(r.unwrap_err(), LOGGED);
+        assert_eq!(
+            log,
+            format!(
+                "{missing}: could not open capture file\n{missing}: No such file or directory\n{missing}: can't open capture file\n"
+            )
+        );
+        assert!(out.is_empty());
+        // Порядок с --nmap решает левейший.
+        let (_, out, _) = run_cli(&["rmasscan", "--nmap", "--banner1", &missing]);
+        assert!(out.starts_with("Masscan (https://"), "{out}");
+        let (_, out, log) = run_cli(&["rmasscan", "--banner1", &missing, "--nmap"]);
+        assert!(out.is_empty() && log.contains("can't open capture file"));
+        // Против --selftest всегда banner1: C выходит при разборе, selftest это операция после.
+        let (_, _, log) = run_cli(&["rmasscan", "--selftest", "--banner1", &missing]);
+        assert!(log.contains("can't open capture file") && !log.contains("regression test"));
+        // Файл `-c`: banner1 из файла в общем порядке с argv.
+        let conf_good = scratch
+            .write("b1g.conf", format!("banner1 = {good}\n").as_bytes())
+            .display()
+            .to_string();
+        let (r, out, log) = run_cli(&["rmasscan", "-c", &conf_good]);
+        assert_eq!(r.unwrap_err(), LOGGED);
+        assert!(out.is_empty() && log.is_empty());
+        let (_, _, log) = run_cli(&["rmasscan", "-c", &conf_good, "--banner1", &missing]);
+        assert!(log.is_empty(), "conf banner1 is first: {log}");
+        let (_, _, log) = run_cli(&["rmasscan", "--banner1", &missing, "-c", &conf_good]);
+        assert!(
+            log.contains("can't open capture file"),
+            "argv banner1 is first: {log}"
+        );
+        // Значение следующим словом как есть, пустое `=` и пустой параметр в конце argv.
+        let cli = Cli::try_parse_masscan(["rmasscan", "--banner1", "--echo"]).unwrap();
+        assert_eq!(cli.banner1, ["--echo"]);
+        let cli = Cli::try_parse_masscan(["rmasscan", "--banner1="]).unwrap();
+        assert_eq!(cli.banner1, [""]);
+        match Cli::try_parse_masscan(["rmasscan", "--banner1"]) {
+            Err(ParseError::Masscan(t)) => assert_eq!(t, "banner1: empty parameter"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// `--benchmark` (`Operation_Benchmark`, main.c:1790-1795): секции и форматы C, exit 1;
+    /// числа замеров недетерминированы, проверяются заголовки, раунды и суффиксы строк.
+    #[test]
+    fn benchmark_dispatch_and_format_follow_c() {
+        let run_cli = |args: &[&str]| {
+            let cli = Cli::try_parse_masscan(args.iter().copied()).unwrap();
+            let (mut out, mut log) = (Vec::new(), Vec::new());
+            let r = run(&cli, &FakeBackend::default(), &mut out, &mut log);
+            (
+                r,
+                String::from_utf8(out).unwrap(),
+                String::from_utf8(log).unwrap(),
+            )
+        };
+        let (r, out, log) = run_cli(&["rmasscan", "--benchmark", "--blackrock-rounds", "1"]);
+        assert_eq!(r.unwrap_err(), LOGGED);
+        assert!(log.is_empty());
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "=== benchmarking (64-bits) ===");
+        assert_eq!(lines[1], "");
+        assert_eq!(lines[2], "-- blackrock-1 -- ");
+        assert_eq!(lines[3], "rounds = 1");
+        assert!(lines[4].starts_with("iterations/second = "), "{out}");
+        assert!(lines[4].ends_with("-million"), "{out}");
+        assert_eq!(lines[5], "");
+        assert_eq!(lines[6], "-- blackrock-2 -- ");
+        assert_eq!(lines[7], "rounds = 1");
+        assert!(lines[8].starts_with("iterations/second = "), "{out}");
+        assert_eq!(lines[9], "");
+        assert_eq!(lines[10], "-- smack-1 -- ");
+        assert!(lines[11].starts_with("bits/second = "), "{out}");
+        assert!(lines[11].ends_with("-million"), "{out}");
+        assert_eq!(lines[12], "clocks/byte = 0.000");
+        assert_eq!(lines[13], "clockrate = 0.000-GHz");
+        // Ключ файла ставит операцию, значение не читается; раунды берутся из разрешённой конфигурации.
+        let scratch = Scratch::new();
+        let conf = scratch
+            .write("bench.conf", b"benchmark = false\nblackrock-rounds = 2\n")
+            .display()
+            .to_string();
+        let (r, out, _) = run_cli(&["rmasscan", "-c", &conf]);
+        assert_eq!(r.unwrap_err(), LOGGED);
+        assert!(out.contains("rounds = 2"), "{out}");
+        // С другими операциями argv конфликтует на разборе, как остальные операции порта.
+        assert!(Cli::try_parse_masscan(["rmasscan", "--benchmark", "--selftest"]).is_err());
+        assert!(Cli::try_parse_masscan(["rmasscan", "--benchmark", "--echo"]).is_err());
     }
 
     #[test]

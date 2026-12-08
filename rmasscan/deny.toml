@@ -55,7 +55,7 @@ allow-build-scripts = [
     # The 0.4.4 build.rs is identical to 0.4.3 and only sets the memory sanitizer cfg.
     { name = "getrandom", version = "=0.4.4" },
 ]
-# windows-sys 0.61.2 и windows-link 0.2.1 (системные import-библиотеки, Rust
+# windows-sys и windows-link (системные import-библиотеки, Rust
 # raw-dylib) не имеют build.rs, исполняемых файлов и архивов, поэтому
 # исключений для windows-* нет. Если версия начнёт поставлять .lib, проверка
 # упадёт, и исключение надо добавить адресно (name + version).

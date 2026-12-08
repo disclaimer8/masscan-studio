@@ -29,7 +29,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUST_TOOLCHAIN: "1.99.1"
 
 jobs:
   check:
@@ -50,8 +49,7 @@ jobs:
       # это Git Bash), так что поведение команд одинаково на трёх ОС.
       - name: Установить toolchain
         run: |
-          rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal --component rustfmt --component clippy
-          rustup default ${{ env.RUST_TOOLCHAIN }}
+          rustup toolchain install
           rustc --version
           cargo --version
 
@@ -63,9 +61,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             rmasscan/target
-          key: cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('rmasscan/Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('rmasscan/rust-toolchain.toml') }}-${{ hashFiles('rmasscan/Cargo.lock') }}
           restore-keys: |
-            cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-
+            cargo-${{ runner.os }}-${{ hashFiles('rmasscan/rust-toolchain.toml') }}-
 
       - name: Формат
         run: cargo fmt --all --check
@@ -121,8 +119,7 @@ jobs:
       - name: Установить toolchain
         shell: bash
         run: |
-          rustup toolchain install ${{ env.RUST_TOOLCHAIN }} --profile minimal
-          rustup default ${{ env.RUST_TOOLCHAIN }}
+          rustup toolchain install
           rustc --version
 
       - name: Собрать пакет

@@ -80,7 +80,7 @@ bash studio/scripts/package-linux-baseline.sh /tmp/studio-linux-release
 ```
 
 The output directory must be new. The script clones the exact source commit and
-builds with pinned Rust 1.99.1 and Ubuntu 24.04 images in neutral directories.
+builds with pinned Rust 1.100.1 and Ubuntu 24.04 images in neutral directories.
 Compilation and simulation acceptance run as an ordinary container user. The
 default limits are four CPUs, four Cargo jobs and 6 GiB of memory; the
 `STUDIO_BUILD_CPUS`, `STUDIO_BUILD_JOBS` and `STUDIO_BUILD_MEMORY` environment

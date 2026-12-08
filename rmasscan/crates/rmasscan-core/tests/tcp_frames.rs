@@ -545,6 +545,7 @@ fn plan(link: LinkType, mods: &PacketModifiers, source_ipv6: Option<u128>) -> Re
             legacy_c_17_port_mask: false,
             source_ipv6,
             next_hop_mac_ipv6: Some(MAC_R6),
+            vlan_id: None,
         }],
     )
     .expect("plan")
@@ -1595,13 +1596,14 @@ fn tcp_segment_rejects_foreign_address_port_and_bad_checksum() {
     // Без `source_ipv6` IPv6 не наш никогда.
     let p4 = plan(LinkType::Ethernet, &PacketModifiers::default(), None);
     assert_eq!(tcp_segment(&v6_in().frame(eth), eth, &p4), None);
-    // Тег 802.1Q (VLAN 100) перед IPv4 или IPv6: теги не снимаются, кадр не наш (`Unsupported::Vlan`, как у
-    // `parse_reply`; C разбирает 802.1Q, `src/proto-preprocess.c:334-338`, `:506`).
+    // Тег 802.1Q (VLAN 100) перед IPv4 или IPv6 снимается, как `parse_vlan` у C
+    // (`src/proto-preprocess.c:334-338`, `:506`): тот же сегмент, что без тега.
     for base in [In::default(), v6_in()] {
         let f = base.frame(eth);
-        assert!(tcp_segment(&f, eth, &p).is_some());
+        let want = tcp_segment(&f, eth, &p);
+        assert!(want.is_some());
         let tagged = [&f[..12], &[0x81, 0x00, 0x00, 0x64][..], &f[12..]].concat();
-        assert_eq!(tcp_segment(&tagged, eth, &p), None, "802.1Q v6={}", base.v6);
+        assert_eq!(tcp_segment(&tagged, eth, &p), want, "802.1Q v6={}", base.v6);
     }
     // ARP и кадр длиннее 1514 байт.
     let mut arp = vec![0xff; 6];

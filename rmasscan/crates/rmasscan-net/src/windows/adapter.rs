@@ -48,7 +48,7 @@ use std::time::{Duration, Instant};
 
 use rmasscan_core::probe::AdapterBinding;
 use rmasscan_engine::{
-    AdapterPair, IoError, MAX_IO_TIMEOUT, Rx, RxHealth, SendStatus, Tx, TxBatch,
+    AdapterPair, IoError, MAX_IO_TIMEOUT, Rx, RxHealth, SendStatus, Tx, TxBatch, TxBatchError,
 };
 
 use super::ffi::SENDQUEUE_RECORD_HEADER;
@@ -180,17 +180,20 @@ impl Tx for TxHalf {
         TX_BATCH_FRAMES
     }
 
-    fn send_batch(&mut self, frames: &[&[u8]], _timeout: Duration) -> Result<TxBatch, IoError> {
+    fn send_batch(
+        &mut self,
+        frames: &[&[u8]],
+        _timeout: Duration,
+    ) -> Result<TxBatch, TxBatchError> {
         if frames.is_empty() {
-            return Err(IoError::new(
-                "send_batch called with no frames; nothing was sent",
-            ));
+            return Err(IoError::new("send_batch called with no frames; nothing was sent").into());
         }
         if frames.len() > TX_BATCH_FRAMES {
             return Err(IoError::new(format!(
                 "send_batch called with {} frames, more than {TX_BATCH_FRAMES}; nothing was sent",
                 frames.len()
-            )));
+            ))
+            .into());
         }
         // Все длины проверяются ДО постановки первого кадра.
         for frame in frames {
@@ -212,7 +215,8 @@ impl Tx for TxHalf {
                 Counters::bump(&self.counters.tx_errors);
                 return Err(IoError::new(
                     "sendqueue refused a frame that fits the allocated queue; nothing was sent",
-                ));
+                )
+                .into());
             }
         }
         // Один синхронный неотменяемый вызов, `sync = 0`, без повтора остатка.

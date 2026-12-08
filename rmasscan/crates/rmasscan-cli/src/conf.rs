@@ -13,7 +13,7 @@ use rmasscan_core::config::{
     echo_with, normalize_key, parse_bool,
 };
 use rmasscan_core::ranges::RangeList;
-use rmasscan_core::targets::parse_ports_with;
+use rmasscan_core::targets::{TEMPL_OPROTO_FIRST, TEMPL_TCP, TEMPL_UDP, parse_ports_with};
 
 use crate::output::Format;
 
@@ -22,6 +22,9 @@ use crate::output::Format;
 pub struct OutputConfPatch {
     pub format: Option<Format>,
     pub filename: Option<String>,
+    /// Адрес и пароль redis из ключей `redis`/`redis-pwd` файла; в `paused.conf` C их не пишет
+    /// (только `output-format`/`output-filename`), поэтому в секцию вывода они не попадают.
+    pub redis: Option<crate::output::RedisDest>,
     pub append: Option<bool>,
     pub flush: Option<bool>,
     pub stylesheet: Option<String>,
@@ -81,6 +84,13 @@ pub struct FullConf {
     /// заданный в `argv` левее файла (main-conf.c:2663–2674, C разбирает файл на его месте в `argv`). Ставит
     /// [`crate::args::Cli`] перед каждым файлом; в `paused.conf` не пишется.
     pub port_default: u32,
+    /// Первый `--banner1`/`banner1 = …` в общем порядке argv и файлов (C выполняет его на месте и
+    /// выходит, main-conf.c:2760-2762); в `paused.conf` не пишется.
+    pub banner1: Option<String>,
+    /// Позиция clap этого `banner1` (для файла — позиция его маркера `-c`): порядок против `--nmap`.
+    pub banner1_pos: Option<usize>,
+    /// Ключ `benchmark` файла (`Operation_Benchmark`, main-conf.c:2976-2978); argv-флаг держит `Cli`.
+    pub benchmark: bool,
 }
 
 /// Глубина вложенности `conf =` / `resume =` / `includefile =` (Р7): больше
@@ -101,6 +111,7 @@ fn format_name(f: Format) -> Option<&'static str> {
         Format::Hostonly => "hostonly",
         Format::Unicornscan => "unicornscan",
         Format::Certs => "certs",
+        Format::Redis => "redis",
         Format::None => "none",
     })
 }
@@ -170,7 +181,7 @@ fn parse_format(value: &str) -> Result<Format, String> {
         "none" => Format::None,
         "hostonly" => Format::Hostonly,
         "certs" => Format::Certs,
-        "redis" => return Err(format!("unsupported output-format: {value}")),
+        "redis" => Format::Redis,
         _ => return Err(format!("FAIL: unknown output-format: {value}")),
     })
 }
@@ -268,7 +279,31 @@ pub fn apply_conf_key(
             parse_ports_with(base.scan.targets.ports_mut(), value, base.port_default)
                 .map_err(|e| ConfigError::from(e).to_string())?
         }
+        // main-conf.c:2642-2662: фиксированный префикс ключа, как у ядра; `exclude-ports` (:2698-2714) берёт
+        // префикс типа скана левее файла, как `ports` выше (`FullConf::port_default`).
+        "tcpports" | "tcpport" => parse_ports_with(base.scan.targets.ports_mut(), value, TEMPL_TCP)
+            .map_err(|e| ConfigError::from(e).to_string())?,
+        "udpports" | "udpport" => parse_ports_with(base.scan.targets.ports_mut(), value, TEMPL_UDP)
+            .map_err(|e| ConfigError::from(e).to_string())?,
+        "oprotos" | "oproto" => {
+            parse_ports_with(base.scan.targets.ports_mut(), value, TEMPL_OPROTO_FIRST)
+                .map_err(|e| ConfigError::from(e).to_string())?
+        }
+        "excludeports" | "excludeport" => {
+            parse_ports_with(base.scan.excludes.ports_mut(), value, base.port_default)
+                .map_err(|e| ConfigError::from(e).to_string())?
+        }
         "pcapfilename" | "pcap" => base.pcap_filename = Some(value.to_string()),
+        // main-conf.c:2760-2762: C выполняет `banner1_test` при чтении строки и выходит; здесь только
+        // первый в общем порядке запоминается, выполняет его `run` (строки правее в C недостижимы,
+        // здесь по-прежнему применяются).
+        "banner1" => {
+            if base.banner1.is_none() {
+                base.banner1 = Some(value.to_string());
+            }
+        }
+        // main-conf.c:2976-2978: значение не читается, операция ставится всегда.
+        "benchmark" => base.benchmark = true,
         "bannertypes" | "bannertype" | "bannerapps" | "bannerapp" => {
             base.scan.banner_types.insert(banner_app(value)?);
         }
@@ -278,8 +313,12 @@ pub fn apply_conf_key(
             crate::banner_settings::apply_hello_file(&mut base.scan, name, value)?;
         }
         "ndjsonstatus" | "statusndjson" => base.ndjson_status = parse_bool(value),
+        // `SET_status_json` (main-conf.c:1519-1531): две строки C; C отбрасывает CONF_ERR и продолжает,
+        // здесь отказ (Р17), как у argv в `refuse_json_status`.
         "jsonstatus" | "statusjson" => {
-            return Err(format!("{name} not supported, use --ndjson-status"));
+            return Err(format!(
+                "[-] FAIL: {name} not supported, use --status-ndjson\n    hint: new-line delimited JSON status is what we use"
+            ));
         }
         "outputfilename" | "outputfile" => {
             if o.format.is_none() {
@@ -291,6 +330,25 @@ pub fn apply_conf_key(
         "outputformat" => {
             o.format = Some(parse_format(value)?);
             o.touch("format");
+        }
+        // main-conf.c:2891-2922: адрес ставит формат redis и имя `<redis>`, пароль хранится для AUTH.
+        "redis" => {
+            let mut dest = crate::args::parse_redis_dest(value)?;
+            if let Some(prev) = &o.redis {
+                dest.password.clone_from(&prev.password);
+            }
+            o.redis = Some(dest);
+            o.format = Some(Format::Redis);
+            o.filename = Some("<redis>".to_string());
+            o.touch("format");
+            o.touch("filename");
+        }
+        "redispwd" => {
+            let dest = o.redis.get_or_insert_with(|| crate::output::RedisDest {
+                addr: std::net::SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 0),
+                password: None,
+            });
+            dest.password = Some(value.to_string());
         }
         "outputshow" | "outputstatus" | "show" => {
             apply_show(o, value, true, "show")?;
@@ -312,6 +370,8 @@ pub fn apply_conf_key(
             o.flush = Some(parse_bool(value));
             o.touch("flush");
         }
+        // main-conf.c:2888-2890: `is_reason` в C никто не читает и эхо не печатает — принимается без эффекта.
+        "reason" => {}
         "stylesheet" => {
             if o.format.is_none() {
                 o.format = Some(Format::Xml);
@@ -319,19 +379,22 @@ pub fn apply_conf_key(
             o.stylesheet = Some(value.to_string());
             o.touch("style");
         }
-        // Ротация вывода не поддерживается: ключи принимаются и не действуют.
-        "rotate"
-        | "outputrotate"
-        | "rotateoutput"
-        | "rotatetime"
-        | "rotatedir"
-        | "outputrotatedir"
-        | "rotatedirectory"
-        | "rotateoffset"
-        | "outputrotateoffset"
-        | "rotatesize"
-        | "outputrotatefilesize"
-        | "rotatefilesize" => {}
+        // Ротация вывода не поддерживается: отказ тем же текстом, что у ключей argv
+        // (`Cli::output_options`), а не молчаливое игнорирование. Смягчённый читатель
+        // `read_paused_conf` в core эти ключи по-прежнему пропускает: paused.conf от C
+        // может их нести, а на содержание скана они не влияют.
+        "rotate" | "outputrotate" | "rotateoutput" | "rotatetime" => {
+            return Err("--rotate is not supported (output files are not rotated)".into());
+        }
+        "rotatedir" | "outputrotatedir" | "rotatedirectory" => {
+            return Err("--rotate-dir is not supported (output files are not rotated)".into());
+        }
+        "rotateoffset" | "outputrotateoffset" => {
+            return Err("--rotate-offset is not supported (output files are not rotated)".into());
+        }
+        "rotatesize" | "outputrotatefilesize" | "rotatefilesize" => {
+            return Err("--rotate-size is not supported (output files are not rotated)".into());
+        }
         _ => {
             let taken = match line {
                 Some(line) => apply_core_conf_kv(&mut base.scan, name, value, line),
@@ -548,8 +611,8 @@ mod tests {
         Err("no includes in this test".into())
     }
 
-    /// `output-format = certs` читается (`main-conf.c:1701`) и пишется обратно (`main-conf.c:1676`); redis по-прежнему
-    /// отказывает.
+    /// `output-format = certs` читается (`main-conf.c:1701`) и пишется обратно (`main-conf.c:1676`); redis
+    /// читается, пишется обратно и разбирает адрес с текстами отказов C.
     #[test]
     fn certs_output_format_roundtrips() {
         let mut base = FullConf::default();
@@ -562,8 +625,80 @@ mod tests {
         .unwrap();
         assert_eq!(base.output.format, Some(Format::Certs));
         assert!(output_section(&base.output).contains("output-format = certs\n"));
+        // redis читается и пишется обратно; адрес из `redis =` ставит формат и имя `<redis>`.
         let mut other = FullConf::default();
-        assert!(parse_conf_str("output-format = redis\n", &mut other, &mut no_include, 0).is_err());
+        parse_conf_str(
+            "redis = 127.0.0.1:6380\nredis-pwd = secret\n",
+            &mut other,
+            &mut no_include,
+            0,
+        )
+        .unwrap();
+        assert_eq!(other.output.format, Some(Format::Redis));
+        assert_eq!(other.output.filename.as_deref(), Some("<redis>"));
+        let dest = other.output.redis.as_ref().unwrap();
+        assert_eq!(dest.addr.to_string(), "127.0.0.1:6380");
+        assert_eq!(dest.password.as_deref(), Some("secret"));
+        assert!(output_section(&other.output).contains("output-format = redis\n"));
+        assert!(output_section(&other.output).contains("output-filename = <redis>\n"));
+        // Плохой адрес — текст C (main-conf.c:2899, два пробела после `FAIL:`).
+        let mut bad = FullConf::default();
+        assert_eq!(
+            parse_conf_str("redis = 999.1.1.1\n", &mut bad, &mut no_include, 0).unwrap_err(),
+            "FAIL:  bad redis IP address: 999.1.1.1"
+        );
+    }
+
+    /// Ротация в файле конфигурации отказывает тем же текстом, что ключи argv
+    /// (`rotate_is_refused` в args.rs), а не молча игнорируется.
+    #[test]
+    fn rotate_keys_in_conf_are_refused_like_argv() {
+        for (key, canonical) in [
+            ("rotate", "--rotate"),
+            ("output-rotate", "--rotate"),
+            ("rotate-time", "--rotate"),
+            ("rotate-dir", "--rotate-dir"),
+            ("output-rotate-dir", "--rotate-dir"),
+            ("rotate-directory", "--rotate-dir"),
+            ("rotate-offset", "--rotate-offset"),
+            ("rotate-size", "--rotate-size"),
+            ("output-rotate-filesize", "--rotate-size"),
+        ] {
+            let mut base = FullConf::default();
+            let err = parse_conf_str(&format!("{key} = 3600\n"), &mut base, &mut no_include, 0)
+                .unwrap_err();
+            assert_eq!(
+                err,
+                format!("{canonical} is not supported (output files are not rotated)"),
+                "{key}"
+            );
+        }
+    }
+
+    /// Семейства портов в файле (main-conf.c:2642-2662, :2698-2714): фиксированные префиксы ключей и
+    /// `exclude-ports` с префиксом типа скана левее файла (`port_default`), как у `ports =`.
+    #[test]
+    fn port_family_keys_in_conf_follow_c() {
+        let mut base = FullConf {
+            port_default: rmasscan_core::targets::TEMPL_UDP,
+            ..FullConf::default()
+        };
+        parse_conf_str(
+            "tcp-ports = 80\nudp-ports = 53\noprotos = 47\nexclude-ports = 53\n",
+            &mut base,
+            &mut no_include,
+            0,
+        )
+        .unwrap();
+        // Порты целей лежат сдвигами семейств; исключение 53 при UDP-умолчании это UDP 53, а не TCP 53:
+        // после применения исключений остаются TCP 80 и oproto 47.
+        base.scan.seed = 1;
+        rmasscan_core::targets::add_target_string(base.scan.targets.ipv4_mut(), "10.0.0.1")
+            .unwrap();
+        let eff =
+            rmasscan_core::config::validate(&base.scan, rmasscan_core::config::Operation::List)
+                .unwrap();
+        assert_eq!(eff.range(), 2);
     }
 
     fn sample() -> FullConf {
@@ -607,6 +742,9 @@ mod tests {
             pcap_filename: Some("cap.pcap".into()),
             ndjson_status: true,
             port_default: 0,
+            banner1: None,
+            banner1_pos: None,
+            benchmark: false,
         }
     }
 

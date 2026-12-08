@@ -193,14 +193,15 @@ impl Tx for GuardedTx {
         &mut self,
         frames: &[&[u8]],
         timeout: Duration,
-    ) -> Result<TxBatch, rmasscan_engine::IoError> {
+    ) -> Result<TxBatch, rmasscan_engine::TxBatchError> {
         let bad = frames.iter().filter(|f| !injection_allowed(f)).count();
         if bad > 0 {
             self.refused
                 .fetch_add(bad as u64, std::sync::atomic::Ordering::Relaxed);
             return Err(rmasscan_engine::IoError::new(
                 "refused: a frame of the batch is outside the lab's peer-side guard",
-            ));
+            )
+            .into());
         }
         self.inner.send_batch(frames, timeout)
     }

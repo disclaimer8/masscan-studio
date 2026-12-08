@@ -14,6 +14,12 @@ Native checks: one actual start password prompt, two separate sequential Control
 
 ## Reviewed build updates during the same working session
 
+**Superseded on 2026-11-13:** the maintenance extension below allowed IPC-selected
+code to acquire root execution rights. It has been removed. A session now pins its
+initial executable hashes; every build change uses OS-authorized `work-session
+replace`. See the [security correction](../../experiments/2026-11-13-work-session-security.md).
+The remainder of this section records the historical design, not current guidance.
+
 The fixed first host requires another OS authorization whenever the caller build changes.
 Extend its explicit maintenance capability with `work-session stage TOOL RUNNER`:
 only an already authorized caller for the same audited uid can select a pair of reviewed

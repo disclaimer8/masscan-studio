@@ -21,7 +21,7 @@ use rmasscan_core::receive::{PortStatus, Reply};
 use rmasscan_proto::BannerRecord;
 
 pub use formats::{Counts, FileCtx, Format, Formatter, formatter};
-pub use pipeline::{OPEN_FAILURE_PREFIX, OutputEnv, OutputOptions, Pipeline, Wall};
+pub use pipeline::{OPEN_FAILURE_PREFIX, OutputEnv, OutputOptions, Pipeline, RedisDest, Wall};
 pub use record::{
     CIp, MASSCAN_VERSION, Proto, Record, Status, ip_proto_name, proto_str, reason_string,
     status_str,

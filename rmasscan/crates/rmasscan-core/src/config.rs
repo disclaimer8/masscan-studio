@@ -34,6 +34,9 @@ use crate::targets::{
 /// Операция, для которой готовится конфигурация (`masscan->op`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
+    /// `--benchmark` (`Operation_Benchmark`, main.c:1790-1795): та же подготовка, что у
+    /// [`Operation::Echo`], но `blackrock_rounds` проверяются (замеры строят перестановки).
+    Benchmark,
     /// `--echo` / `--echo-all`: C доходит до `masscan_echo` только через
     /// `apply_excludes`, `optimize` и 63-битную проверку (main.c:1673-1704,
     /// :1799-1805); пустые цели и порты не ошибка.
@@ -117,6 +120,15 @@ pub enum ConfigError {
     HttpHeaderNeedsNameValue,
     #[error("{0}")]
     Parse(#[from] ParseError),
+    /// nmap-заглушка C: `nmap(<имя>): ...` в stderr и `exit(1)` (`src/main-conf.c:2781-3024`); здесь отказ с
+    /// тем же текстом, имя как набрано.
+    #[error("nmap({name}): {text}")]
+    NmapUnsupported { name: String, text: &'static str },
+    /// `--pfring` без бэкенда PF_RING: строка C при недоступном адаптере (`rawsock.c:642-645`).
+    #[error(
+        "No pfring adapter available. Please install pfring or run masscan without the --pfring option."
+    )]
+    PfringUnsupported,
 }
 
 /// Максимум адаптеров `nic[0..8)` (masscan.h `nic[8]`). Индекс `>= 8` в C
@@ -144,6 +156,10 @@ pub struct NicConfig {
     pub router_mac_ipv4: Option<[u8; 6]>,
     pub router_mac_ipv6: Option<[u8; 6]>,
     pub source_port: Option<(u16, u16)>,
+    /// `--vlan N`/`--adapter-vlan N` (`nic.is_vlan/vlan_id`, main-conf.c:3025-3027): хранится как есть
+    /// (C пишет в кадр два байта без маски 12 бит и в эхо не печатает). Кадры с тегом порт не строит и не
+    /// разбирает: живой скан с заданным VLAN отказывает в [`validate`].
+    pub vlan_id: Option<u32>,
     /// `adapter-port = A-B` шириной 17, как пишет сам C из-за ошибки на единицу (main.c:1318, port_mask 0x10).
     /// Спека Р6: поблажка только для `last - first == 16` и только у этого адаптера, порядок ключей не важен.
     pub legacy_c_17_port_mask: bool,
@@ -240,6 +256,27 @@ pub struct ScanConfig {
     pub connection_timeout: u32,
     /// `--http-*` (`masscan->http`, `src/main-conf.c:1300-1505`): значения как даны, CRLF включительно.
     pub http: HttpConfig,
+    /// `--min-packet`/`--min-pkt` (`min_packet_size`, `src/main-conf.c:1533-1543`, таблица :2401): C только
+    /// хранит значение и печатает его в эхо; потребителя у него в C нет. Умолчание 60 (`src/main.c:1603`).
+    pub min_packet_size: u32,
+    /// `--data-length` (`nmap.data_length`, `src/main-conf.c:2770-2776`): C хранит без потребителя и без эхо.
+    /// Значение >= 1460 C отвергает строкой в stderr и продолжает без записи; здесь отказ, как у `--ttl` (Р9).
+    pub data_length: u32,
+    /// `--datadir` (`nmap.datadir`, `src/main-conf.c:2768-2769`): хранится без потребителя и без эхо, как в C.
+    pub datadir: Option<String>,
+    /// `--pfring` (`is_pfring`, main-conf.c:2882-2884): бэкенда PF_RING у порта нет; живой скан отказывает
+    /// в [`validate`] текстом C (`rawsock.c:642-645`), остальные операции флаг игнорируют, как C.
+    pub pfring: bool,
+    /// `--sendq`/`--sendqueue` (`is_sendq`, main-conf.c:2967): в C действует только на Windows
+    /// (pcap_sendqueue); бэкенд Windows у порта очередь отправки использует и без флага, поэтому
+    /// хранится без эффекта и без эхо.
+    pub sendq: bool,
+    /// `--debug-tcp`/`--tcp-debug` (`SET_debug_tcp`, main-conf.c:2348-2357, таблица :2425): глобальный
+    /// `is_tcp_debug` C; строки `LOGtcb` стека TCP в stderr. В эхо не пишется, как у C (глобал, не поле).
+    pub debug_tcp: bool,
+    /// `--debug if` (`Operation_DebugIF`, main-conf.c:2777-2780, main.c:1755-1758): самопроверка
+    /// каждого настроенного адаптера вместо скана. В эхо не пишется, как у C (операция, не ключ таблицы).
+    pub debug_if: bool,
 }
 
 /// Значения `--http-*` одного скана (`struct Masscan::http`, `src/main-conf.c:1300-1505`). Одиночные опции
@@ -324,6 +361,13 @@ impl Default for ScanConfig {
             hello_strings: Vec::new(),
             connection_timeout: 0,
             http: HttpConfig::default(),
+            min_packet_size: 60,
+            data_length: 0,
+            datadir: None,
+            pfring: false,
+            sendq: false,
+            debug_tcp: false,
+            debug_if: false,
         }
     }
 }
@@ -640,6 +684,11 @@ pub fn validate(cfg: &ScanConfig, op: Operation) -> Result<EffectiveConfig, Conf
     if op == Operation::List && cfg.infinite {
         return Err(ConfigError::InfiniteWithList);
     }
+    // Живой скан (включая --offline с построением кадров) с PF_RING отказывает до первого кадра:
+    // бэкенда PF_RING нет. -sL/--echo кадров не строят и, как у C, ключ просто хранят.
+    if op == Operation::Scan && cfg.pfring {
+        return Err(ConfigError::PfringUnsupported);
+    }
     check_shard(cfg.shard)?;
     if op != Operation::Echo && cfg.blackrock_rounds >= 64 {
         return Err(ConfigError::BadBlackrockRounds(cfg.blackrock_rounds));
@@ -668,7 +717,7 @@ pub fn validate(cfg: &ScanConfig, op: Operation) -> Result<EffectiveConfig, Conf
 
     massip.try_range()?;
 
-    if op == Operation::Echo {
+    if op == Operation::Echo || op == Operation::Benchmark {
         return Ok(effective(cfg, op, massip, source_targets, source_excludes));
     }
 
@@ -893,7 +942,7 @@ pub struct EchoExtras<'a> {
 /// Порядок как у `config_parameters[]` (main-conf.c:2369-2422): resume,
 /// seed, rate, shard, `banners`, `rawudp`, retries, `noreset`, offline, `pcap-filename`, `hello`,
 /// `hello-string`, `hello-timeout`, `http-cookie`, `http-header`, `http-method`, `http-version`, `http-url`,
-/// `http-user-agent`, `http-host`, `http-payload`, `ndjson-status`, двойной capture, `SPACE`, секция вывода, `SPACE`,
+/// `http-user-agent`, `http-host`, `http-payload`, `ndjson-status`, `min-packet`, двойной capture, `SPACE`, секция вывода, `SPACE`,
 /// затем `ttl`, `badsum` (их C не печатает, это расширение rmasscan, читаемое
 /// и C: `masscan_set_parameter` знает оба ключа) и `tcp-mss`, `tcp-wscale`,
 /// `tcp-tsecho`, `tcp-sackok` (:2141-2345), после этого адаптеры.
@@ -988,6 +1037,11 @@ pub fn echo_with(cfg: &ScanConfig, echo_all: bool, extras: &EchoExtras<'_>, out:
     if extras.ndjson_status {
         out.push_str("ndjson-status = true\n"); // :1507-1514
     }
+    // :1533-1543 (`min-packet`, место в таблице :2401 между `json-status` и `capture`): только значение,
+    // отличное от умолчания 60, или безусловно при `echo_all`.
+    if cfg.min_packet_size != 60 || echo_all {
+        let _ = writeln!(out, "min-packet = {}", cfg.min_packet_size);
+    }
     // SET_capture (main-conf.c:1132-1146) стоит в таблице дважды ("capture" и "nocapture", :2402-2403), поэтому
     // блок печатается дважды. cert и servername печатаются, когда выключены, остальные, когда включены; умолчания C:
     // cert захватывается, остальное нет (main.c:1610), то есть `nocapture = servername`.
@@ -1048,6 +1102,122 @@ pub fn echo_with(cfg: &ScanConfig, echo_all: bool, extras: &EchoExtras<'_>, out:
     }
 }
 
+/// Цели после исключений и сортировки, как в конце [`echo_with`] (main.c:1673, :1684).
+fn effective_targets(cfg: &ScanConfig) -> crate::massip::MassIp {
+    let mut targets = cfg.targets.clone();
+    let mut excludes = cfg.excludes.clone();
+    targets.apply_excludes(&mut excludes);
+    targets.optimize();
+    targets
+}
+
+/// Наибольший CIDR-блок в начале диапазона (`range_first_cidr`,
+/// massip-rangesv4.c:120-150): `(конец блока, биты префикса)`.
+fn first_cidr_v4(begin: u32, end: u32) -> (u32, u32) {
+    if begin == 0 && end == u32::MAX {
+        return (end, 0);
+    }
+    // Число младших нулевых бит begin (32 при begin == 0), затем блок ужимается, пока не влезет в end.
+    let mut zbits = begin.trailing_zeros();
+    loop {
+        let size = 1u64 << zbits;
+        if u64::from(begin) + size - 1 <= u64::from(end) || zbits == 0 {
+            return ((u64::from(begin) + size - 1) as u32, 32 - zbits);
+        }
+        zbits -= 1;
+    }
+}
+
+/// `--echo-cidr` (`masscan_echo_cidr`, main-conf.c:3799-3864): каждый диапазон целей
+/// раскладывается в наибольшие CIDR-блоки, по одному на строку, IPv4 затем IPv6.
+pub fn echo_cidr(cfg: &ScanConfig, out: &mut String) {
+    let targets = effective_targets(cfg);
+    for r in targets.ipv4().as_slice() {
+        let mut begin = r.begin;
+        loop {
+            let (cidr_end, prefix) = first_cidr_v4(begin, r.end);
+            let _ = writeln!(out, "{}/{prefix}", std::net::Ipv4Addr::from(begin));
+            if cidr_end >= r.end {
+                break;
+            }
+            begin = cidr_end + 1;
+        }
+    }
+    for r in targets.ipv6().as_slice() {
+        let mut begin = r.begin;
+        loop {
+            if begin == r.end {
+                let _ = writeln!(out, "{}/128", format_ipv6_c(begin));
+                break;
+            }
+            let (bits, exact) = count_cidr6_bits(begin, r.end);
+            let _ = writeln!(out, "{}/{bits}", format_ipv6_c(begin));
+            if exact {
+                break;
+            }
+            // C двигает begin на начало следующего блока (`count_cidr6_bits` с побочным эффектом):
+            // при bits == 128 это +1, иначе +mask+1.
+            begin = if bits >= 128 {
+                begin.wrapping_add(1)
+            } else {
+                begin.wrapping_add((u128::MAX >> bits).wrapping_add(1))
+            };
+            if begin > r.end {
+                break;
+            }
+        }
+    }
+}
+
+/// `count_cidr6_bits` из main-readrange.c: только младшие 64 бита и кляп
+/// `begin.hi != begin.lo` (тогда 0 — печать через дефис). Порт как есть.
+fn readrange_cidr6_bits(begin: u128, end: u128) -> u32 {
+    let (begin_hi, begin_lo) = ((begin >> 64) as u64, begin as u64);
+    let end_lo = end as u64;
+    if begin_hi != begin_lo {
+        return 0;
+    }
+    for i in 0..64u32 {
+        let mask = u64::MAX >> i;
+        if begin_lo & !mask == end_lo & !mask && begin_lo & mask == 0 && end_lo & mask == mask {
+            return i;
+        }
+    }
+    0
+}
+
+/// `--readrange` (`main_readrange`, main-readrange.c): нормализованные диапазоны целей
+/// по одному на строку — одиночный адрес, CIDR или `begin-end`; IPv4 затем IPv6.
+pub fn readrange(cfg: &ScanConfig, out: &mut String) {
+    let targets = effective_targets(cfg);
+    for r in targets.ipv4().as_slice() {
+        if r.begin == r.end {
+            let _ = writeln!(out, "{}", std::net::Ipv4Addr::from(r.begin));
+        } else if let Some(prefix) = crate::ranges::range_is_cidr(*r) {
+            let _ = writeln!(out, "{}/{prefix}", std::net::Ipv4Addr::from(r.begin));
+        } else {
+            let _ = writeln!(
+                out,
+                "{}-{}",
+                std::net::Ipv4Addr::from(r.begin),
+                std::net::Ipv4Addr::from(r.end)
+            );
+        }
+    }
+    for r in targets.ipv6().as_slice() {
+        out.push_str(&format_ipv6_c(r.begin));
+        if r.begin != r.end {
+            let bits = readrange_cidr6_bits(r.begin, r.end);
+            if bits != 0 {
+                let _ = write!(out, "/{bits}");
+            } else {
+                let _ = write!(out, "-{}", format_ipv6_c(r.end));
+            }
+        }
+        out.push('\n');
+    }
+}
+
 /// main-conf.c:245-285 `count_cidr6_bits`: сколько бит префикса у диапазона и точен ли он.
 /// Побайтно как C: первый `i`, у которого `begin` кратен блоку; если `end` лежит в том же блоке
 /// и заполняет его, префикс точен; если `end` в другом блоке, `exact = false`. Если `end` в
@@ -1096,6 +1266,7 @@ fn legacy_nic(cfg: &ScanConfig) -> NicConfig {
         router_mac_ipv4: cfg.router_mac,
         router_mac_ipv6: cfg.router_mac,
         source_port: cfg.source_port,
+        vlan_id: None,
         legacy_c_17_port_mask: false,
     }
 }
@@ -1197,6 +1368,61 @@ fn is_c_space(c: char) -> bool {
 
 /// main-conf.c:833 `EQUALS`: регистр и символы `-`, `.`, `_` не важны, суффикс
 /// `[N]` (массив адаптеров) отбрасывается.
+/// Судьба nmap-ключа старого стиля в `masscan_set_parameter` (`src/main-conf.c:2781-3024`): отказ с текстом
+/// после `nmap(<имя>): ` и `exit(1)`, предупреждение тем же форматом без выхода или молчаливый no-op.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NmapStub {
+    Refuse(&'static str),
+    Warn {
+        text: &'static str,
+        /// Ключ не singleton (`is_singleton`, `src/main-conf.c:3072-3094`): командная строка C берёт следующее
+        /// слово значением (`:3293`).
+        takes_value: bool,
+    },
+    Silent,
+}
+
+/// Таблица [`NmapStub`] по нормализованному ключу ([`normalize_key`]). Функциональные ключи того же блока C
+/// (`pfring`, `sendq`, `vlan`, `reason`, операции `selftest`/`benchmark`/...) сюда не входят: у них в C есть
+/// поведение, а не заглушка.
+pub fn nmap_stub(normalized_key: &str) -> Option<NmapStub> {
+    use NmapStub::{Refuse, Silent, Warn};
+    Some(match normalized_key {
+        "dnsservers" => Refuse("unsupported: DNS lookups too synchronous"),
+        "hosttimeout" => Refuse("unsupported: this is an asynchronous tool, so no timeouts"),
+        "ipoptions" | "logerrors" => Refuse("unsupported: maybe soon"),
+        "minhostgroup" | "maxhostgroup" => Refuse("unsupported: we randomize all the groups!"),
+        "minparallelism" | "maxparallelism" => Refuse("unsupported: we all the parallel!"),
+        "minrtttimeout" | "maxrtttimeout" | "initialrtttimeout" => {
+            Refuse("unsupported: we are asynchronous, so no timeouts, no RTT tracking!")
+        }
+        "mtu" => Refuse("fragmentation not yet supported"),
+        "osscanlimit" | "osscanguess" => Refuse("OS scanning unsupported"),
+        "privileged" | "unprivileged" | "portratio" | "traceroute" | "versionintensity"
+        | "versionlight" | "versionall" | "versiontrace" => Refuse("unsupported"),
+        "scandelay" | "maxscandelay" => Refuse("unsupported: we do timing VASTLY differently!"),
+        "scanflags" => Refuse("TCP scan flags not yet supported"),
+        "sendip" => Refuse("unsupported, we only do --send-eth"),
+        "systemdns" => Refuse("DNS lookups will never be supported by this code"),
+        // `/* no exit here, since it's just info */` (`src/main-conf.c:2861-2864`).
+        "minrate" => Warn {
+            text: "unsupported, we go as fast as --max-rate allows",
+            takes_value: true,
+        },
+        "releasememory" => Warn {
+            text: "this is our default option",
+            takes_value: false,
+        },
+        "sendeth" => Warn {
+            text: "unnecessary, we always do --send-eth",
+            takes_value: false,
+        },
+        // `;` (`src/main-conf.c:2981-2983`): принимается молча.
+        "backtrace" | "nobacktrace" => Silent,
+        _ => return None,
+    })
+}
+
 pub fn normalize_key(name: &str) -> String {
     name.split('[')
         .next()
@@ -1329,6 +1555,7 @@ pub fn read_paused_conf(text: &str) -> Result<ScanConfig, ConfigError> {
             | "outputrotatefilesize"
             | "rotatefilesize"
             | "stylesheet"
+            | "reason"
             | "ndjsonstatus"
             | "statusndjson"
             | "jsonstatus"
@@ -1681,6 +1908,17 @@ pub fn apply_core_kv(cfg: &mut ScanConfig, key: &str, val: &str) -> Result<bool,
         key: name.into(),
         value: value.into(),
     };
+    // nmap-заглушки C (`nmap_stub`): отказ с текстом C; предупреждение и молчаливый no-op здесь принимаются без
+    // строки (канала stderr у ядра нет, строку предупреждения печатает слой CLI из `argv`).
+    if let Some(stub) = nmap_stub(&normalize_key(name)) {
+        return match stub {
+            NmapStub::Refuse(text) => Err(ConfigError::NmapUnsupported {
+                name: name.into(),
+                text,
+            }),
+            NmapStub::Warn { .. } | NmapStub::Silent => Ok(true),
+        };
+    }
     match normalize_key(name).as_str() {
         "resumeindex" => cfg.resume_index = parse_int(name, value)?,
         "resumecount" => {
@@ -1943,9 +2181,56 @@ pub fn apply_core_kv(cfg: &mut ScanConfig, key: &str, val: &str) -> Result<bool,
             nic.legacy_c_17_port_mask = quirk;
             sync_legacy_nic(cfg);
         }
+        // main-conf.c:3025-3027: `vlan_id = parseInt(value)` у адаптера по индексу; одиночного поля нет,
+        // `sync_legacy_nic` не нужен.
+        "vlan" | "adaptervlan" => {
+            let idx = nic_index(name, value)?;
+            let id = parse_u32(name, value)?;
+            nic_mut(cfg, idx).vlan_id = Some(id);
+        }
         // Здесь всегда TCP по умолчанию. Строку `ports =` файла конфигурации CLI разбирает сам, с префиксом типа скана,
         // заданного в `argv` левее файла (rmasscan-cli `conf.rs`, main-conf.c:2663–2674).
         "ports" | "port" => targets::parse_ports(cfg.targets.ports_mut(), value)?,
+        // main-conf.c:2642-2662: те же списки с фиксированным префиксом; слой CLI разбирает строки файла сам, здесь
+        // префикс ключа. `exclude-ports` (:2698-2714) здесь тоже с TCP по умолчанию, как `ports` выше.
+        "tcpports" | "tcpport" => {
+            targets::parse_ports_with(cfg.targets.ports_mut(), value, targets::TEMPL_TCP)?
+        }
+        "udpports" | "udpport" => {
+            targets::parse_ports_with(cfg.targets.ports_mut(), value, targets::TEMPL_UDP)?
+        }
+        "oprotos" | "oproto" => {
+            targets::parse_ports_with(cfg.targets.ports_mut(), value, targets::TEMPL_OPROTO_FIRST)?
+        }
+        "excludeports" | "excludeport" => targets::parse_ports(cfg.excludes.ports_mut(), value)?,
+        // `SET_min_packet` (main-conf.c:1533-1543): `parseInt` в поле без потребителя.
+        "minpacket" | "minpkt" => cfg.min_packet_size = parse_u32(name, value)?,
+        // main-conf.c:2770-2776: `strtoul(value, 0, 0)`; >= 1460 C не записывает (у нас отказ `BadValue`).
+        "datalength" => {
+            let n = strtoul0(value).ok_or_else(bad)?;
+            if n >= 1460 {
+                return Err(bad());
+            }
+            cfg.data_length = n as u32;
+        }
+        // main-conf.c:2768-2769: строка без потребителя.
+        "datadir" => cfg.datadir = Some(value.to_string()),
+        // main-conf.c:2777-2780: операция ставится только при значении `if` (сравнение EQUALS:
+        // без регистра и разделителей, как `normalize_key`); прочее значение игнорируется.
+        "debug" => {
+            if normalize_key(value) == "if" {
+                cfg.debug_if = true;
+            }
+        }
+        // main-conf.c:2882-2884, :2967: значение игнорируется, флаг ставится; отказывает живой скан
+        // в [`validate`] (pfring) либо хранится без эффекта (sendq вне Windows у C эффекта нет).
+        "pfring" => cfg.pfring = true,
+        "sendq" | "sendqueue" => cfg.sendq = true,
+        // `SET_debug_tcp` (main-conf.c:2348-2357): пустое значение это 1, иначе `parseBoolean`.
+        "debugtcp" | "tcpdebug" => cfg.debug_tcp = parse_bool(value),
+        // `SET_randomize_hosts` (main-conf.c:1851-1860): значение игнорируется, эхо пусто; порядок хостов и так
+        // перемешивает BlackRock.
+        "randomizehosts" => {}
         // massip.c:72-100: адреса IPv4 и IPv6.
         "range" => cfg.targets.add_target_string(value)?,
         "exclude" => cfg.excludes.add_target_string(value)?,
@@ -1980,6 +2265,14 @@ mod tests {
         assert_eq!(err(&cfg, Operation::Scan), ConfigError::ZeroSeed);
         assert_eq!(err(&cfg, Operation::List), ConfigError::ZeroSeed);
         assert!(validate(&cfg, Operation::Echo).is_ok());
+        // Benchmark не строит план скана: пустые цели и seed 0 допустимы, раунды проверяются.
+        assert!(validate(&cfg_with("", ""), Operation::Benchmark).is_ok());
+        let mut bench = cfg.clone();
+        bench.blackrock_rounds = 64;
+        assert_eq!(
+            err(&bench, Operation::Benchmark),
+            ConfigError::BadBlackrockRounds(64)
+        );
         // Earlier errors keep their order over ZeroSeed.
         assert_eq!(
             err(
@@ -2169,6 +2462,34 @@ mod tests {
         let cfg = cfg_with("", "80");
         assert_eq!(err(&cfg, Operation::Scan), ConfigError::EmptyTargets);
         assert_eq!(err(&cfg, Operation::List), ConfigError::EmptyTargets);
+    }
+
+    /// `--pfring` хранится, но живой скан отказывает до первого кадра; `--vlan` живой скан
+    /// принимает (теги строят шаблоны IPv4), `-sL` и `--echo` ключи просто хранят
+    /// (кадров не строят), `--sendq` ничему не мешает.
+    #[test]
+    fn validate_refuses_pfring_for_scan_only_and_accepts_vlan() {
+        let mut cfg =
+            read_paused_conf("seed = 1\nrange = 10.0.0.1\nports = 80\nvlan = 7\n").unwrap();
+        assert_eq!(cfg.nics[0].vlan_id, Some(7));
+        assert!(validate(&cfg, Operation::Scan).is_ok());
+        assert!(validate(&cfg, Operation::List).is_ok());
+        assert!(validate(&cfg, Operation::Echo).is_ok());
+        cfg.nics[0].vlan_id = None;
+        cfg.pfring = true;
+        assert_eq!(
+            validate(&cfg, Operation::Scan).unwrap_err(),
+            ConfigError::PfringUnsupported
+        );
+        assert!(validate(&cfg, Operation::List).is_ok());
+        cfg.pfring = false;
+        cfg.sendq = true;
+        assert!(validate(&cfg, Operation::Scan).is_ok());
+        // Индексированный ключ файла: `vlan[1]` создаёт второй адаптер.
+        let cfg =
+            read_paused_conf("seed = 1\nrange = 10.0.0.1\nports = 80\nvlan[1] = 9\n").unwrap();
+        assert_eq!(cfg.nics.len(), 2);
+        assert_eq!(cfg.nics[1].vlan_id, Some(9));
     }
 
     #[test]
@@ -2389,6 +2710,33 @@ mod tests {
         let mut s2 = String::new();
         echo(&back, false, &mut s2);
         assert_eq!(s, s2);
+    }
+
+    /// `--echo-cidr` (main-conf.c:3799-3864) и `--readrange` (main-readrange.c): разложение в крупнейшие
+    /// CIDR-блоки против нормализованных диапазонов; значения сверены с C-бинарником на тех же целях.
+    #[test]
+    fn echo_cidr_and_readrange_match_c() {
+        let cfg = read_paused_conf(
+            "range = 10.0.0.5-10.0.0.9\nrange = 192.168.0.0/24\nrange = 2001:db8::1-2001:db8::6\n",
+        )
+        .unwrap();
+        let mut s = String::new();
+        echo_cidr(&cfg, &mut s);
+        assert_eq!(
+            s,
+            "10.0.0.5/32\n10.0.0.6/31\n10.0.0.8/31\n192.168.0.0/24\n2001:db8::1/128\n2001:db8::2/127\n2001:db8::4/127\n2001:db8::6/128\n"
+        );
+        let mut s = String::new();
+        readrange(&cfg, &mut s);
+        assert_eq!(
+            s,
+            "10.0.0.5-10.0.0.9\n192.168.0.0/24\n2001:db8::1-2001:db8::6\n"
+        );
+        // Полный диапазон IPv4 это /0 и в echo-cidr, и в readrange.
+        let cfg = read_paused_conf("range = 0.0.0.0/0\nrange = 10.0.0.1\n").unwrap();
+        let mut s = String::new();
+        echo_cidr(&cfg, &mut s);
+        assert_eq!(s, "0.0.0.0/0\n");
     }
 
     #[test]
@@ -2694,6 +3042,46 @@ mod tests {
         assert_eq!(cfg.excludes.ipv4().len(), 1);
     }
 
+    /// Ключи семейств портов и хранимые без потребителя ключи C: `tcp-ports`/`udp-ports`/`oprotos`
+    /// (main-conf.c:2642-2662), `exclude-ports` (:2698-2714, применение massip.c:8-13), `min-packet`
+    /// (:1533-1543, эхо между `ndjson-status` и capture), `data-length`/`datadir` (:2768-2776),
+    /// `randomize-hosts` (:1851-1860, значение игнорируется).
+    #[test]
+    fn read_port_family_and_stored_keys_follow_c() {
+        let cfg = read_paused_conf(
+            "seed = 1\nrange = 10.0.0.1\nports = 443\ntcp-ports = 80\nudp-ports = 53\n\
+             oprotos = 47\nexclude-ports = 443\nmin-packet = 100\ndata-length = 20\n\
+             datadir = /tmp/x\nrandomize-hosts = false\n",
+        )
+        .unwrap();
+        assert_eq!((cfg.min_packet_size, cfg.data_length), (100, 20));
+        assert_eq!(cfg.datadir.as_deref(), Some("/tmp/x"));
+        // 443 вырезан исключением; остались TCP 80, UDP 53 и oproto 47 (сдвиги `targets::TEMPL_*`).
+        let eff = validate(&cfg, Operation::List).unwrap();
+        assert_eq!(eff.range, 3);
+        assert_eq!(eff.massip.pick(0), (0x0a00_0001, 80));
+        assert_eq!(eff.massip.pick(1), (0x0a00_0001, 65536 + 53));
+        assert_eq!(eff.massip.pick(2), (0x0a00_0001, 65536 * 3 + 256 + 47));
+        // `data-length` >= 1460 не записывается (у нас `BadValue`, у C строка в stderr и ход дальше).
+        assert_eq!(
+            read_paused_conf("data-length = 1460\n").unwrap_err(),
+            ConfigError::BadValue {
+                key: "data-length".into(),
+                value: "1460".into()
+            }
+        );
+        // Эхо: неумолчание печатается, умолчание 60 - только с `echo_all`.
+        let mut s = String::new();
+        echo(&cfg, false, &mut s);
+        assert!(s.contains("min-packet = 100\n"), "{s}");
+        let mut d = String::new();
+        echo(&ScanConfig::default(), false, &mut d);
+        assert!(!d.contains("min-packet"), "{d}");
+        let mut all = String::new();
+        echo(&ScanConfig::default(), true, &mut all);
+        assert!(all.contains("min-packet = 60\n"), "{all}");
+    }
+
     #[test]
     fn echo_zero_based_ranges_print_valid_cidr() {
         // Исправление бага B2: все CIDR от 0.0.0.0 печатаются валидно и читаются обратно.
@@ -2796,11 +3184,46 @@ mod tests {
         assert_eq!(cfg.seed, 8);
         // `hello` больше не пример: задача 13 его переносит (`src/main-conf.c:1181-1210`).
         assert!(read_paused_conf("hello = ssl\n").unwrap().hello_ssl);
-        for key in ["min-packet", "top-ports", "script"] {
+        // `min-packet` больше не пример: перенесён (`src/main-conf.c:1533-1543`, хранится для эхо).
+        assert_eq!(
+            read_paused_conf("min-packet = 100\n")
+                .unwrap()
+                .min_packet_size,
+            100
+        );
+        for key in ["top-ports", "script"] {
             assert_eq!(
                 read_paused_conf(&format!("{key} = 1\n")).unwrap_err(),
                 ConfigError::UnknownKey(key.into())
             );
+        }
+    }
+
+    /// nmap-заглушки старого стиля (`src/main-conf.c:2781-3024`): отказ несёт текст C с набранным именем,
+    /// предупреждения без `exit(1)` и молчаливый `backtrace` принимаются.
+    #[test]
+    fn read_nmap_stubs_refuse_warn_or_pass_like_c() {
+        assert_eq!(
+            read_paused_conf("DNS-Servers = 1.1.1.1\n").unwrap_err(),
+            ConfigError::NmapUnsupported {
+                name: "DNS-Servers".into(),
+                text: "unsupported: DNS lookups too synchronous"
+            }
+        );
+        assert_eq!(
+            read_paused_conf("traceroute = 1\n")
+                .unwrap_err()
+                .to_string(),
+            "nmap(traceroute): unsupported"
+        );
+        for text in [
+            "min-rate = 5\n",
+            "release-memory = true\n",
+            "send-eth = true\n",
+            "backtrace = true\n",
+            "nobacktrace = true\n",
+        ] {
+            read_paused_conf(text).unwrap_or_else(|e| panic!("{text:?}: {e}"));
         }
     }
 

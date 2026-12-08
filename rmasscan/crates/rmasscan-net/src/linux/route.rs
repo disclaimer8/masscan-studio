@@ -26,9 +26,11 @@ use crate::adapter_common::{Errno, errno_msg};
 use crate::discover::{Iface, Interfaces, Route, RouteTable, RouteV6};
 use crate::network_plan::InterfaceObservation;
 use crate::route_parse::{
-    NlError, NlRoute, NlRoute6, netlink_addr_request6, netlink_defaults, netlink_done,
-    netlink_route_request, netlink_route_request6, parse_netlink_addrs6, parse_netlink_routes,
-    parse_netlink_routes6, route_from_nl, route6_from_nl, usable_addrs6,
+    NlError, NlNexthopObj, NlRoute, NlRoute6, NlRouteOf, RouteFamily, needs_nexthops,
+    netlink_addr_request6, netlink_defaults, netlink_done, netlink_nexthop_request,
+    netlink_route_request, netlink_route_request6, parse_netlink_addrs6, parse_netlink_nexthops,
+    parse_netlink_routes, parse_netlink_routes6, resolve_nexthops, route_from_nl, route6_from_nl,
+    routes_from_nl, routes6_from_nl, usable_addrs6,
 };
 use crate::unix_sys::{last_errno, mac_from_c_chars, nl_kernel_addr, socket, socklen_of};
 
@@ -259,6 +261,28 @@ fn exchange6(dst: Option<Ipv6Addr>) -> Result<Vec<NlRoute6>, Failure> {
     )
 }
 
+/// Dump `RTM_GETNEXTHOP` (`AF_UNSPEC`): листовые nexthop-объекты и группы (ядра 5.3+).
+fn exchange_nexthops() -> Result<Vec<NlNexthopObj>, Failure> {
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    exchange_with(&netlink_nexthop_request(seq), true, parse_netlink_nexthops)
+}
+
+/// Разрешает `RTA_NH_ID`, только если среди маршрутов реально есть ссылка на объект nexthop без прямого `RTA_OIF`.
+/// На старых ядрах без `RTM_GETNEXTHOP` (`EOPNOTSUPP`/`EINVAL`) тихо оставляет маршрут без hops.
+fn maybe_resolve_nexthops<F: RouteFamily>(routes: &mut [NlRouteOf<F>]) -> Result<(), NetError> {
+    if !needs_nexthops(routes) {
+        return Ok(());
+    }
+    match exchange_nexthops() {
+        Ok(objs) => {
+            resolve_nexthops(routes, &objs);
+            Ok(())
+        }
+        Err(Failure::Netlink(NlError::Kernel(libc::EOPNOTSUPP | libc::EINVAL))) => Ok(()),
+        Err(f) => Err(f.into()),
+    }
+}
+
 /// `NLMSG_ERROR` lookup, означающий «нет маршрута» (`fib_props` ядра и отсутствие совпадения).
 fn is_no_route(errno: i32) -> bool {
     matches!(
@@ -296,11 +320,12 @@ impl RouteTable for OsRoutes {
     }
 
     fn lookup(&self, dst: Ipv4Addr) -> Result<Option<Route>, NetError> {
-        let routes = match exchange(Some(dst)) {
+        let mut routes = match exchange(Some(dst)) {
             Ok(r) => r,
             Err(Failure::Netlink(NlError::Kernel(e))) if is_no_route(e) => return Ok(None),
             Err(f) => return Err(f.into()),
         };
+        maybe_resolve_nexthops(&mut routes)?;
         let r = routes.first().ok_or_else(|| {
             NetError::System("netlink: RTM_GETROUTE reply carries no route".into())
         })?;
@@ -308,20 +333,22 @@ impl RouteTable for OsRoutes {
     }
 
     fn default_routes(&self) -> Result<Vec<Route>, NetError> {
-        let routes = exchange(None)?;
+        let mut routes = exchange(None)?;
+        maybe_resolve_nexthops(&mut routes)?;
         Ok(netlink_defaults(routes)
             .iter()
-            .filter_map(|r| route_from_nl(r, ifname_of))
+            .flat_map(|r| routes_from_nl(r, ifname_of))
             .collect())
     }
 
     /// Lookup IPv6 (`RTA_PREFSRC` ответа это источник, который выбрало ядро); «нет маршрута» по тем же errno.
     fn lookup_v6(&self, dst: Ipv6Addr) -> Result<Option<RouteV6>, NetError> {
-        let routes = match exchange6(Some(dst)) {
+        let mut routes = match exchange6(Some(dst)) {
             Ok(r) => r,
             Err(Failure::Netlink(NlError::Kernel(e))) if is_no_route(e) => return Ok(None),
             Err(f) => return Err(f.into()),
         };
+        maybe_resolve_nexthops(&mut routes)?;
         let r = routes.first().ok_or_else(|| {
             NetError::System("netlink: RTM_GETROUTE (AF_INET6) reply carries no route".into())
         })?;
@@ -329,10 +356,11 @@ impl RouteTable for OsRoutes {
     }
 
     fn default_routes_v6(&self) -> Result<Vec<RouteV6>, NetError> {
-        let routes = exchange6(None)?;
+        let mut routes = exchange6(None)?;
+        maybe_resolve_nexthops(&mut routes)?;
         Ok(netlink_defaults(routes)
             .iter()
-            .filter_map(|r| route6_from_nl(r, ifname_of))
+            .flat_map(|r| routes6_from_nl(r, ifname_of))
             .collect())
     }
 }

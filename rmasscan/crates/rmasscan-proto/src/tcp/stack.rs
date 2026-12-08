@@ -1383,6 +1383,49 @@ mod tests {
         assert_eq!(st.stats().tcbs_live, 0);
     }
 
+    /// Несколько соединений в одном вызове `tick`: порядок по сроку (`tcpcon_timeouts` идёт по кольцу сроков,
+    /// `src/stack-tcp-core.c:283-329`), каждое соединение получает не больше одного тика за вызов, а новые
+    /// сроки встают на сетку своего последнего срока не позже `now` и ждут следующего вызова.
+    #[test]
+    fn one_tick_serves_every_due_connection_once_in_deadline_order() {
+        let mut st = stack(&Script::hello(b"HELLO"));
+        synack(&mut st, T0, key(1));
+        synack(&mut st, T0, key(3));
+        synack(&mut st, T0 + SEC, key(2));
+        // Сроки: key(1) и key(3) на T0+2с, key(2) на T0+3с. Один вызов на T0+4с обслуживает всех троих.
+        let out = tick(&mut st, T0 + 4 * SEC);
+        let keys: Vec<ConnKey> = out.segments.iter().map(|s| s.key).collect();
+        assert_eq!(
+            keys,
+            [key(1), key(3), key(2)],
+            "by deadline, one segment each"
+        );
+        assert!(
+            out.segments
+                .iter()
+                .all(|s| s.flags == PSHACK && s.payload.len() == 5)
+        );
+        // Новые сроки на сетке: key(1)/key(3) тикнули на T0+4с и ждут T0+6с, key(2) тикнул на T0+3с и ждёт T0+5с.
+        assert_eq!(
+            st.table.tcb(&key(1)).and_then(|t| t.deadline_micros),
+            Some(T0 + 6 * SEC)
+        );
+        assert_eq!(
+            st.table.tcb(&key(3)).and_then(|t| t.deadline_micros),
+            Some(T0 + 6 * SEC)
+        );
+        assert_eq!(
+            st.table.tcb(&key(2)).and_then(|t| t.deadline_micros),
+            Some(T0 + 5 * SEC)
+        );
+        // Повторный вызов тем же временем: никого не обслуживает второй раз.
+        assert!(tick(&mut st, T0 + 4 * SEC).segments.is_empty());
+        // Следующий срок только у key(2).
+        let out = tick(&mut st, T0 + 5 * SEC);
+        let keys: Vec<ConnKey> = out.segments.iter().map(|s| s.key).collect();
+        assert_eq!(keys, [key(2)]);
+    }
+
     /// `--connection-timeout 0` значит 30 с, как у C (`src/stack-tcp-core.c:665-667`).
     #[test]
     fn zero_connection_timeout_means_thirty_seconds() {

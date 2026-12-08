@@ -6,7 +6,8 @@
 //! [`Pipeline::report_banner`]).
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Write};
+use std::net::{SocketAddrV4, TcpStream};
 
 use rmasscan_core::receive::Reply;
 use rmasscan_proto::BannerRecord;
@@ -26,11 +27,20 @@ pub trait Wall {
     fn utc_offset_secs(&self, unix: u64) -> i32;
 }
 
+/// Назначение Redis (`--redis IP[:PORT]`, `--redis-pwd`; main-conf.c:2891-2922): IPv4 и порт
+/// (по умолчанию 6379), пароль для AUTH. Без `--redis` формат redis целится в `0.0.0.0:0`, как C.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RedisDest {
+    pub addr: SocketAddrV4,
+    pub password: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputOptions {
     pub format: Format,
-    /// `-` значит stdout.
+    /// `-` значит stdout; у redis имя `<redis>`, как пишет C (`output.filename`).
     pub filename: Option<String>,
+    pub redis: Option<RedisDest>,
     pub append: bool,
     pub flush: bool,
     pub show_open: bool,
@@ -46,6 +56,7 @@ impl Default for OutputOptions {
         OutputOptions {
             format: Format::Default,
             filename: None,
+            redis: None,
             append: false,
             flush: false,
             show_open: true,
@@ -79,6 +90,145 @@ enum Target {
     Closed,
     Stdout,
     File(BufWriter<File>),
+    Redis(RedisConn),
+}
+
+/// Соединение Redis (`out->redis`, `output.h:120-127`): сокет после рукопожатия в неблокирующем
+/// режиме, счётчик неотвеченных SADD и остаток недополученной строки ответа.
+struct RedisConn {
+    stream: TcpStream,
+    outstanding: usize,
+    partial: Vec<u8>,
+}
+
+impl RedisConn {
+    /// `open_rotate` для redis (`output.c:191-209`) + `redis_out_open` (`out-redis.c:167-209`):
+    /// connect, AUTH при пароле, PING; ответы построчно. Ошибка connect у C не фатальна сама по себе
+    /// (фатальна отправка после неё) — здесь сразу ошибка открытия с теми же двумя строками.
+    fn connect(dest: &RedisDest) -> Result<RedisConn, String> {
+        let mut stream = TcpStream::connect(dest.addr)
+            .map_err(|e| format!("redis: connect() failed\nconnect: {e}"))?;
+        let line = |stream: &mut TcpStream| -> Result<String, String> {
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            loop {
+                match stream.read(&mut byte) {
+                    Ok(0) => return Err("redis: recv_line() failed".into()),
+                    Ok(_) => {
+                        buf.push(byte[0]);
+                        if byte[0] == b'\n' || buf.len() >= 1024 {
+                            return Ok(String::from_utf8_lossy(&buf).into_owned());
+                        }
+                    }
+                    Err(e) => return Err(format!("redis: recv_line() failed: {e}")),
+                }
+            }
+        };
+        if let Some(pwd) = &dest.password {
+            let auth = format!("*2\r\n$4\r\nAUTH\r\n${}\r\n{pwd}\r\n", pwd.len());
+            stream
+                .write_all(auth.as_bytes())
+                .map_err(|_| "redis: error auth".to_string())?;
+            let resp = line(&mut stream)?;
+            if !resp.starts_with("+OK") {
+                return Err(format!(
+                    "redis: unexpected response from redis server: {}",
+                    resp.trim_end()
+                ));
+            }
+        }
+        stream
+            .write_all(b"PING\r\n")
+            .map_err(|_| "redis: send(ping) failed".to_string())?;
+        let resp = line(&mut stream)?;
+        if !resp.starts_with("+PONG") {
+            return Err(format!(
+                "redis: unexpected response from redis server: {}",
+                resp.trim_end()
+            ));
+        }
+        stream
+            .set_nonblocking(true)
+            .map_err(|e| format!("redis: {e}"))?;
+        Ok(RedisConn {
+            stream,
+            outstanding: 0,
+            partial: Vec::new(),
+        })
+    }
+
+    /// `clean_response_queue` + `parse_state_machine` (`out-redis.c:28-164`) в построчном виде: всё уже
+    /// пришедшее разбирается без ожидания; целочисленные ответы уменьшают счётчик, `+PONG` игнорируется,
+    /// остальное — ошибка. EOF это `redis:recv() failed` C.
+    fn drain(&mut self) -> Result<(), String> {
+        let mut buf = [0u8; 1024];
+        loop {
+            match self.stream.read(&mut buf) {
+                Ok(0) => return Err("redis:recv() failed".into()),
+                Ok(n) => {
+                    self.partial.extend_from_slice(&buf[..n]);
+                    while let Some(end) = self.partial.iter().position(|&b| b == b'\n') {
+                        let line: Vec<u8> = self.partial.drain(..=end).collect();
+                        let text = String::from_utf8_lossy(&line);
+                        let text = text.trim_end();
+                        if text.starts_with(':') {
+                            if self.outstanding == 0 {
+                                return Err("redis: out of sync".into());
+                            }
+                            self.outstanding -= 1;
+                        } else if text != "+PONG" {
+                            return Err(format!("redis: unexpected data: {text}"));
+                        }
+                    }
+                    if n < buf.len() {
+                        return Ok(());
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) => return Err(format!("redis:recv() failed: {e}")),
+            }
+        }
+    }
+
+    /// `redis_out_close` (`out-redis.c:214-235`): QUIT и строка ответа (`+OK` или `:0`). Ответы на ещё
+    /// неотвеченные SADD могут стоять в очереди перед ней: C читает одну строку и его проверка пропускает
+    /// любую 4-байтную (баг условия), здесь целочисленные ответы сначала честно дренируются по счётчику.
+    fn quit(&mut self) -> Result<(), String> {
+        let _ = self.stream.set_nonblocking(false);
+        self.stream
+            .write_all(b"QUIT\r\n")
+            .map_err(|_| "redis: send(quit) failed".to_string())?;
+        let mut buf = std::mem::take(&mut self.partial);
+        loop {
+            while !buf.contains(&b'\n') {
+                let mut chunk = [0u8; 256];
+                match self.stream.read(&mut chunk) {
+                    Ok(0) => return Err("redis: recv_line() failed".into()),
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    Err(e) => return Err(format!("redis: recv_line() failed: {e}")),
+                }
+            }
+            let line = self.partial_line(&mut buf).expect("newline just checked");
+            let text = String::from_utf8_lossy(&line);
+            let text = text.trim_end();
+            if text.starts_with(':') && self.outstanding > 0 {
+                self.outstanding -= 1;
+                continue;
+            }
+            if text.starts_with("+OK") || text == ":0" {
+                return Ok(());
+            }
+            return Err(format!(
+                "redis: unexpected response from redis server: {text}"
+            ));
+        }
+    }
+
+    /// Первая полная строка из буфера, если она уже целиком пришла.
+    fn partial_line(&self, buf: &mut Vec<u8>) -> Option<Vec<u8>> {
+        let end = buf.iter().position(|&b| b == b'\n')?;
+        Some(buf.drain(..=end).collect())
+    }
 }
 
 /// Контекст файла формата в момент вызова (`time(0)` C): общий у записи статуса, баннера и подвала.
@@ -111,6 +261,7 @@ fn file_writer<'b>(
         Target::Closed => None,
         Target::Stdout => Some((stdout, WriteTarget::Stdout)),
         Target::File(f) => Some((f, WriteTarget::File)),
+        Target::Redis(c) => Some((&mut c.stream, WriteTarget::File)),
     }
 }
 
@@ -160,8 +311,12 @@ impl<'a> Pipeline<'a> {
     /// `exit(1)` C посреди вывода (`--readscan`, тип 4 без лишнего байта, `in-binary.c:597-600`): `output_destroy` не
     /// зовётся, подвала нет, а буферы stdio сбрасываются при выходе. Файл закрывается без подвала.
     pub fn abandon(&mut self) -> Result<(), String> {
-        if let Target::File(mut f) = std::mem::replace(&mut self.target, Target::Closed) {
-            f.flush().map_err(|e| write_failed(WriteTarget::File, e))?;
+        match std::mem::replace(&mut self.target, Target::Closed) {
+            Target::File(mut f) => {
+                f.flush().map_err(|e| write_failed(WriteTarget::File, e))?;
+            }
+            // Сокет просто закрывается броском: QUIT при аварийном выходе C не шлёт (`exit(1)`).
+            Target::Redis(_) | Target::Closed | Target::Stdout => {}
         }
         self.stdout.flush().map_err(io_fail)
     }
@@ -264,6 +419,7 @@ impl<'a> Pipeline<'a> {
         let (w, to): (&mut dyn Write, WriteTarget) = match &mut self.target {
             Target::Stdout => (&mut *self.stdout, WriteTarget::Stdout),
             Target::File(f) => (f, WriteTarget::File),
+            Target::Redis(c) => (&mut c.stream, WriteTarget::File),
             Target::Closed => return Ok(()),
         };
         let fail = |e: io::Error| write_failed(to, e);
@@ -274,6 +430,11 @@ impl<'a> Pipeline<'a> {
         fm.record(w, &cx, r).map_err(fail)?;
         if self.opts.flush {
             w.flush().map_err(fail)?;
+        }
+        // `redis_out_status` в конце дренирует ответы без ожидания (`clean_response_queue`); запись это три SADD.
+        if let Target::Redis(c) = &mut self.target {
+            c.outstanding += 3;
+            c.drain()?;
         }
         Ok(())
     }
@@ -286,6 +447,17 @@ impl Sink for Pipeline<'_> {
             self.scan_started = now;
         }
         self.file_opened = now;
+        // Redis открывается сокетом вместо файла (`open_rotate`, output.c:191-209); без `--redis` цель
+        // `0.0.0.0:0`, как у C, и connect падает здесь же.
+        if self.opts.format == Format::Redis {
+            let dest = self.opts.redis.clone().unwrap_or(RedisDest {
+                addr: SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 0),
+                password: None,
+            });
+            self.target = Target::Redis(RedisConn::connect(&dest)?);
+            self.virgin = true;
+            return Ok(());
+        }
         let Some(name) = self.opts.filename.as_deref() else {
             return Ok(());
         };
@@ -367,6 +539,8 @@ impl Sink for Pipeline<'_> {
                 }
                 f.flush().map_err(fail)?;
             }
+            // `redis_out_close`: QUIT и строка ответа; подвала у формата нет.
+            Target::Redis(mut c) => c.quit()?,
         }
         self.stdout.flush().map_err(io_fail)
     }
@@ -1298,5 +1472,100 @@ mod tests {
         };
         assert_eq!((at(1_800_000_020), at(1_800_000_030)), (1, 1), "{bin:?}");
         assert_eq!(at(0), 0, "{bin:?}");
+    }
+
+    /// Redis целиком на локальном слушателе: AUTH, PING, три SADD на запись с ответами `:1`, QUIT.
+    /// В песочнице без сети bind запрещён — тест тогда пропускается (как живые тесты lab в CI идут вне её).
+    #[test]
+    fn redis_pipeline_handshakes_sadd_and_quit() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut rd = BufReader::new(stream.try_clone().unwrap());
+            let mut w = stream;
+            let mut got: Vec<String> = Vec::new();
+            let mut sadd_left = 0usize;
+            loop {
+                let mut line = String::new();
+                if rd.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let t = line.trim_end().to_string();
+                got.push(t.clone());
+                if t == "AUTH" {
+                    // Две строки аргумента пароля: $<len> и сам пароль.
+                    for _ in 0..2 {
+                        let mut skip = String::new();
+                        rd.read_line(&mut skip).unwrap();
+                        got.push(skip.trim_end().to_string());
+                    }
+                    w.write_all(b"+OK\r\n").unwrap();
+                } else if t == "PING" {
+                    w.write_all(b"+PONG\r\n").unwrap();
+                } else if t == "*3" {
+                    sadd_left = 6;
+                } else if sadd_left > 0 {
+                    sadd_left -= 1;
+                    if sadd_left == 0 {
+                        w.write_all(b":1\r\n").unwrap();
+                    }
+                } else if t == "QUIT" {
+                    w.write_all(b"+OK\r\n").unwrap();
+                    break;
+                }
+            }
+            got
+        });
+        let wall = FakeWall(1_700_000_000);
+        let mut out: Vec<u8> = Vec::new();
+        let opts = OutputOptions {
+            format: Format::Redis,
+            filename: Some("<redis>".into()),
+            redis: Some(RedisDest {
+                addr: match addr {
+                    std::net::SocketAddr::V4(a) => a,
+                    _ => unreachable!(),
+                },
+                password: Some("secret".into()),
+            }),
+            ..OutputOptions::default()
+        };
+        {
+            let mut p = Pipeline::new(opts, &mut out, env(&wall));
+            p.open().unwrap();
+            p.report_record(&open_rec()).unwrap();
+            p.finish().unwrap();
+        }
+        let got = server.join().unwrap();
+        assert!(got.iter().any(|l| l == "AUTH"), "{got:?}");
+        assert!(got.iter().any(|l| l == "secret"), "{got:?}");
+        assert_eq!(got.iter().filter(|l| *l == "SADD").count(), 3, "{got:?}");
+        assert!(got.iter().any(|l| l == "1700000000:1:18:57"), "{got:?}");
+        assert_eq!(got.last().map(String::as_str), Some("QUIT"));
+        assert!(out.is_empty(), "redis writes nothing to stdout");
+    }
+
+    /// Недоступный Redis это ошибка открытия до скана с текстом C, а не тихая потеря записей.
+    #[test]
+    fn redis_connect_failure_is_an_open_error() {
+        let wall = FakeWall(1_700_000_000);
+        let mut out: Vec<u8> = Vec::new();
+        let opts = OutputOptions {
+            format: Format::Redis,
+            filename: Some("<redis>".into()),
+            redis: Some(RedisDest {
+                addr: "127.0.0.1:1".parse().unwrap(),
+                password: None,
+            }),
+            ..OutputOptions::default()
+        };
+        let mut p = Pipeline::new(opts, &mut out, env(&wall));
+        let err = p.open().unwrap_err();
+        assert!(err.starts_with("redis: connect() failed"), "{err}");
     }
 }

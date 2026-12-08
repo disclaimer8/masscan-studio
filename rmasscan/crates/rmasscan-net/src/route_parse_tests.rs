@@ -96,6 +96,8 @@ fn nl(
         table,
         oif,
         gateway: gw,
+        nh_id: None,
+        hops: Vec::new(),
         prefsrc: None,
         priority: prio,
     }
@@ -2875,4 +2877,282 @@ fn win_name_lookup_matches_iface_list() {
         .map(|r| r.ifname)
         .collect();
     assert_eq!(names6, names, "IPv6 default routes carry the same names");
+}
+
+fn rtnexthop4(flags: u8, ifindex: i32, gw: Option<Ipv4Addr>) -> Vec<u8> {
+    let attr = gw
+        .map(|g| rtattr(RTA_GATEWAY, &g.octets()))
+        .unwrap_or_default();
+    let len = (RTNH_HDRLEN + attr.len()) as u16;
+    let mut b = Vec::new();
+    b.extend(len.to_ne_bytes());
+    b.push(flags);
+    b.push(0);
+    b.extend(ifindex.to_ne_bytes());
+    b.extend(attr);
+    while b.len() % 4 != 0 {
+        b.push(0);
+    }
+    b
+}
+
+fn nh_msg4(family: u8, flags: u32, attrs: &[Vec<u8>]) -> Vec<u8> {
+    let mut payload = vec![family, 0, 0, 0];
+    payload.extend(flags.to_ne_bytes());
+    for a in attrs {
+        payload.extend(a);
+    }
+    nlmsg(RTM_NEWNEXTHOP, 0, 0, &payload)
+}
+
+/// Linux IPv4: `RTA_MULTIPATH` (ECMP, пропуск `RTNH_F_DEAD`) и `RTA_NH_ID` (лист, группа, защита от цикла и blackhole).
+#[test]
+fn netlink_ipv4_multipath_and_nh_id_resolve_defaults_and_lookup() {
+    let nh_req = netlink_nexthop_request(42);
+    assert_eq!(nh_req.len(), NLMSG_HDRLEN + NHMSG_LEN);
+    assert_eq!(
+        u16::from_ne_bytes(nh_req[4..6].try_into().unwrap()),
+        RTM_GETNEXTHOP
+    );
+    assert_eq!(
+        u16::from_ne_bytes(nh_req[6..8].try_into().unwrap()),
+        NLM_F_REQUEST | NLM_F_DUMP
+    );
+    assert_eq!(u32::from_ne_bytes(nh_req[8..12].try_into().unwrap()), 42);
+    assert_eq!(&nh_req[NLMSG_HDRLEN..], &[0u8; NHMSG_LEN]);
+
+    let mp = [
+        rtnexthop4(RTNH_F_DEAD, 2, Some(ip(10, 0, 0, 1))),
+        rtnexthop4(0, 3, Some(ip(10, 0, 1, 1))),
+        rtnexthop4(0, 4, Some(ip(10, 0, 2, 1))),
+    ]
+    .concat();
+    let msg = route_msg(RTN_UNICAST, 0, 254, &[rtattr(RTA_MULTIPATH, &mp)]);
+    let routes = parse_netlink_routes(&msg).unwrap();
+    assert!(!needs_nexthops(&routes));
+    // lookup берёт первый живой hop.
+    let one = route_from_nl(&routes[0], |i| format!("eth{i}")).unwrap();
+    assert_eq!((one.ifindex, one.gateway), (3, Some(ip(10, 0, 1, 1))));
+    // default_routes разворачивает все живые hops.
+    let all: Vec<Route> = netlink_defaults(routes)
+        .iter()
+        .flat_map(|r| routes_from_nl(r, |i| format!("eth{i}")))
+        .collect();
+    assert_eq!(all.len(), 2);
+    assert_eq!((all[0].ifindex, all[0].gateway), (3, Some(ip(10, 0, 1, 1))));
+    assert_eq!((all[1].ifindex, all[1].gateway), (4, Some(ip(10, 0, 2, 1))));
+
+    // `RTA_NH_ID`: группа из живого, мёртвого, blackhole и циклической ссылки.
+    let mut nh_routes = parse_netlink_routes(&route_msg(
+        RTN_UNICAST,
+        0,
+        254,
+        &[rtattr(RTA_NH_ID, &50u32.to_ne_bytes())],
+    ))
+    .unwrap();
+    assert!(needs_nexthops(&nh_routes));
+    let mut grp = Vec::new();
+    for id in [1u32, 2, 3, 50] {
+        grp.extend(id.to_ne_bytes());
+        grp.extend([0u8; 4]);
+    }
+    let mut nh_buf = Vec::new();
+    nh_buf.extend(nh_msg4(
+        AF_INET,
+        0,
+        &[
+            rtattr(NHA_ID, &1u32.to_ne_bytes()),
+            rtattr(NHA_OIF, &7u32.to_ne_bytes()),
+            rtattr(NHA_GATEWAY, &ip(192, 0, 2, 1).octets()),
+        ],
+    ));
+    nh_buf.extend(nh_msg4(
+        AF_INET,
+        u32::from(RTNH_F_DEAD),
+        &[
+            rtattr(NHA_ID, &2u32.to_ne_bytes()),
+            rtattr(NHA_OIF, &8u32.to_ne_bytes()),
+            rtattr(NHA_GATEWAY, &ip(192, 0, 2, 2).octets()),
+        ],
+    ));
+    nh_buf.extend(nh_msg4(
+        AF_INET,
+        0,
+        &[
+            rtattr(NHA_ID, &3u32.to_ne_bytes()),
+            rtattr(NHA_BLACKHOLE, &[]),
+        ],
+    ));
+    nh_buf.extend(nh_msg4(
+        0,
+        0,
+        &[
+            rtattr(NHA_ID, &50u32.to_ne_bytes()),
+            rtattr(NHA_GROUP, &grp),
+        ],
+    ));
+    let objs = parse_netlink_nexthops(&nh_buf).unwrap();
+    resolve_nexthops(&mut nh_routes, &objs);
+    let resolved: Vec<Route> = netlink_defaults(nh_routes)
+        .iter()
+        .flat_map(|r| routes_from_nl(r, |i| format!("eth{i}")))
+        .collect();
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(
+        (resolved[0].ifindex, resolved[0].gateway),
+        (7, Some(ip(192, 0, 2, 1)))
+    );
+}
+
+/// Darwin `NET_RT_DUMP2` IPv4: при активном VPN на `utun3` (основной default) scoped-маршрут `RTF_IFSCOPE` на `en0`
+/// позволяет `discover::detect` найти шлюз LAN `192.168.1.1` вместо отказа `NoGateway`.
+#[test]
+fn darwin_rt_dump2_ipv4_finds_scoped_lan_gateway_when_vpn_holds_default() {
+    let make_dump_msg = |flags: RtFlags, ifindex: u16, addrs: &[(usize, Vec<u8>)]| {
+        let mut mask = 0i32;
+        let mut body = Vec::new();
+        for (idx, sa) in addrs {
+            mask |= 1 << idx;
+            body.extend(sa);
+            let pad = sa_roundup(sa.len()) - sa.len();
+            body.extend(std::iter::repeat_n(0u8, pad));
+        }
+        let mut h = vec![0u8; RT_MSGHDR_LEN];
+        let len = (RT_MSGHDR_LEN + body.len()) as u16;
+        h[OFF_MSGLEN..OFF_MSGLEN + 2].copy_from_slice(&len.to_ne_bytes());
+        h[OFF_VERSION] = RTM_VERSION;
+        h[OFF_TYPE] = RTM_GET2;
+        h[OFF_INDEX..OFF_INDEX + 2].copy_from_slice(&ifindex.to_ne_bytes());
+        h[OFF_FLAGS..OFF_FLAGS + 4].copy_from_slice(&flags.0.to_ne_bytes());
+        h[OFF_ADDRS..OFF_ADDRS + 4].copy_from_slice(&mask.to_ne_bytes());
+        h.extend(body);
+        h
+    };
+    let mut dump = Vec::new();
+    // Основной default у VPN utun3 (ifindex 9, link-level без IPv4 шлюза).
+    dump.extend(make_dump_msg(
+        RTF_UP,
+        9,
+        &[
+            (0, sin(Ipv4Addr::UNSPECIFIED)),
+            (1, sdl(9, "utun3", None)),
+            (2, Vec::new()),
+        ],
+    ));
+    // Scoped default на en0 (ifindex 14) со шлюзом 192.168.1.1.
+    dump.extend(make_dump_msg(
+        RTF_UP | RTF_GATEWAY | RTF_IFSCOPE,
+        14,
+        &[
+            (0, sin(Ipv4Addr::UNSPECIFIED)),
+            (1, sin(ip(192, 168, 1, 1))),
+            (2, Vec::new()),
+        ],
+    ));
+    // Подсеть 192.168.1.0/24 — не default.
+    dump.extend(make_dump_msg(
+        RTF_UP,
+        14,
+        &[
+            (0, sin(ip(192, 168, 1, 0))),
+            (1, sdl(14, "en0", None)),
+            (2, sin(ip(255, 255, 255, 0))),
+        ],
+    ));
+    // Host-маршрут с RTF_HOST — не default.
+    dump.extend(make_dump_msg(
+        RTF_UP | RTF_GATEWAY | RTF_HOST,
+        14,
+        &[
+            (0, sin(Ipv4Addr::UNSPECIFIED)),
+            (1, sin(ip(192, 168, 1, 99))),
+            (2, Vec::new()),
+        ],
+    ));
+
+    let primary = RtReply {
+        flags: RTF_UP,
+        ifp: Some("utun3".into()),
+        ifindex: 9,
+        gateway_in: None,
+        gateway_in6: None,
+        gateway_is_link: true,
+    };
+    let defaults = merge_defaults_rt(Some(&primary), &dump, |i| match i {
+        9 => "utun3".into(),
+        14 => "en0".into(),
+        _ => format!("if{i}"),
+    })
+    .unwrap();
+    // Primary utun3 первый (без дублирования), затем scoped en0 со шлюзом 192.168.1.1.
+    assert_eq!(defaults.len(), 2);
+    assert_eq!(
+        (defaults[0].ifname.as_str(), defaults[0].gateway),
+        ("utun3", None)
+    );
+    assert_eq!(
+        (defaults[1].ifname.as_str(), defaults[1].gateway),
+        ("en0", Some(ip(192, 168, 1, 1)))
+    );
+
+    // Сквозной detect на нескольких целях LAN 192.168.1.10-192.168.1.20 через en0: шлюз найден!
+    struct VpnMacRoutes(Vec<Route>);
+    impl RouteTable for VpnMacRoutes {
+        fn lookup(&self, _dst: Ipv4Addr) -> Result<Option<Route>, crate::NetError> {
+            Ok(Some(Route {
+                ifindex: 14,
+                ifname: "en0".into(),
+                gateway: None,
+                local: false,
+            }))
+        }
+        fn default_routes(&self) -> Result<Vec<Route>, crate::NetError> {
+            Ok(self.0.clone())
+        }
+    }
+    struct VpnMacIfaces;
+    impl Interfaces for VpnMacIfaces {
+        fn list(&self) -> Result<Vec<Iface>, crate::NetError> {
+            Ok(vec![
+                Iface {
+                    name: "utun3".into(),
+                    index: 9,
+                    device_id: "utun3".into(),
+                    description: None,
+                    mac: None,
+                    mac_masked: false,
+                    ethernet: false,
+                    up: true,
+                    ipv4: vec![ip(10, 200, 0, 2)],
+                },
+                Iface {
+                    name: "en0".into(),
+                    index: 14,
+                    device_id: "en0".into(),
+                    description: None,
+                    mac: Some([0x02, 0x11, 0x22, 0x33, 0x44, 0x55]),
+                    mac_masked: false,
+                    ethernet: true,
+                    up: true,
+                    ipv4: vec![ip(192, 168, 1, 50)],
+                },
+            ])
+        }
+    }
+    let targets = n2_targets(&[(ip(192, 168, 1, 10), ip(192, 168, 1, 20))]).unwrap();
+    let d = detect(
+        &targets,
+        &Overrides::default(),
+        &VpnMacRoutes(defaults),
+        &VpnMacIfaces,
+    )
+    .unwrap();
+    assert_eq!(d.iface.name, "en0");
+    assert_eq!(
+        d.next_hop,
+        NextHop::Resolve {
+            ip: ip(192, 168, 1, 1),
+            why: NextHopWhy::InterfaceDefaultGateway,
+        }
+    );
 }

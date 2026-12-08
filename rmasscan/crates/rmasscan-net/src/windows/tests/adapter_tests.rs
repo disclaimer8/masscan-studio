@@ -1338,7 +1338,10 @@ fn a_bad_length_anywhere_in_the_batch_sends_nothing_and_is_an_io_error() {
             batch[at] = &bad_frame;
             let e = a.io.tx.send_batch(&batch, T50).unwrap_err();
             errors += 1;
-            assert!(e.message.contains("nothing was sent"), "{bad}@{at}: {e:?}");
+            assert!(
+                e.error.message.contains("nothing was sent"),
+                "{bad}@{at}: {e:?}"
+            );
         }
         // A one-frame batch: refused by the batch's own length check (one tx_errors), the driver is never called.
         let before = a.stats.snapshot().tx_errors;
@@ -1347,7 +1350,10 @@ fn a_bad_length_anywhere_in_the_batch_sends_nothing_and_is_an_io_error() {
                 .send_batch(&[bad_frame.as_slice()], T50)
                 .unwrap_err();
         errors += 1;
-        assert!(e.message.contains("nothing was sent"), "{bad}@one: {e:?}");
+        assert!(
+            e.error.message.contains("nothing was sent"),
+            "{bad}@one: {e:?}"
+        );
         assert_eq!(a.stats.snapshot().tx_errors, before + 1, "{bad}@one");
         assert_eq!(with_ret(|s| s.send_calls), 0, "{bad}@one");
     }
@@ -1372,7 +1378,7 @@ fn an_oversized_batch_is_refused_before_queueing() {
     let mut a = open_pair(&api);
     let fr = frames_of(TX_BATCH_FRAMES + 1);
     let e = a.io.tx.send_batch(&refs(&fr), T50).unwrap_err();
-    assert!(e.message.contains("nothing was sent"), "{e:?}");
+    assert!(e.error.message.contains("nothing was sent"), "{e:?}");
     with(|s| assert_eq!((s.send_calls, s.transmit_calls), (0, 0)));
     assert_eq!(queue_len(0), 0);
     // Ровно TX_BATCH_FRAMES максимальных кадров помещается в очередь.
@@ -1394,7 +1400,8 @@ fn queue_full_is_an_io_error_and_nothing_was_transmitted() {
     let fr = frames_of(5);
     let e = a.io.tx.send_batch(&refs(&fr), T50).unwrap_err();
     assert!(
-        e.message
+        e.error
+            .message
             .contains("sendqueue refused a frame that fits the allocated queue"),
         "{e:?}"
     );
@@ -1881,17 +1888,25 @@ fn error_texts_are_byte_identical() {
         "frame length 13 is outside 14..=1518; nothing was sent"
     );
     assert_eq!(
-        a.io.tx.send_batch(&[], T50).unwrap_err().message,
+        a.io.tx.send_batch(&[], T50).unwrap_err().error.message,
         "send_batch called with no frames; nothing was sent"
     );
     let many = frames_of(TX_BATCH_FRAMES + 1);
     assert_eq!(
-        a.io.tx.send_batch(&refs(&many), T50).unwrap_err().message,
+        a.io.tx
+            .send_batch(&refs(&many), T50)
+            .unwrap_err()
+            .error
+            .message,
         "send_batch called with 65 frames, more than 64; nothing was sent"
     );
     let two = frames_of(2);
     assert_eq!(
-        a.io.tx.send_batch(&refs(&two), T50).unwrap_err().message,
+        a.io.tx
+            .send_batch(&refs(&two), T50)
+            .unwrap_err()
+            .error
+            .message,
         "sendqueue refused a frame that fits the allocated queue; nothing was sent"
     );
 

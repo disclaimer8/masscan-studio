@@ -515,7 +515,6 @@ fn tx_enobufs_storm_backs_off_and_ends_unsent_at_the_deadline() {
         Ok(batch(0, SendStatus::WouldBlockUnsent))
     );
     assert!(!dropped.load(Ordering::SeqCst), "ENOBUFS keeps the fd open");
-    assert!(t.deferred.is_none());
     assert_eq!(tx_counts(&c), [0, 1, 0, 0, 1, 8]);
     let s = s.lock().unwrap();
     assert!(s.many_calls > 1, "ENOBUFS is retried: {}", s.many_calls);
@@ -730,7 +729,6 @@ fn tx_batch_enobufs_after_a_prefix_is_retried_like_eagain() {
         Ok(batch(8, SendStatus::Sent))
     );
     assert!(!dropped.load(Ordering::SeqCst));
-    assert!(t.deferred.is_none());
     {
         let s = s.lock().unwrap();
         assert_eq!(s.wire, f, "every frame once, in order");
@@ -758,7 +756,6 @@ fn tx_batch_enobufs_after_a_prefix_is_retried_like_eagain() {
             !dropped.load(Ordering::SeqCst),
             "errno {e}: the fd stays open"
         );
-        assert!(t.deferred.is_none(), "errno {e}: nothing deferred");
         {
             let s = s.lock().unwrap();
             assert_eq!(s.wire, f[..3].to_vec(), "errno {e}: the prefix once");
@@ -801,36 +798,16 @@ fn tx_batch_fatal_error_keeps_the_single_path_outcome() {
             sends: ok58(pos).chain([Err(ENETDOWN)]).collect(),
             ..Default::default()
         });
-        let got = t.send_batch(&refs(&f), MS50);
+        let err = t.send_batch(&refs(&f), MS50).unwrap_err();
         assert!(
             dropped.load(Ordering::SeqCst),
             "position {pos}: the fd closes at the failure"
         );
-        if pos == 0 {
-            assert_eq!(got.unwrap_err().message, text);
-        } else {
-            assert_eq!(
-                got,
-                Ok(batch(pos, SendStatus::WouldBlockUnsent)),
-                "position {pos}"
-            );
-            let calls = {
-                let s = s.lock().unwrap();
-                (s.send_calls, s.many_calls, s.poll_calls)
-            };
-            // The engine offers frame `pos` again; the next call returns the deferred error without a syscall.
-            assert_eq!(
-                t.send_batch(&refs(&f[pos..]), MS50).unwrap_err().message,
-                text,
-                "position {pos}"
-            );
-            let s = s.lock().unwrap();
-            assert_eq!((s.send_calls, s.many_calls, s.poll_calls), calls);
-        }
-        assert_eq!(
-            t.send_batch(&refs(&f[pos..]), MS50).unwrap_err().message,
-            CLOSED
-        );
+        assert_eq!(err.sent, pos, "position {pos}");
+        assert_eq!(err.error.message, text, "position {pos}");
+        let closed = t.send_batch(&refs(&f[pos..]), MS50).unwrap_err();
+        assert_eq!(closed.sent, 0);
+        assert_eq!(closed.error.message, CLOSED);
         assert_eq!(s.lock().unwrap().wire, f[..pos].to_vec());
         let st = snap(&c);
         assert_eq!(
@@ -842,7 +819,7 @@ fn tx_batch_fatal_error_keeps_the_single_path_outcome() {
 }
 
 #[test]
-fn tx_batch_fatal_poll_after_a_prefix_is_deferred() {
+fn tx_batch_fatal_poll_after_a_prefix_returns_prefix_and_error() {
     for (poll, text) in [
         (
             Ok(Readiness::Failed),
@@ -856,45 +833,15 @@ fn tx_batch_fatal_poll_after_a_prefix_is_deferred() {
             polls: [poll].into(),
             ..Default::default()
         });
-        assert_eq!(
-            t.send_batch(&refs(&f), MS50),
-            Ok(batch(1, SendStatus::WouldBlockUnsent))
-        );
+        let err = t.send_batch(&refs(&f), MS50).unwrap_err();
+        assert_eq!(err.sent, 1, "{text}");
+        assert_eq!(err.error.message, text);
         assert!(dropped.load(Ordering::SeqCst));
-        assert_eq!(
-            t.send_batch(&refs(&f[1..]), MS50).unwrap_err().message,
-            text
-        );
-        assert_eq!(
-            t.send_batch(&refs(&f[1..]), MS50).unwrap_err().message,
-            CLOSED
-        );
+        let closed = t.send_batch(&refs(&f[1..]), MS50).unwrap_err();
+        assert_eq!(closed.sent, 0);
+        assert_eq!(closed.error.message, CLOSED);
         assert_eq!(tx_counts(&c), [1, 0, 0, 1, 1, 4], "{text}");
     }
-}
-
-#[test]
-fn send_returns_the_deferred_error_at_once() {
-    let f = frames58(4);
-    let (mut t, s, _, c) = tx(Script {
-        sends: [Ok(58), Ok(58), Err(ENETDOWN)].into(),
-        ..Default::default()
-    });
-    assert_eq!(
-        t.send_batch(&refs(&f), MS50),
-        Ok(batch(2, SendStatus::WouldBlockUnsent))
-    );
-    let calls = |s: &Script| (s.send_calls, s.many_calls, s.poll_calls, s.backoffs.len());
-    let before = calls(&s.lock().unwrap());
-    let counts = tx_counts(&c);
-    assert_eq!(
-        t.send(&FRAME, MS50).unwrap_err().message,
-        format!("send: {}", os(ENETDOWN))
-    );
-    assert_eq!(calls(&s.lock().unwrap()), before, "no seam call");
-    assert_eq!(tx_counts(&c), counts, "no new count");
-    assert_eq!(t.send(&FRAME, MS50).unwrap_err().message, CLOSED);
-    assert_eq!(calls(&s.lock().unwrap()), before);
 }
 
 #[test]
@@ -906,24 +853,21 @@ fn tx_batch_zero_accepted_is_fatal_not_a_spin() {
         many_caps: [0].into(),
         ..Default::default()
     });
-    assert_eq!(t.send_batch(&refs(&f), MS50).unwrap_err().message, text);
+    let err = t.send_batch(&refs(&f), MS50).unwrap_err();
+    assert_eq!(err.sent, 0);
+    assert_eq!(err.error.message, text);
     assert!(dropped.load(Ordering::SeqCst));
     assert_eq!(s.lock().unwrap().many_calls, 1, "one call, no loop");
     assert_eq!(tx_counts(&c), [0, 0, 0, 1, 1, 5]);
-    // After a prefix: the prefix is accepted and the same text is deferred.
+    // After a prefix: the prefix and the same error text are returned immediately in one TxBatchError.
     let (mut t, s, _, c) = tx(Script {
         sends: ok58(2).collect(),
         many_caps: [2, 0].into(),
         ..Default::default()
     });
-    assert_eq!(
-        t.send_batch(&refs(&f), MS50),
-        Ok(batch(2, SendStatus::WouldBlockUnsent))
-    );
-    assert_eq!(
-        t.send_batch(&refs(&f[2..]), MS50).unwrap_err().message,
-        text
-    );
+    let err = t.send_batch(&refs(&f), MS50).unwrap_err();
+    assert_eq!(err.sent, 2);
+    assert_eq!(err.error.message, text);
     assert_eq!(s.lock().unwrap().many_calls, 2);
     assert_eq!(tx_counts(&c), [2, 0, 0, 1, 1, 5]);
 }
@@ -1018,12 +962,12 @@ fn tx_batch_rejects_empty_and_oversized() {
         ..Default::default()
     });
     assert_eq!(
-        t.send_batch(&[], MS50).unwrap_err().message,
+        t.send_batch(&[], MS50).unwrap_err().error.message,
         "send_batch called with no frames; nothing was sent"
     );
     let f = frames58(TX_BATCH_FRAMES + 1);
     assert_eq!(
-        t.send_batch(&refs(&f), MS50).unwrap_err().message,
+        t.send_batch(&refs(&f), MS50).unwrap_err().error.message,
         "send_batch called with 65 frames, more than 64; nothing was sent"
     );
     {
@@ -1209,14 +1153,11 @@ fn tx_cases(n: usize, caps: bool) -> Vec<TxCase> {
 /// What a call left: the frames accepted and the outcome of the first frame not accepted (`Err` = fatal text).
 type FrameOutcome = (usize, Result<SendStatus, String>);
 
-/// The batch path, with a deferred fatal error read as the fatal outcome of frame `sent`.
+/// The batch path: `Err(TxBatchError { sent, error })` carries both the accepted prefix and the fatal text.
 fn batch_outcome_of(t: &mut TxHalf<Fake>, frames: &[&[u8]], timeout: Duration) -> FrameOutcome {
     match t.send_batch(frames, timeout) {
-        Ok(r) => match t.deferred.clone() {
-            Some(msg) => (r.sent, Err(msg)),
-            None => (r.sent, Ok(r.rest)),
-        },
-        Err(e) => (0, Err(e.message)),
+        Ok(r) => (r.sent, Ok(r.rest)),
+        Err(e) => (e.sent, Err(e.error.message)),
     }
 }
 
@@ -1244,15 +1185,12 @@ fn tx_batch_invariant_sent_eq_n_iff_sent() {
                 Ok(r) => {
                     assert!(r.sent <= n, "{name}: {r:?}");
                     assert_eq!(r.sent == n, r.rest == SendStatus::Sent, "{name}: {r:?}");
-                    if t.deferred.is_some() {
-                        assert!(
-                            r.sent > 0 && r.rest == SendStatus::WouldBlockUnsent,
-                            "{name}: {r:?}"
-                        );
-                    }
                     assert_eq!(snap(&c).tx_sent, r.sent as u64, "{name}");
                 }
-                Err(_) => assert_eq!(snap(&c).tx_sent, 0, "{name}"),
+                Err(e) => {
+                    assert!(e.sent < n, "{name}: {e:?}");
+                    assert_eq!(snap(&c).tx_sent, e.sent as u64, "{name}");
+                }
             }
             assert_eq!(
                 (snap(&c).tx_batches, snap(&c).tx_batch_max),
@@ -1289,24 +1227,12 @@ fn tx_batch_counters_match_the_single_path_accounting() {
                 ss.lock().unwrap().wire[..accepted],
                 "{name}: the accepted frames on the wire"
             );
-            // After a fatal outcome both paths are closed; the batch path first returns its deferred text.
-            if let Err(text) = &want.1 {
+            // After a fatal outcome both paths are closed immediately.
+            if want.1.is_err() {
                 assert_eq!(single.send(&FRAME, MS50).unwrap_err().message, CLOSED);
-                if accepted > 0 {
-                    assert_eq!(
-                        batched
-                            .send_batch(&refs(&f[accepted..]), MS50)
-                            .unwrap_err()
-                            .message,
-                        *text,
-                        "{name}"
-                    );
-                }
-                assert_eq!(
-                    batched.send_batch(&refs(&f), MS50).unwrap_err().message,
-                    CLOSED,
-                    "{name}"
-                );
+                let closed = batched.send_batch(&refs(&f), MS50).unwrap_err();
+                assert_eq!(closed.sent, 0, "{name}");
+                assert_eq!(closed.error.message, CLOSED, "{name}");
             }
         }
     }

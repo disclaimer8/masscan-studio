@@ -186,7 +186,8 @@ fn list_bounds(
 pub(crate) struct TransmitIndices {
     i: u64,
     end: u64,
-    range: u64,
+    /// Делитель на `range` умножением: `x % range` в горячем цикле — одно умножение вместо деления.
+    range_div: crate::blackrock::InvariantDiv,
     rate: u64,
     retries: u32,
     /// `unsigned r` (main.c:213).
@@ -220,8 +221,9 @@ impl Iterator for TransmitIndices {
         self.r = self.r.wrapping_sub(1);
         // main.c:329-333: ветка `%` и цикл вычитания дают одно и то же —
         // остаток от деления значения x (уже свёрнутого по 2^64) на range
-        // (range > 0, иначе цикл не входит: end == 0). Поэтому один `%`.
-        x %= self.range;
+        // (range > 0, иначе цикл не входит: end == 0). Поэтому один `%`,
+        // здесь через инвариантный делитель (умножение вместо деления).
+        x = self.range_div.rem(x);
         // main.c:421-424
         if self.r == 0 {
             self.i = self.i.wrapping_add(self.increment);
@@ -346,7 +348,7 @@ pub(crate) fn transmit_indices(
     TransmitIndices {
         i: start,
         end,
-        range,
+        range_div: crate::blackrock::InvariantDiv::new(range.max(1)),
         rate: max_rate as u64, // :212 `(uint64_t)masscan->max_rate`
         retries,
         r: retries.wrapping_add(1), // :213 `(unsigned)retries + 1`
@@ -529,7 +531,8 @@ pub fn list_scan_v46<F: FnMut(TargetIp, u32)>(
         end,
         increment: inc,
     };
-    for (_, x) in Shuffled::new(indices.map(|i| (i, i % range)), blackrock) {
+    let range_div = crate::blackrock::InvariantDiv::new(range);
+    for (_, x) in Shuffled::new(indices.map(|i| (i, range_div.rem(i))), blackrock) {
         // x = blackrock_shuffle(i % range), повторные проходы по --retries обходят range заново
         let (target, port) = massip.pick_list(x); // :44
         emit(target, port);
@@ -780,7 +783,7 @@ mod tests {
         let cur = t.i;
         let mut x = t.i.wrapping_add(u64::from(t.r).wrapping_mul(t.rate));
         t.r = t.r.wrapping_sub(1);
-        x %= t.range;
+        x %= t.range_div.d;
         if t.r == 0 {
             t.i = t.i.wrapping_add(t.increment);
             t.r = t.retries.wrapping_add(1);

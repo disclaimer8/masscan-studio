@@ -1,0 +1,57 @@
+{
+  "banners_stand": "windows",
+  "binding": {
+    "argv": [
+      "198.18.0.2",
+      "-p22,80,443",
+      "--banners",
+      "--connection-timeout",
+      "8",
+      "--adapter-ip",
+      "198.18.0.1",
+      "--router-mac",
+      "02-57-4c-3d-2e-9b",
+      "-oL",
+      "output.txt",
+      "--seed",
+      "1",
+      "--rate",
+      "100",
+      "--wait",
+      "14",
+      "--source-port",
+      "40000-40015",
+      "--retries",
+      "0"
+    ],
+    "source": "198.18.0.1 (the guest's own address)"
+  },
+  "capture_schema": 3,
+  "code_commit": "6c172c5a07b7e07bef5d5a041866368c5bb48405",
+  "created_utc": 1796039371.756605,
+  "exe": {
+    "build": "Rust static CRT rmasscan CLI from code_commit",
+    "guest_path": "C:\\Users\\lab\\t4\\rmasscan.exe",
+    "sha256": "09081250fd1bf2d067e1e0810a59e90f2ebcdf2e81be078b78c8d2030f0455d6",
+    "size": 2498048
+  },
+  "listeners": {
+    "banners": "22,80,443"
+  },
+  "orchestrator": {
+    "binary_name": "rmasscan-lab",
+    "binary_sha256": "fde7c37e63dae9ea7b8e70e13c7d2622bdc8a8744488a6523ac5ff99c82000fc",
+    "build_commit": "6c172c5a07b7e07bef5d5a041866368c5bb48405",
+    "errors": [],
+    "git_commit": "8a548c55b903e5b65565925ea40faf0862a108e2",
+    "git_dirty": false
+  },
+  "plan": "banners",
+  "schema": 1,
+  "stand": {
+    "manifest": "$HOME/winvm/lab/n2.json",
+    "netns": "wvp-n2",
+    "run_id": "n2"
+  },
+  "suite": "windows-banners-r1"
+}

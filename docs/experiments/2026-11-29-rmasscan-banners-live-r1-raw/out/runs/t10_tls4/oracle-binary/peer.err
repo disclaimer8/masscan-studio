@@ -1,0 +1,4 @@
+tcpdump: listening on veth-b, link-type EN10MB (Ethernet), snapshot length 262144 bytes
+281 packets captured
+281 packets received by filter
+0 packets dropped by kernel

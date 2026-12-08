@@ -1,0 +1,40 @@
+{
+  "tag": "t13_smb4",
+  "plan_ports": "139,445",
+  "rawudp": false,
+  "steps": [
+    {
+      "name": "binary",
+      "who": "rmasscan",
+      "out": "binary"
+    },
+    {
+      "name": "oracle-binary",
+      "who": "oracle",
+      "out": "binary"
+    },
+    {
+      "name": "list",
+      "who": "rmasscan",
+      "out": "list"
+    },
+    {
+      "name": "oracle-list",
+      "who": "oracle",
+      "out": "list"
+    }
+  ],
+  "tcp": {
+    "source": "198.18.0.9",
+    "neighbour_entry": true,
+    "banners": true,
+    "noreset": false,
+    "source_ports": [
+      40000,
+      40000
+    ],
+    "connection_timeout": 8,
+    "wait": 14,
+    "heartbeat": true
+  }
+}

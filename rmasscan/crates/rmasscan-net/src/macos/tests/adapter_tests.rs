@@ -1606,7 +1606,7 @@ fn error_texts_are_byte_identical() {
     let mut a = open_pair(&w);
     assert_eq!(
         a.io.tx.send(&[0u8; 13], MS50).unwrap_err().message,
-        "frame length 13 is outside 14..=1514; nothing was sent"
+        "frame length 13 is outside 14..=1518; nothing was sent"
     );
     lock(&w).writes.push_back(Err(EMSGSIZE));
     assert_eq!(

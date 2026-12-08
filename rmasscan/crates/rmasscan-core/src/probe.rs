@@ -15,7 +15,7 @@
 //!   сохраняет все алгоритмы этапа 1 (retries, shard), с остановкой через
 //!   [`ControlFlow`].
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -169,6 +169,9 @@ pub struct NicBinding {
     /// это могут быть разные устройства; шаблон `Tcp6SynTemplate` читает только это поле (templ-pkt.c:1110-1202,
     /// `router_mac_ipv6`). На кадры IPv4 не влияет и в `canonical_job_bytes` не входит.
     pub next_hop_mac_ipv6: Option<[u8; 6]>,
+    /// 802.1Q VLAN id этого адаптера (`nic.vlan_id` конфигурации, main-conf.c:3025-3027): шаблоны IPv4
+    /// получают тег `template_set_vlan`. Шаблон IPv6 C не тегирует. `None` у Студии и планов без VLAN.
+    pub vlan_id: Option<u32>,
 }
 
 impl From<AdapterBinding> for NicBinding {
@@ -178,6 +181,7 @@ impl From<AdapterBinding> for NicBinding {
             legacy_c_17_port_mask: false,
             source_ipv6: None,
             next_hop_mac_ipv6: None,
+            vlan_id: None,
             binding,
         }
     }
@@ -259,13 +263,42 @@ impl Builder {
                 last: nic.source_ipv4_last,
             });
         }
+        let mut tmpl = TcpSynTemplate::new_with_options(
+            binding.source_mac,
+            binding.next_hop_mac,
+            binding.link_type,
+            mods,
+        );
+        let mut icmp = IcmpEchoTemplate::new(
+            binding.source_mac,
+            binding.next_hop_mac,
+            binding.link_type,
+            mods.ttl,
+        );
+        let mut udp = UdpTemplate::new(
+            binding.source_mac,
+            binding.next_hop_mac,
+            binding.link_type,
+            mods.ttl,
+        );
+        let mut sctp = SctpTemplate::new(
+            binding.source_mac,
+            binding.next_hop_mac,
+            binding.link_type,
+            mods.ttl,
+        );
+        let mut arp = ArpTemplate::new(binding.source_mac);
+        // main.c:1329-1333 + templ-pkt.c:1491: C тегирует только шаблоны IPv4 (`tmpl->ipv4`),
+        // шаблон IPv6 остаётся без тега. Каждый `set_vlan` сам проверяет Ethernet.
+        if let Some(vlan) = nic.vlan_id {
+            tmpl.set_vlan(vlan);
+            icmp.set_vlan(vlan);
+            udp.set_vlan(vlan);
+            sctp.set_vlan(vlan);
+            arp.set_vlan(vlan);
+        }
         Ok(Builder {
-            tmpl: TcpSynTemplate::new_with_options(
-                binding.source_mac,
-                binding.next_hop_mac,
-                binding.link_type,
-                mods,
-            ),
+            tmpl,
             tmpl6: Tcp6SynTemplate::new_with_options(
                 binding.source_mac,
                 nic.next_hop_mac_ipv6.unwrap_or([0; 6]),
@@ -274,25 +307,10 @@ impl Builder {
             ),
             source_ipv6: nic.source_ipv6,
             has_next_hop_mac_ipv6: nic.next_hop_mac_ipv6.is_some(),
-            icmp: IcmpEchoTemplate::new(
-                binding.source_mac,
-                binding.next_hop_mac,
-                binding.link_type,
-                mods.ttl,
-            ),
-            udp: UdpTemplate::new(
-                binding.source_mac,
-                binding.next_hop_mac,
-                binding.link_type,
-                mods.ttl,
-            ),
-            sctp: SctpTemplate::new(
-                binding.source_mac,
-                binding.next_hop_mac,
-                binding.link_type,
-                mods.ttl,
-            ),
-            arp: ArpTemplate::new(binding.source_mac),
+            icmp,
+            udp,
+            sctp,
+            arp,
             ip_me0: binding.source_ipv4,
             ipv4_mask: nic.source_ipv4_last - binding.source_ipv4,
             first,
@@ -896,7 +914,8 @@ impl ReadyPlan {
             plan: self.clone(),
             nic_index: nic_index as usize,
             stream,
-            loaded: VecDeque::new(),
+            loaded: Vec::new(),
+            head: 0,
             spare: Vec::new(),
             ended: false,
             failed: None,
@@ -919,8 +938,12 @@ pub struct ProbeCursor {
     /// лежат в упреждении потока: следующий индекс и конец прохода спрашиваются у потока
     /// ([`Shuffled::peek_index`], [`Shuffled::end`]), не у внутреннего итератора.
     stream: Shuffled<TransmitIndices>,
-    /// Загруженные, ещё не подтверждённые probe, по порядку индексов.
-    loaded: VecDeque<Probe>,
+    /// Загруженные, ещё не подтверждённые probe, по порядку индексов. Хранится как `Vec` с головой `head` вместо
+    /// `VecDeque`, чтобы `preload` отдавал срез без `make_contiguous` (он копирует буфер при wrap-around на каждой
+    /// пачке). Сжатие — амортизированное: `drain(..head)` только когда голова перевалила за половину.
+    loaded: Vec<Probe>,
+    /// Индекс в `loaded` первого неподтверждённого probe.
+    head: usize,
     /// Подтверждённые probe с их буферами кадров: `load_one` берёт отсюда, а не заводит новый `Vec` на зонд. `fill` и
     /// `fill_v6` перезаписывают все поля `Probe`, `build_*` начинают с `out.clear()`, поэтому прежнее содержимое не видно.
     spare: Vec<Probe>,
@@ -964,7 +987,7 @@ impl ProbeCursor {
     /// Ставит `position` по внешнему индексу: голова загруженных, иначе
     /// следующий `i` потока (с упреждением), иначе `end` потока (`effective_end`: позиция после последнего кадра).
     fn refresh_position(&mut self) {
-        self.position = match self.loaded.front() {
+        self.position = match self.loaded.get(self.head) {
             Some(p) => p.index,
             None => self
                 .stream
@@ -1007,7 +1030,7 @@ impl ProbeCursor {
                     // Only L2 destination bytes change; cookies and IP/TCP checksums stay intact.
                     p.frame[..6].copy_from_slice(&destinations[&ip]);
                 }
-                self.loaded.push_back(p);
+                self.loaded.push(p);
                 true
             }
             Err(e) => {
@@ -1044,7 +1067,7 @@ impl ProbeCursor {
         let e = self.plan.effective();
         if !e.infinite()
             || self.failed.is_some()
-            || !self.loaded.is_empty()
+            || self.head < self.loaded.len()
             || self.stream.peek_index().is_some()
         {
             return false;
@@ -1085,10 +1108,10 @@ impl ProbeCursor {
     /// Текущий неподтверждённый probe; повторный вызов не продвигает.
     /// `None` в конце диапазона.
     pub fn current(&mut self) -> Option<&Probe> {
-        if self.loaded.is_empty() {
+        if self.head == self.loaded.len() {
             self.load_one();
         }
-        self.loaded.front()
+        self.loaded.get(self.head)
     }
 
     /// Загружает до `n` ещё не подтверждённых probe (начиная с текущего) и
@@ -1096,9 +1119,9 @@ impl ProbeCursor {
     /// отдаёт те же probe. Короче `n` только в конце диапазона.
     /// Вызывающий ограничивает `n` (движок: `MAX_TX_BATCH`): внутреннего предела нет.
     pub fn preload(&mut self, n: usize) -> &[Probe] {
-        while self.loaded.len() < n && self.load_one() {}
-        let slice = self.loaded.make_contiguous();
-        &slice[..n.min(slice.len())]
+        while self.loaded.len() - self.head < n && self.load_one() {}
+        let avail = self.loaded.len() - self.head;
+        &self.loaded[self.head..self.head + n.min(avail)]
     }
 
     /// Подтверждает ровно один успешно отправленный текущий probe. В конце
@@ -1113,13 +1136,23 @@ impl ProbeCursor {
     /// числа загруженных это ошибка вызывающего (debug assert); в release
     /// подтверждается столько, сколько загружено.
     pub fn advance_sent_n(&mut self, k: usize) {
+        let avail = self.loaded.len() - self.head;
         debug_assert!(
-            k <= self.loaded.len(),
+            k <= avail,
             "advance_sent_n({k}) beyond the {} loaded probes",
-            self.loaded.len()
+            avail
         );
-        let k = k.min(self.loaded.len());
-        self.spare.extend(self.loaded.drain(..k));
+        let k = k.min(avail);
+        self.head += k;
+        if self.head == self.loaded.len() {
+            // Все подтверждены: буферы кадров уходят в spare, сам Vec очищается.
+            self.spare.append(&mut self.loaded);
+            self.head = 0;
+        } else if self.head * 2 >= self.loaded.len() {
+            // Амортизированное сжатие: drain сдвигает хвост на место головы один раз на ~len/2 подтверждений.
+            self.spare.extend(self.loaded.drain(..self.head));
+            self.head = 0;
+        }
         self.refresh_position();
     }
 
@@ -1489,6 +1522,7 @@ mod tests {
             legacy_c_17_port_mask: legacy,
             source_ipv6: None,
             next_hop_mac_ipv6: None,
+            vlan_id: None,
         }
     }
 
@@ -1810,6 +1844,35 @@ mod tests {
         let e = cur.build_error().expect("failure must be recorded");
         assert!(matches!(e, PlanError::ProbeBuild(_)), "{e:?}");
         assert!(e.to_string().contains("does not fit TCP"), "{e}");
+    }
+
+    #[test]
+    fn vlan_nic_tags_ipv4_and_arp_probes() {
+        // template_set_vlan: каждый IPv4-шаблон плана и ARP получают тег после MAC источника.
+        let mut nic = NicBinding::from(binding());
+        nic.vlan_id = Some(42);
+        let plan = ReadyPlan::new_cli(
+            eff("198.18.2.0/30", "80,U:53,I:0,S:2905", |_| {}),
+            vec![nic.clone()],
+        )
+        .unwrap();
+        let frames = drain(&mut plan.cursor_for_nic(0, None).unwrap());
+        assert_eq!(frames.len(), 16);
+        assert!(
+            frames
+                .iter()
+                .all(|p| p.frame[12..16] == [0x81, 0x00, 0x00, 0x2a])
+        );
+        assert!(frames.iter().all(|p| p.frame[16..18] == [0x08, 0x00]));
+        let arp = ReadyPlan::new_cli(eff("198.18.2.0/30", "I:2", |_| {}), vec![nic]).unwrap();
+        let frames = drain(&mut arp.cursor_for_nic(0, None).unwrap());
+        assert!(frames.iter().all(|p| p.frame.len() == 46));
+        assert!(
+            frames
+                .iter()
+                .all(|p| p.frame[12..16] == [0x81, 0x00, 0x00, 0x2a])
+        );
+        assert!(frames.iter().all(|p| p.frame[16..18] == [0x08, 0x06]));
     }
 
     #[test]
@@ -2487,6 +2550,7 @@ mod tests {
             source_ipv6: Some(ME),
             // Явный MAC IPv6-хопа: без него кадра IPv6 нет (`NoNextHopMacIpv6`).
             next_hop_mac_ipv6: Some([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x02]),
+            vlan_id: None,
         };
         let nic = NicBinding {
             source_ipv4_last: nic.binding.source_ipv4,

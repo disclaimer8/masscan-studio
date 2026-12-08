@@ -1,0 +1,6 @@
+20:55:19.593156 02:aa:00:00:20:05 > 02:aa:00:00:20:06, ethertype IPv4 (0x0800), length 58: (tos 0x0, ttl 254, id 7741, offset 0, flags [none], proto TCP (6), length 44)
+    198.18.1.9.50518 > 198.18.99.2.80: Flags [S], cksum 0x947d (correct), seq 3428941167, win 1025, options [mss 1460], length 0
+20:55:19.593248 02:aa:00:00:20:06 > 02:aa:00:00:20:05, ethertype IPv4 (0x0800), length 58: (tos 0x0, ttl 64, id 0, offset 0, flags [DF], proto TCP (6), length 44)
+    198.18.99.2.80 > 198.18.1.9.50518: Flags [S.], cksum 0x3111 (correct), seq 37382705, ack 3428941168, win 64240, options [mss 1460], length 0
+20:55:19.693462 02:aa:00:00:20:05 > 02:aa:00:00:20:06, ethertype IPv4 (0x0800), length 58: (tos 0x0, ttl 254, id 7714, offset 0, flags [none], proto TCP (6), length 44)
+    198.18.1.9.50518 > 198.18.99.2.80: Flags [.], cksum 0x2753 (correct), ack 1, win 1200, options [mss 1460], length 0

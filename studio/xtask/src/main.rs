@@ -154,8 +154,8 @@ fn main() -> Result<()> {
                 "-p",
                 "studio-inspection",
             ]);
-            // The working-session host stages an exact GUI/helper pair. Both
-            // executables must be self-contained apart from system libraries.
+            // Privileged helper installation and the working-session tooling
+            // require executables to depend only on system libraries.
             #[cfg(target_os = "macos")]
             cmd.env("SQLITE3_STATIC", "1");
             if release {

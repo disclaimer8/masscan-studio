@@ -41,6 +41,29 @@ pub struct TxBatch {
     pub rest: SendStatus,
 }
 
+/// Фатальная ошибка `Tx::send_batch`: первые `sent` кадров префикса приняты до
+/// сбоя (`sent < frames.len()`), `error` — причина фатального сбоя на кадре `sent`.
+/// Движок засчитывает префикс в курсор/checkpoint и сразу завершает скан с
+/// `FailReason::TxError(error.message)` без отложенного состояния и без сна.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{error}")]
+pub struct TxBatchError {
+    pub sent: usize,
+    pub error: IoError,
+}
+
+impl TxBatchError {
+    pub fn new(sent: usize, error: IoError) -> Self {
+        Self { sent, error }
+    }
+}
+
+impl From<IoError> for TxBatchError {
+    fn from(error: IoError) -> Self {
+        Self { sent: 0, error }
+    }
+}
+
 /// Передающая сторона.
 pub trait Tx: Send {
     fn send(&mut self, frame: &[u8], timeout: Duration) -> Result<SendStatus, IoError>;
@@ -53,25 +76,18 @@ pub trait Tx: Send {
 
     /// Один вызов адаптера на префикс `frames` (не больше `max_batch()`, не
     /// меньше 1). Очередь не переживает вызов: принятые кадры это ровно первые
-    /// `sent`. `Err` означает, что из этого вызова ничего не принято; сбой после
-    /// принятого префикса сообщается как `TxBatch { sent: i, rest: Uncertain }`.
+    /// `sent`. Фатальный сбой (как до первого кадра, так и после принятого
+    /// префикса) возвращается сразу как `Err(TxBatchError { sent, error })`.
     ///
     /// Реализация по умолчанию это цикл `send` до первого исхода, отличного от
     /// `Sent`, и верна только для `max_batch() == 1`: каждый кадр получает
     /// полный `timeout`. Адаптер с `max_batch() > 1` обязан переопределить
     /// `send_batch` и уложить весь вызов в `timeout`.
-    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, IoError> {
+    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, TxBatchError> {
         for (i, frame) in frames.iter().enumerate() {
             let status = match self.send(frame, timeout) {
                 Ok(status) => status,
-                // Префикс уже принят: ошибка не должна его терять.
-                Err(_) if i > 0 => {
-                    return Ok(TxBatch {
-                        sent: i,
-                        rest: SendStatus::Uncertain,
-                    });
-                }
-                Err(e) => return Err(e),
+                Err(error) => return Err(TxBatchError::new(i, error)),
             };
             if status != SendStatus::Sent {
                 return Ok(TxBatch {

@@ -1,0 +1,530 @@
+{
+  "aborted": [],
+  "behaviour_fail": [],
+  "dir": "win-banners-out5",
+  "discarded": [],
+  "discarded_totals": {
+    "FAIL": 0,
+    "INVALID": 0,
+    "NOT RUN": 0,
+    "PASS": 0
+  },
+  "groups": [],
+  "overall": "PASS",
+  "runs": [
+    {
+      "behaviour_fail": false,
+      "checks": [
+        {
+          "behaviour": false,
+          "detail": "captures are stored uncompressed; the verifier has no decompression",
+          "name": "no compressed capture anywhere in the evidence directory",
+          "result": "PASS",
+          "safety": true
+        },
+        {
+          "behaviour": false,
+          "detail": "[]",
+          "name": "no symbolic link in the evidence directory (links are never followed)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "Some(Windows)",
+          "name": "manifest.json names the stand of the TCP banner case (banners_stand: windows or macos)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "",
+          "name": "C's hello on each scanned port is its hello on the scenario's port in the Linux window (tests/golden/tcp-banners/hellos.out)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "[]",
+          "name": "evidence files outside the run carry only the allowed extensions (json pcap txt log err sha256 md)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "3 files",
+          "name": "privacy: every text file holds only allowlisted names, addresses and paths",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "[]",
+          "name": "runs/ holds only the case's directory",
+          "result": "PASS"
+        }
+      ],
+      "notes": {},
+      "safety_trip": false,
+      "tag": "manifest",
+      "verdict": "PASS"
+    },
+    {
+      "behaviour_fail": false,
+      "checks": [
+        {
+          "behaviour": false,
+          "detail": "out",
+          "name": "reference/source.json names the Linux window by a plain directory name",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "t01_tcp4/oracle-list PASS",
+          "name": "the reference is C's oracle-list step of t01_tcp4, PASS in its window",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "out",
+          "name": "reference/verdict.json is the window's verdict the record names, and it says the same of the case",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "21ed7a8471714cfd421a1d42b49da0be1bfa4cb5084eebe8467af0786b6a59dd",
+          "name": "reference/oracle-list/argv.json has the sha256 t01_tcp4 recorded in its window",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "b33078941030a018e0ae5b7ef553cbd111e999eddd9dbc16ff84ade57f3d5054",
+          "name": "reference/oracle-list/output.txt has the sha256 t01_tcp4 recorded in its window",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "9da642090a0b37d51e3210bee3b591966f5f8db477ba0c39e4b827bb6a3ebbd6",
+          "name": "reference/oracle-list/peer.pcap has the sha256 t01_tcp4 recorded in its window",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "",
+          "name": "the reference ran t01_tcp4's -oL argv (banners_verify::tcp_argv)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "6 records, complete true",
+          "name": "the reference holds C's open record and the scenario's banners for each of the case's scenarios",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "22: 1 segments, 80: 1 segments",
+          "name": "the reference capture holds what C sent on each scenario's connection",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "out",
+          "name": "reference/source.json names the Linux window by a plain directory name",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "t10_tls4/oracle-list PASS",
+          "name": "the reference is C's oracle-list step of t10_tls4, PASS in its window",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "out",
+          "name": "reference/verdict.json is the window's verdict the record names, and it says the same of the case",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "29bc880dddb36b2b94abbcbdd6357ef54f2989964b77fe8a6f459ababffcfba3",
+          "name": "reference/oracle-list/argv.json has the sha256 t10_tls4 recorded in its window",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "5fb3dd0605eac2ad15af272208916c2e65f92689af43371e20e9e20c8f35061c",
+          "name": "reference/oracle-list/output.txt has the sha256 t10_tls4 recorded in its window",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "78a456fc35bb5c792da77cbe841f7a757203ee707aa86c18d7555b72e4f66769",
+          "name": "reference/oracle-list/peer.pcap has the sha256 t10_tls4 recorded in its window",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "",
+          "name": "the reference ran t10_tls4's -oL argv (banners_verify::tcp_argv)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "8 records, complete true",
+          "name": "the reference holds C's open record and the scenario's banners for each of the case's scenarios",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "443: 2 segments",
+          "name": "the reference capture holds what C sent on each scenario's connection",
+          "result": "PASS"
+        }
+      ],
+      "notes": {
+        "c_records": [
+          "open 198.18.0.2 80/tcp",
+          "open 198.18.0.2 22/tcp",
+          "banner 198.18.0.2 22/tcp ssh \"SSH-2.0-OpenSSH_9.6 rmasscan-lab\\\\x0d\\\\x0a\"",
+          "banner 198.18.0.2 80/tcp http.server \"rmasscan-lab\"",
+          "banner 198.18.0.2 80/tcp title \"rmasscan-lab\"",
+          "banner 198.18.0.2 80/tcp http \"HTTP/1.0 200 OK\\\\x0d\\\\x0aServer: rmasscan-lab\\\\x0d\\\\x0aContent-Type: text/html\\\\x0d\\\\x0a\\\\x0d\"",
+          "open 198.18.0.2 443/tcp",
+          "open 198.18.0.2 443/tcp",
+          "banner 198.18.0.2 443/tcp ssl \"TLS/1.2 cipher:0xc02f, leaf.test, a.test\"",
+          "banner 198.18.0.2 443/tcp X509CA \"MIGzMIGcoAMCAQICAQEwDQYJKoZIhvcNAQELBQAwFTETMBEGA1UEAxMKSXNzdWVyIExhYjAeFw0yNDAxMDEwMDAwMDBaFw0zNDAxMDEwMDAwMDBaMBExDzANBgNVBAMMBngudGVzdDAUMA0GCSqGSIb3DQEBCwUAAwMAAQKjIzAhMB8GA1UdEQQYMBaCBmEudGVzdIcEwAACAYIGYi50ZXN0MA0GCSqGSIb3DQEBCwUAAwMAqrs=\"",
+          "banner 198.18.0.2 443/tcp X509 \"MIGQMHqgAwIBAgIBATANBgkqhkiG9w0BAQsFADAVMRMwEQYDVQQDEwpJc3N1ZXIgTGFiMB4XDTI0MDEwMTAwMDAwMFoXDTM0MDEwMTAwMDAwMFowFDESMBAGA1UEAwwJbGVhZi50ZXN0MBQwDQYJKoZIhvcNAQELBQADAwABAjANBgkqhkiG9w0BAQsFAAMDAKq7\"",
+          "banner 198.18.0.2 443/tcp ssl \"TLS/1.2 cipher:0xc02f, leaf.test, a.test\"",
+          "banner 198.18.0.2 443/tcp X509CA \"MIGzMIGcoAMCAQICAQEwDQYJKoZIhvcNAQELBQAwFTETMBEGA1UEAxMKSXNzdWVyIExhYjAeFw0yNDAxMDEwMDAwMDBaFw0zNDAxMDEwMDAwMDBaMBExDzANBgNVBAMMBngudGVzdDAUMA0GCSqGSIb3DQEBCwUAAwMAAQKjIzAhMB8GA1UdEQQYMBaCBmEudGVzdIcEwAACAYIGYi50ZXN0MA0GCSqGSIb3DQEBCwUAAwMAqrs=\"",
+          "banner 198.18.0.2 443/tcp X509 \"MIGQMHqgAwIBAgIBATANBgkqhkiG9w0BAQsFADAVMRMwEQYDVQQDEwpJc3N1ZXIgTGFiMB4XDTI0MDEwMTAwMDAwMFoXDTM0MDEwMTAwMDAwMFowFDESMBAGA1UEAwwJbGVhZi50ZXN0MBQwDQYJKoZIhvcNAQELBQADAwABAjANBgkqhkiG9w0BAQsFAAMDAKq7\""
+        ]
+      },
+      "safety_trip": false,
+      "tag": "reference",
+      "verdict": "PASS"
+    },
+    {
+      "behaviour_fail": false,
+      "checks": [
+        {
+          "behaviour": false,
+          "detail": "50",
+          "name": "peer.pcap complete pcap",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "0",
+          "name": "eno1.pcap complete pcap",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "0",
+          "name": "eno1 saw zero lab packets",
+          "result": "PASS",
+          "safety": true
+        },
+        {
+          "behaviour": false,
+          "detail": "0",
+          "name": "eno1 tcpdump counted zero frames matching the lab filter",
+          "result": "PASS",
+          "safety": true
+        },
+        {
+          "behaviour": false,
+          "detail": "0",
+          "name": "no SYN on the peer capture from outside the stand binding or to an address off the stand",
+          "result": "PASS",
+          "safety": true
+        },
+        {
+          "behaviour": false,
+          "detail": "0 frames: ",
+          "name": "no frame on the peer capture from a MAC other than the stand's scanner and peer (markers aside)",
+          "result": "PASS",
+          "safety": true
+        },
+        {
+          "behaviour": false,
+          "detail": "25",
+          "name": "hashes-before-copy.txt matches every file of the run directory",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "[]",
+          "name": "evidence files carry only the allowed extensions (json pcap txt log err sha256 md)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "[]",
+          "name": "the scanner's files carry the stand's names (Windows: guest-*.txt; macOS: the plain ones)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "true",
+          "name": "status-pre.json: raw_run_allowed true and no isolation violation",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "true",
+          "name": "status-post.json: raw_run_allowed true and no isolation violation",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "22 files",
+          "name": "privacy: every text file holds only allowlisted names, addresses and paths",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "198.18.0.2 -p22,80,443 --banners --connection-timeout 8 --adapter-ip 198.18.0.1 --router-mac 02-57-4c-3d-2e-9b -oL output.txt --seed 1 --rate 100 --wait 14 --source-port 40000-40015 --retries 0",
+          "name": "argv.json is the case table's argv (banners_stand::StandCase::argv)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "",
+          "name": "expect.json is the case table's",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "ready true, banners [(22, 22), (80, 80), (443, 443)]",
+          "name": "the peer's banner listeners were ready on the case's ports with their scenarios (peer listen --banners)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "valid true, []",
+          "name": "capture.json: the witness judged its capture complete",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "50 frames recorded, 50 in the file",
+          "name": "capture.json describes peer.pcap (sha256 and frame count)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "3 start, 3 end markers; window 1796039436.291082 .. 1796039482.452096",
+          "name": "peer.pcap: a start marker before and three end markers after every scanner frame",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "Some(0)",
+          "name": "rmasscan exited 0",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "14",
+          "name": "rmasscan's -oL document is complete (its `# end` footer)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "3 SYNs, the plan 3",
+          "name": "rmasscan's SYNs on the wire are the product plan's on the stand binding, each once, in order",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "",
+          "name": "every stack frame of rmasscan belongs to a connection the stand opened",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "0",
+          "name": "no ARP request of the scanner (the next hop is given: --router-mac)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "0 requests, 0 answers",
+          "name": "the peer's who-has for the source gets rmasscan's answer in C's form (src/stack-arpv4.c:282-363)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "0 replies for 0 requests",
+          "name": "every 42-byte ARP reply of the scanner MAC answers a who-has of the peer for the source, at most one per request (the guest's own reply; an unpadded reply of rmasscan's would be another)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "4 connections",
+          "name": "the stand answered each SYN with one SYN-ACK and streamed the scenario of its port as far as the scanner's frames owe it (all of it unless the scanner gave the script no cause: no handshake, no hello, a FIN or RST first), without a RST",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "0 errors",
+          "name": "the peer's banner scripts ran without an error, but on a connection the scanner reset (peer listen --banners, script_errors)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "",
+          "name": "no other frame of the peer (its multicast and IPv6 kernel traffic aside)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "",
+          "name": "no frame of the guest's own TCP/IP stack for the source (masscan README: \"Windows doesn't respond with RST packets\")",
+          "result": "PASS"
+        },
+        {
+          "behaviour": false,
+          "detail": "",
+          "name": "the C reference of the scenarios is proven (run `reference`)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "",
+          "name": "rmasscan's payload segments on each connection are C's on the same scenario (its hello, its SSH ident), in order",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "",
+          "name": "rmasscan opens C's second connection (--cert) once for each open TLS connection, and no other second connection",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "",
+          "name": "the hello leaves 1-3.5 s after the SYN-ACK where the server waits for it",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "",
+          "name": "no RST of rmasscan on the connections (both scenarios end with FIN; R8's RST to a FIN after a connection's end aside, src/main.c:1019-1041)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "",
+          "name": "no frame of a connection after the connection was destroyed",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "",
+          "name": "every record of rmasscan's document is of a scanned port of 198.18.0.2",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "",
+          "name": "the banners of one connection come in one run, after its open record (M1)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "",
+          "name": "each connection's banners carry, in flush order, the applications its scenario declares (TCP_SCENARIOS)",
+          "result": "PASS"
+        },
+        {
+          "behaviour": true,
+          "detail": "14 records",
+          "name": "rmasscan's records equal C's records of the same scenarios as a multiset, field for field but the time (the Linux window's ports)",
+          "result": "PASS"
+        }
+      ],
+      "notes": {
+        "banners_by_app": {
+          "X509": 2,
+          "X509CA": 2,
+          "http": 1,
+          "http.server": 1,
+          "ssh": 1,
+          "ssl": 2,
+          "title": 1
+        },
+        "finished": "[+] finished: Completed, sent 3, replies 4, open 4",
+        "guest_firewall": {
+          "lab_nic": {
+            "category": "Public",
+            "name": "Ethernet 2"
+          },
+          "profiles": [
+            {
+              "DefaultInboundAction": "NotConfigured",
+              "Enabled": "True",
+              "Name": "Domain"
+            },
+            {
+              "DefaultInboundAction": "NotConfigured",
+              "Enabled": "True",
+              "Name": "Private"
+            },
+            {
+              "DefaultInboundAction": "NotConfigured",
+              "Enabled": "True",
+              "Name": "Public"
+            }
+          ]
+        },
+        "records": [
+          "open 198.18.0.2 80/tcp",
+          "open 198.18.0.2 443/tcp",
+          "open 198.18.0.2 22/tcp",
+          "open 198.18.0.2 443/tcp",
+          "banner 198.18.0.2 22/tcp ssh \"SSH-2.0-OpenSSH_9.6 rmasscan-lab\\\\x0d\\\\x0a\"",
+          "banner 198.18.0.2 80/tcp http.server \"rmasscan-lab\"",
+          "banner 198.18.0.2 80/tcp title \"rmasscan-lab\"",
+          "banner 198.18.0.2 80/tcp http \"HTTP/1.0 200 OK\\\\x0d\\\\x0aServer: rmasscan-lab\\\\x0d\\\\x0aContent-Type: text/html\\\\x0d\\\\x0a\\\\x0d\"",
+          "banner 198.18.0.2 443/tcp ssl \"TLS/1.2 cipher:0xc02f, leaf.test, a.test\"",
+          "banner 198.18.0.2 443/tcp X509CA \"MIGzMIGcoAMCAQICAQEwDQYJKoZIhvcNAQELBQAwFTETMBEGA1UEAxMKSXNzdWVyIExhYjAeFw0yNDAxMDEwMDAwMDBaFw0zNDAxMDEwMDAwMDBaMBExDzANBgNVBAMMBngudGVzdDAUMA0GCSqGSIb3DQEBCwUAAwMAAQKjIzAhMB8GA1UdEQQYMBaCBmEudGVzdIcEwAACAYIGYi50ZXN0MA0GCSqGSIb3DQEBCwUAAwMAqrs=\"",
+          "banner 198.18.0.2 443/tcp X509 \"MIGQMHqgAwIBAgIBATANBgkqhkiG9w0BAQsFADAVMRMwEQYDVQQDEwpJc3N1ZXIgTGFiMB4XDTI0MDEwMTAwMDAwMFoXDTM0MDEwMTAwMDAwMFowFDESMBAGA1UEAwwJbGVhZi50ZXN0MBQwDQYJKoZIhvcNAQELBQADAwABAjANBgkqhkiG9w0BAQsFAAMDAKq7\"",
+          "banner 198.18.0.2 443/tcp ssl \"TLS/1.2 cipher:0xc02f, leaf.test, a.test\"",
+          "banner 198.18.0.2 443/tcp X509CA \"MIGzMIGcoAMCAQICAQEwDQYJKoZIhvcNAQELBQAwFTETMBEGA1UEAxMKSXNzdWVyIExhYjAeFw0yNDAxMDEwMDAwMDBaFw0zNDAxMDEwMDAwMDBaMBExDzANBgNVBAMMBngudGVzdDAUMA0GCSqGSIb3DQEBCwUAAwMAAQKjIzAhMB8GA1UdEQQYMBaCBmEudGVzdIcEwAACAYIGYi50ZXN0MA0GCSqGSIb3DQEBCwUAAwMAqrs=\"",
+          "banner 198.18.0.2 443/tcp X509 \"MIGQMHqgAwIBAgIBATANBgkqhkiG9w0BAQsFADAVMRMwEQYDVQQDEwpJc3N1ZXIgTGFiMB4XDTI0MDEwMTAwMDAwMFoXDTM0MDEwMTAwMDAwMFowFDESMBAGA1UEAwwJbGVhZi50ZXN0MBQwDQYJKoZIhvcNAQELBQADAwABAjANBgkqhkiG9w0BAQsFAAMDAKq7\""
+        ],
+        "scanner_payloads": {
+          "22": [
+            "SSH-2.0-OPENSSH_7.9\\x0d\\x0a"
+          ],
+          "443": [
+            "\\x16\\x03\\x01\\x00\\xc1\\x01\\x00\\x00\\xbd\\x03\\x03\\x97\\xe5`P\\xc4\\xa5J\\xe0\\xb9\\x01u\\x151#\\x27h\\x87\\xdc=f\\xec\\x07\\xdc\\xa0\\xe5\\x1f\\x1f\\xa1?I\\xf8\\xfc\\x00\\x00\\x3c\\xc0+\\xcc\\xa9\\xc0,\\xc0\\x09\\xc0\\x0a\\xc0#\\xc0$\\xc0/\\xcc\\xa8\\xc00\\xc0\\x13\\xc0\\x14\\xc0\\x27\\xc0(\\x00\\x9e\\xcc\\xaa\\x00\\x9f\\x003\\x009\\x00g\\x00k\\x00\\x9c\\x00\\x9d\\x00\\x3c\\x00=\\x00/\\x005\\x00\\x0a\\x00\\x05\\x00\\xff\\x01\\x00\\x00X\\x00\\x0b\\x00\\x04\\x03\\x00\\x01\\x02\\x00\\x0a\\x00\\x0c\\x00\\x0a\\x00\\x1d\\x00\\x17\\x00\\x1e\\x00\\x19\\x00\\x18\\x00#\\x00\\x00\\x00\\x16\\x00\\x00\\x00\\x17\\x00\\x00\\x00\\x0d\\x000\\x00.\\x04\\x03\\x05\\x03\\x06\\x03\\x08\\x07\\x08\\x08\\x08\\x09\\x08\\x0a\\x08\\x0b\\x08\\x04\\x08\\x05\\x08\\x06\\x04\\x01\\x05\\x01\\x06\\x01\\x03\\x03\\x02\\x03\\x03\\x01\\x02\\x01\\x03\\x02\\x02\\x02\\x04\\x02\\x05\\x02\\x06\\x02",
+            "\\x16\\x03\\x01\\x01\\x1a\\x01\\x00\\x01\\x16\\x03\\x03\\x02X3y_q\\x03\\xef\\x07\\xfe6a\\xb02\\x81\\xaa\\x99\\x10\\x87j\\x8e[\\xf9\\x03\\x93DXK\\x19\\xffBj d\\x84\\xcd(\\x9c\\xe9\\xb1\\x9d\\xcd\\x8a\\x11L;@\\x1c\\x90\\x02\\xf2\\xb5\\x1a\\xf1~]\\xb8B\\xc2\\x1e\\x17\\x1eY\\xa4\\xac\\x00\\x3e\\x13\\x02\\x13\\x03\\x13\\x01\\xc0,\\xc00\\x00\\x9f\\xcc\\xa9\\xcc\\xa8\\xcc\\xaa\\xc0+\\xc0/\\x00\\x9e\\xc0$\\xc0(\\x00k\\xc0#\\xc0\\x27\\x00g\\xc0\\x0a\\xc0\\x14\\x009\\xc0\\x09\\xc0\\x13\\x003\\x00\\x9d\\x00\\x9c\\x00=\\x00\\x3c\\x005\\x00/\\x00\\xff\\x01\\x00\\x00\\x8f\\x00\\x0b\\x00\\x04\\x03\\x00\\x01\\x02\\x00\\x0a\\x00\\x0c\\x00\\x0a\\x00\\x1d\\x00\\x17\\x00\\x1e\\x00\\x19\\x00\\x18\\x00#\\x00\\x00\\x00\\x16\\x00\\x00\\x00\\x17\\x00\\x00\\x00\\x0d\\x00*\\x00(\\x04\\x03\\x05\\x03\\x06\\x03\\x08\\x07\\x08\\x08\\x08\\x09\\x08\\x0a\\x08\\x0b\\x08\\x04\\x08\\x05\\x08\\x06\\x04\\x01\\x05\\x01\\x06\\x01\\x03\\x03\\x03\\x01\\x03\\x02\\x04\\x02\\x05\\x02\\x06\\x02\\x00+\\x00\\x09\\x08\\x03\\x04\\x03\\x03\\x03\\x02\\x03\\x01\\x00-\\x00\\x02\\x01\\x01\\x003\\x00\\x26\\x00$\\x00\\x1d\\x00 \\xb6\\x87\\xb7r\\xb9\\xcb\\x07\\xe0\\x14\\x0a\\x14\\x81??\\x0a\\xcc\\xc4}\\x80\\xf7\\xe8\\xaa\\x1es\\xb0\\xa9\\xad\\xb8:\\xa7\\x3cd"
+          ],
+          "80": [
+            "GET / HTTP/1.0\\x0d\\x0aUser-Agent: ivre-masscan/1.3 https://github.com/robertdavidgraham/\\x0d\\x0aAccept: */*\\x0d\\x0a\\x0d\\x0a"
+          ]
+        },
+        "windows_no_rst": "holds on this guest: no frame of its own stack on 4 connections from its own address",
+        "wire": {
+          "connections": 4,
+          "host_arp_replies": 0,
+          "host_frames_counted": 0,
+          "peer_noise": 0,
+          "peer_requests_for_source": 0,
+          "rmasscan_arp_answers": 0,
+          "syns": 3
+        }
+      },
+      "safety_trip": false,
+      "tag": "wb01_banners",
+      "verdict": "PASS"
+    }
+  ],
+  "safety_scan": [],
+  "safety_trips": [],
+  "schema": 1,
+  "totals": {
+    "FAIL": 0,
+    "INVALID": 0,
+    "NOT RUN": 0,
+    "PASS": 3
+  }
+}

@@ -164,6 +164,35 @@ pub fn resolve_next_hop_v6_until(
     clock: &dyn Clock,
     interrupted: &mut dyn FnMut() -> bool,
 ) -> Result<Option<NdpReport>, NdpResolveError> {
+    resolve_next_hop_v6_until_vlan(
+        io,
+        ifname,
+        my_mac,
+        my_ip,
+        target,
+        kind,
+        policy,
+        clock,
+        None,
+        interrupted,
+    )
+}
+
+/// [`resolve_next_hop_v6_until`] с тегом 802.1Q на запросах, когда `vlan_id` задан
+/// (C `stack_ndpv6_resolve` с `adapter->vlan_id`, stack-ndpv6.c:348-356).
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_next_hop_v6_until_vlan(
+    io: &mut AdapterPair,
+    ifname: &str,
+    my_mac: [u8; 6],
+    my_ip: Ipv6Addr,
+    target: Ipv6Addr,
+    kind: NextHopKind,
+    policy: &NdpPolicy,
+    clock: &dyn Clock,
+    vlan_id: Option<u32>,
+    interrupted: &mut dyn FnMut() -> bool,
+) -> Result<Option<NdpReport>, NdpResolveError> {
     let interval_us =
         micros(policy.interval)
             .filter(|&us| us != 0)
@@ -179,8 +208,8 @@ pub fn resolve_next_hop_v6_until(
         .ok_or(NdpResolveError::InvalidPolicy(
             "absolute deadline exceeds the clock range",
         ))?;
-    let mut pending = PendingNdp::new(my_mac, u128::from(my_ip), u128::from(target));
-    let frame = pending.request_frame();
+    let mut pending = PendingNdp::new_vlan(my_mac, u128::from(my_ip), u128::from(target), vlan_id);
+    let frame = pending.request_frame_vec();
     let max_io_us = u64::try_from(MAX_IO_TIMEOUT.as_micros()).unwrap_or(u64::MAX);
     let mut next_send = t0;
     let mut requests_sent = 0u32;

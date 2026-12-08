@@ -360,19 +360,37 @@ login auto-start. Stop refuses active helper leases/jobs. Installed binaries are
 retained. The stable installed tool path shown by status can keep managing the
 session even if the checkout's debug binary is later rebuilt.
 
-Use that stable approved client to run `work-session stage ABSOLUTE_TOOL ABSOLUTE_RUNNER`
-after reviewing and testing a new build. This explicitly grants software-maintenance
-access during the session: selected executable code is installed with administrator
-ownership and may run with administrator privileges. Signature/hash/dependency checks
-verify the selected bytes; they do not replace code review. Staging requires no active
-jobs and no owned fixture. The tool/helper selection changes together after both
-installations pass, and previously approved clients remain usable. No password is
-requested for staging. The running host's own executable and identity stay unchanged.
+The host keeps the caller/tool/helper hashes fixed for its entire lifetime. IPC cannot
+install executables, change the approved pair or authorize another client build.
+Legacy `Stage` messages are rejected during decoding. `work-session stage` is disabled
+locally before opening source paths or connecting to any host, including an older host.
 
-To upgrade an older host that lacks staging, run `work-session replace RUNNER` from
-the reviewed new tool once. This needs one OS authorization to install and launch the
-new host; the old host is retained until installation succeeds and refuses to stop
-while jobs are active. Subsequent build changes use `stage` within the same session.
+For every build change, run `work-session replace RUNNER` from the reviewed new tool.
+This requests fresh OS authorization to install and launch the exact replacement.
+The old host is retained until installation succeeds and refuses to stop while jobs
+are active. The retained session still avoids repeated prompts for operations using
+the same approved builds. Hashes, ad-hoc signatures and system-library checks establish
+byte integrity; they cannot grant permission to run newly supplied code as root.
+
+Start/replace generates the authorization script in memory from the selected
+source and SHA-256. The mutable prepared `install.sh` is a review artifact and
+never supplies text to the privileged launch. The copied executable must still
+match the originally selected hash before installation.
+
+The host pins the kernel CodeDirectory identity of its own verified installed
+Mach-O slice. A caller must run that same authorized image: `csops_audittoken`
+binds code identity and valid-signature checks to the socket's PID incarnation.
+Authentication does not open or hash the caller's writable executable pathname;
+replacing it with another file or FIFO cannot redirect the identity check.
+Authentication and frame receipt share one three-second budget and identity is
+checked again before dispatch. This removes indefinite pathname blocking; it
+does not promise availability under an arbitrary flood of connections. The
+existing bounded error-response write can take another two seconds.
+
+Older host executables that supported `stage` retain that capability until stopped or
+replaced; rebuilding the checkout does not patch a running or installed host. Replace
+them through the OS-authorized path, never by staging the security fix through IPC.
+See the [security correction](../docs/experiments/2026-11-13-work-session-security.md).
 
 Fixed operations are `fixture up`, `fixture status`, `fixture down`,
 `fixture supervise CASE ABSOLUTE_DRIVER_DIR [PAUSE_NONCE]`, and `export NONCE`.
@@ -384,9 +402,8 @@ Supervision still requires the reviewed candidate and native acceptance scope.
 Runtime metadata/socket live under root-owned `/Library/PrivilegedHelperTools/MasscanStudio/work-UID`.
 Both endpoints check kernel process identity and approved executable hashes.
 Requests are typed and bounded; there is no arbitrary shell/argument/environment API.
-Build staging accepts only bounded regular files owned by the session account, opens
-without following final symlinks, and verifies hashes/signatures on a private root copy
-before publishing an immutable installed version.
+Executable installation is available only through the separately OS-authorized
+start/replace path; the request protocol has no executable-installation operation.
 Private root output is streamed only over that authenticated connection. At most
 8 helper/job operations may be active, with separate bounded control connections.
 Closing a Controller drops only its helper lease. Losing the host connection

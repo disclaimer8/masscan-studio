@@ -101,6 +101,11 @@ pub(crate) struct Tls {
     hello: Hello,
     certs: Certs,
     alert_level: u8,
+    /// Баннер `SAFE` уже содержит `TLS_FALLBACK_SCSV`. Кэш проверки `banout_is_contains` из C
+    /// (`proto-ssl.c:828,833`): в баннер SAFE за жизнь этого парсера пишет только он сам тремя
+    /// poodle-строками ниже, поэтому флаг точен; без него каждый fatal alert пересканировал весь
+    /// растущий баннер (квадратично на потоке из тысяч alert, находки фазза 24ч 2026-11-25).
+    poodle_scsv_seen: bool,
 }
 
 impl Parser for Tls {
@@ -497,12 +502,16 @@ impl Tls {
                     if cx.tls_flags.poodle_sslv3 && self.alert_level == 2 {
                         match desc {
                             86 => {
-                                if !banner_contains(cx, app_id::SAFE, b"TLS_FALLBACK_SCSV") {
+                                if !self.poodle_scsv_seen {
                                     cx.append(app_id::SAFE, b"poodle[TLS_FALLBACK_SCSV] ");
+                                    // Дописывание могло упереться в бюджет/предел записи: флаг
+                                    // подтверждает одна настоящая проверка после него.
+                                    self.poodle_scsv_seen =
+                                        banner_contains(cx, app_id::SAFE, b"TLS_FALLBACK_SCSV");
                                 }
                             }
                             40 => {
-                                if !banner_contains(cx, app_id::SAFE, b"TLS_FALLBACK_SCSV") {
+                                if !self.poodle_scsv_seen {
                                     cx.append(app_id::SAFE, b"poodle[no-SSLv3] ");
                                 }
                             }

@@ -40,7 +40,7 @@ allow-build-scripts = [
     { name = "quote", version = "=1.0.47" },
     { name = "serde", version = "=1.0.229" },
     { name = "serde_core", version = "=1.0.229" },
-    { name = "serde_json", version = "=1.0.154" },
+    { name = "serde_json", version = "=1.0.157" },
     { name = "thiserror", version = "=2.0.21" },
     { name = "num-traits", version = "=0.2.19" },
     { name = "zmij", version = "=1.0.23" },
@@ -52,7 +52,8 @@ allow-build-scripts = [
     { name = "libc", version = "=0.2.191" },
     # 1.1.6 build.rs matches the reviewed 1.1.5 script: Rust cfg probes only.
     { name = "rustix", version = "=1.1.6" },
-    { name = "getrandom", version = "=0.4.3" },
+    # The 0.4.4 build.rs is identical to 0.4.3 and only sets the memory sanitizer cfg.
+    { name = "getrandom", version = "=0.4.4" },
 ]
 # windows-sys 0.61.2 и windows-link 0.2.1 (системные import-библиотеки, Rust
 # raw-dylib) не имеют build.rs, исполняемых файлов и архивов, поэтому

@@ -1,0 +1,27 @@
+[smb-live] start 2026-12-03T01:34:31Z
+[smb-live] commit 57e84a022f4b32ebd6d4135650583066aa6ba951
+ba0208f2ddd735a8a3036ff019152d188564e1d3953b540998d53a01b8776a10  /home/a1/rm-smb-live-r4/target/release/rmasscan-lab
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+[wire-lab] suite banners finished rc=0 (see /home/a1/rm-smb-live-r4/out-banners-smb-r4/suite.log)
+[wire-lab] done: /home/a1/rm-smb-live-r4/out-banners-smb-r4
+[wire-lab] cleanup: rc=0 own_pids=0 stray_processes=0 namespaces_left=0
+[smb-live] wire-lab rc=0 at 2026-12-03T01:49:31Z
+PASS     manifest 
+PASS     b01_banners 
+PASS     b02_rawudp 
+PASS     t01_tcp4 
+PASS     t02_tcp6 
+PASS     t03_teardown 
+PASS     t04_banners_noreset 
+PASS     t05_stateless_rst 
+INVALID  t06_noreset INVALID: oracle-list: the document's status records are the replies on its wire, field for field, in reply order (replies captured at most 50 us apart on the peer link, rounded to the microsecond, may come in either order: REPLY_REORDER_WINDOW_US); its banner records are judged against the stand's replies and the C oracle; INVALID: list: the records equal the C oracle's (oracle-list) field for field but the time, in any order (each document's order is its own wire's reply order, judged above; the two wires' reply orders may differ)
+PASS     t07_resolve_arp 
+PASS     t08_resolve_ndp 
+PASS     t09_quiet_timers 
+PASS     t10_tls4 
+PASS     t11_tls6 
+PASS     t12_heartbleed 
+PASS     t13_smb4 
+overall: INVALID {"FAIL":0,"INVALID":1,"NOT RUN":0,"PASS":15}
+[smb-live] verify rc=2 at 2026-12-03T01:49:31Z
+[smb-live] ALL DONE 2026-12-03T01:49:31Z

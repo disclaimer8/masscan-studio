@@ -1,0 +1,26 @@
+[w2] start 2026-11-25T12:19:22Z
+[w2] === tcp:ssh (90m) ===
+fuzz tcp family ssh seed 20261125: 35322238 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(424) KiB: CLEAN
+[w2] tcp:ssh rc=0 at 2026-11-25T13:49:22Z
+[w2] === tcp:vnc (90m) ===
+fuzz tcp family vnc seed 20261125: 57369160 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(396) KiB: CLEAN
+[w2] tcp:vnc rc=0 at 2026-11-25T15:19:22Z
+[w2] === tcp:telnet (90m) ===
+fuzz tcp family telnet seed 20261125: 12913104 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(-144) KiB: CLEAN
+[w2] tcp:telnet rc=0 at 2026-11-25T16:49:22Z
+[w2] === tcp:rdp (90m) ===
+fuzz tcp family rdp seed 20261125: 15441374 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(304) KiB: CLEAN
+[w2] tcp:rdp rc=0 at 2026-11-25T18:19:22Z
+[w2] === tcp:memcached (90m) ===
+fuzz tcp family memcached seed 20261125: 45111515 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(236) KiB: CLEAN
+[w2] tcp:memcached rc=0 at 2026-11-25T19:49:22Z
+[w2] === tcp:minecraft (90m) ===
+fuzz tcp family minecraft seed 20261125: 39766040 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(108) KiB: CLEAN
+[w2] tcp:minecraft rc=0 at 2026-11-25T21:19:22Z
+[w2] === tcp:framework (90m) ===
+fuzz tcp family framework seed 20261125: 36094749 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(1648) KiB: CLEAN
+[w2] tcp:framework rc=0 at 2026-11-25T22:49:22Z
+[w2] === tcp:stack (90m) ===
+fuzz tcp family stack seed 20261125: 19907429 inputs in 5400 s, crashes 0, slow 0, invariant failures 0, split mismatches 0, rss growth Some(1624) KiB: CLEAN
+[w2] tcp:stack rc=0 at 2026-11-26T00:19:22Z
+[w2] ALL DONE 2026-11-26T00:19:22Z

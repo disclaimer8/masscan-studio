@@ -22,6 +22,86 @@ unsafe extern "C" {
         size: u32,
     ) -> libc::c_int;
 }
+unsafe extern "C" {
+    fn csops(
+        pid: libc::pid_t,
+        operation: libc::c_uint,
+        output: *mut libc::c_void,
+        size: libc::size_t,
+    ) -> libc::c_int;
+    fn csops_audittoken(
+        pid: libc::pid_t,
+        operation: libc::c_uint,
+        output: *mut libc::c_void,
+        size: libc::size_t,
+        token: *mut AuditToken,
+    ) -> libc::c_int;
+}
+
+/// Kernel identity of the loaded Mach-O slice, not a hash of its current path.
+/// Only compare to a known process whose installed bytes were already verified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeIdentity([u8; 20]);
+impl CodeIdentity {
+    pub fn current() -> Result<Self, String> {
+        code_identity(0, None)
+    }
+}
+
+fn code_query(
+    pid: libc::pid_t,
+    operation: u32,
+    output: &mut [u8],
+    token: Option<AuditToken>,
+) -> Result<(), String> {
+    // SAFETY: these read-only operations receive exact-sized initialized output
+    // buffers. The optional audit token has the SDK C layout and remains alive
+    // for the syscall; XNU checks both PID and idversion before accessing code.
+    let rc = unsafe {
+        if let Some(mut token) = token {
+            csops_audittoken(
+                pid,
+                operation,
+                output.as_mut_ptr().cast(),
+                output.len(),
+                &mut token,
+            )
+        } else {
+            csops(pid, operation, output.as_mut_ptr().cast(), output.len())
+        }
+    };
+    if rc != 0 {
+        return Err(format!(
+            "Cannot inspect loaded peer code: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn code_identity(pid: libc::pid_t, token: Option<AuditToken>) -> Result<CodeIdentity, String> {
+    // XNU bsd/sys/codesign.h: CS_OPS_STATUS=0, CS_OPS_CDHASH=5.
+    // The CDHash comes from the process's retained executable vnode/slice;
+    // renaming its pathname to a FIFO or another executable cannot redirect it.
+    // https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_proc.c
+    let valid = || -> Result<(), String> {
+        let mut status = [0; 4];
+        code_query(pid, 0, &mut status, token)?;
+        if u32::from_ne_bytes(status) & 1 == 0 {
+            // CS_VALID
+            return Err("Loaded peer code signature is not valid".into());
+        }
+        Ok(())
+    };
+    valid()?;
+    let mut hash = [0; 20]; // CS_CDHASH_LEN
+    code_query(pid, 5, &mut hash, token)?;
+    valid()?;
+    if hash == [0; 20] {
+        return Err("Loaded peer code identity is missing".into());
+    }
+    Ok(CodeIdentity(hash))
+}
 #[link(name = "bsm")]
 unsafe extern "C" {
     fn audit_token_to_pid(token: AuditToken) -> libc::pid_t;
@@ -79,6 +159,11 @@ pub struct Peer {
     token: AuditToken,
 }
 impl Peer {
+    /// Read the kernel's code identity using this socket's process incarnation.
+    /// No file in the caller's writable namespace is opened or hashed.
+    pub fn code_identity(&self) -> Result<CodeIdentity, String> {
+        code_identity(self.pid as libc::pid_t, Some(self.token))
+    }
     pub fn from_stream(stream: &UnixStream) -> Result<Self, String> {
         let token = socket_token(stream).map_err(|e| e.to_string())?;
         // SAFETY: by-value SDK-compatible initialized audit token. Accessors
@@ -129,5 +214,11 @@ mod tests {
             path(stale).is_err(),
             "reused numeric PID must not authenticate"
         );
+        let peer = Peer::from_stream(&stream).unwrap();
+        assert_eq!(
+            peer.code_identity().unwrap(),
+            CodeIdentity::current().unwrap()
+        );
+        assert!(code_identity(peer.pid as libc::pid_t, Some(stale)).is_err());
     }
 }

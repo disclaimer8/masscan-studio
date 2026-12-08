@@ -18,6 +18,8 @@ mod macos_keyboard;
 #[cfg(test)]
 mod network_tests;
 mod network_ui;
+#[cfg(test)]
+mod performance_tests;
 mod smoke_feth;
 mod smoke_history;
 mod smoke_network;
@@ -27,14 +29,32 @@ mod table_controls;
 slint::include_modules!();
 
 struct Rows {
-    observations: RefCell<HashMap<(String, u16), studio_store::SavedRow>>,
+    // Observations and table rows share stable append-only positions. The host
+    // index points into both; clear_view resets all three on a scan change.
+    observations: RefCell<Vec<studio_store::SavedRow>>,
+    host_rows: RefCell<HashMap<u32, Vec<usize>>>,
     hosts: RefCell<HashMap<String, studio_inspection::HostInfo>>,
     table: RefCell<Table>,
-    keys: RefCell<HashMap<(String, u16), u64>>,
+    keys: RefCell<HashMap<(u32, u16), u64>>,
     notify: ModelNotify,
     summary_dirty: Cell<bool>,
     simulation: Cell<bool>,
     archived: Cell<bool>,
+}
+impl Default for Rows {
+    fn default() -> Self {
+        Self {
+            observations: RefCell::new(Vec::new()),
+            host_rows: RefCell::new(HashMap::new()),
+            hosts: RefCell::new(HashMap::new()),
+            table: RefCell::new(Table::new(0)),
+            keys: RefCell::new(HashMap::new()),
+            notify: ModelNotify::default(),
+            summary_dirty: Cell::new(true),
+            simulation: Cell::new(false),
+            archived: Cell::new(false),
+        }
+    }
 }
 impl Model for Rows {
     type Data = ResultRow;
@@ -70,22 +90,30 @@ impl Rows {
         self.notify.reset();
     }
     fn add(&self, rows: Vec<studio_store::SavedRow>) {
-        let mut changes = Vec::new();
+        let mut changes = Vec::with_capacity(rows.len());
         let mut keys = self.keys.borrow_mut();
+        let mut observations = self.observations.borrow_mut();
+        let mut host_rows = self.host_rows.borrow_mut();
+        let hosts = self.hosts.borrow();
         for saved in rows {
             let r = &saved.row;
-            let Ok(ip) = r.ip.parse() else { continue };
-            let key = (r.ip.clone(), r.port);
+            let Ok(ip) = r.ip.parse::<std::net::Ipv4Addr>() else {
+                continue;
+            };
+            let key = (u32::from(ip), r.port);
             let exists = keys.get(&key).copied();
             let id = exists.unwrap_or(keys.len() as u64);
-            keys.insert(key.clone(), id);
+            if exists.is_none() {
+                keys.insert(key, id);
+                host_rows.entry(key.0).or_default().push(id as usize);
+            }
             let mut row =
                 studio_table::Row::observation(id, ip, r.port, r.open, self.simulation.get());
             row.cells[6] = saved
                 .discovered_at
                 .clone()
                 .unwrap_or_else(|| "Unknown (older history)".into());
-            if let Some(info) = self.hosts.borrow().get(&r.ip) {
+            if let Some(info) = hosts.get(&r.ip) {
                 row.cells[1] = if info.dns_state == studio_inspection::CheckState::Pending {
                     "Looking up…".into()
                 } else {
@@ -119,28 +147,43 @@ impl Rows {
                 );
             }
             row.refresh_search();
-            self.observations.borrow_mut().insert(key, saved);
+            if exists.is_some() {
+                observations[id as usize] = saved;
+            } else {
+                observations.push(saved);
+            }
             changes.push(if exists.is_some() {
                 Change::Update(row)
             } else {
                 Change::Append(row)
             });
         }
+        if changes.is_empty() {
+            return;
+        }
         self.table.borrow_mut().apply(changes);
         self.changed();
     }
     fn enrich(&self, values: Vec<studio_inspection::HostInfo>) {
-        let ips: std::collections::HashSet<_> = values.iter().map(|h| h.ip.clone()).collect();
-        for h in values {
-            self.hosts.borrow_mut().insert(h.ip.clone(), h);
-        }
-        let rows = self
-            .observations
-            .borrow()
-            .values()
-            .filter(|s| ips.contains(&s.row.ip))
-            .cloned()
+        let ips: std::collections::HashSet<_> = values
+            .iter()
+            .filter_map(|h| h.ip.parse::<std::net::Ipv4Addr>().ok().map(u32::from))
             .collect();
+        {
+            let mut hosts = self.hosts.borrow_mut();
+            for h in values {
+                hosts.insert(h.ip.clone(), h);
+            }
+        }
+        let rows = {
+            let observations = self.observations.borrow();
+            let host_rows = self.host_rows.borrow();
+            ips.iter()
+                .filter_map(|ip| host_rows.get(ip))
+                .flatten()
+                .map(|&index| observations[index].clone())
+                .collect()
+        };
         self.add(rows);
     }
     fn export_rows(&self) -> Vec<studio_inspection::ExportRow> {
@@ -152,11 +195,10 @@ impl Rows {
             .iter()
             .filter_map(|i| {
                 let row = &table.rows[*i];
-                let key = (row.cells[0].clone(), row.port);
-                let saved = observations.get(&key)?;
-                let host = hosts.get(&key.0);
+                let saved = observations.get(*i)?;
+                let host = hosts.get(&saved.row.ip);
                 Some(studio_inspection::ExportRow {
-                    ip: key.0.clone(),
+                    ip: row.cells[0].clone(),
                     port: row.port,
                     open: saved.row.open,
                     hostname: host.and_then(|h| h.hostname.clone()),
@@ -323,6 +365,7 @@ fn clear_view(rows: &Rows, ui: &MainWindow) {
     *rows.table.borrow_mut() = Table::new(0);
     rows.keys.borrow_mut().clear();
     rows.observations.borrow_mut().clear();
+    rows.host_rows.borrow_mut().clear();
     rows.hosts.borrow_mut().clear();
     rows.changed();
     ui.set_filter_query("".into());
@@ -482,16 +525,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .to_string()
             .into(),
     );
-    let rows = Rc::new(Rows {
-        observations: RefCell::new(HashMap::new()),
-        hosts: RefCell::new(HashMap::new()),
-        table: RefCell::new(Table::new(0)),
-        keys: RefCell::new(HashMap::new()),
-        notify: ModelNotify::default(),
-        summary_dirty: Cell::new(true),
-        simulation: Cell::new(false),
-        archived: Cell::new(false),
-    });
+    let rows = Rc::new(Rows::default());
     let history = Rc::new(RefCell::new(Vec::<studio_store::SavedScan>::new()));
     let history_edit = Rc::new(RefCell::new(None::<studio_store::SavedScan>));
     let profiles = Rc::new(RefCell::new(Vec::<studio_store::SavedProfile>::new()));
@@ -1474,16 +1508,7 @@ mod tests {
     }
     #[test]
     fn export_uses_filtered_sorted_view_and_never_leaks_hidden_port_details() {
-        let rows = Rows {
-            observations: RefCell::new(HashMap::new()),
-            hosts: RefCell::new(HashMap::new()),
-            table: RefCell::new(Table::new(0)),
-            keys: RefCell::new(HashMap::new()),
-            notify: ModelNotify::default(),
-            summary_dirty: Cell::new(true),
-            simulation: Cell::new(false),
-            archived: Cell::new(false),
-        };
+        let rows = Rows::default();
         rows.add(
             [("198.18.0.2", 80), ("198.18.0.2", 443), ("198.18.0.10", 80)]
                 .into_iter()
@@ -1525,7 +1550,12 @@ mod tests {
         assert_eq!(snapshot[1].hostname, Some("fixture.local".into()));
         let json = studio_inspection::json(&snapshot).unwrap();
         assert!(!json.contains("secret-hidden-port"));
-        assert!(!json.contains("443"));
+        let export: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let exported_rows = export["rows"].as_array().unwrap();
+        assert_eq!(exported_rows.len(), 2);
+        assert!(exported_rows.iter().all(|row| row["port"] == 80));
+        assert!(exported_rows[0]["inspection"].is_null());
+        assert_eq!(exported_rows[1]["inspection"]["port"], 80);
         assert!(snapshot.iter().all(|r| r.discovered_at.is_none()));
         let coverage = studio_inspection::ExportCoverage {
             original_job: studio_inspection::ExportJob {

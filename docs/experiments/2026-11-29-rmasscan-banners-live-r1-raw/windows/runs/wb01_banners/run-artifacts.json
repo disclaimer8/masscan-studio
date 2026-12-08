@@ -1,0 +1,10 @@
+{
+  "files": {
+    "guest-runner.json": "fefaa248640578028238fcf29256586d314a8fd364ab70dae53062ac1c6469f7",
+    "guest-verify-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "guest-verify-stdout.txt": "7be50c54944b6cc42d6f37025edc249780131387ed1c34b0ba25bd005f59fc0a",
+    "guest-verify.json": "7be50c54944b6cc42d6f37025edc249780131387ed1c34b0ba25bd005f59fc0a",
+    "runner-argv.json": "2a6442a03f6e18f97dcea8fecc19c38b3e5f7e232400fb66d3dfc95eda6827de"
+  },
+  "invocation_nonce": "r9593d697a5451f4792c5a6a23344d139-ca0587f729f00dff"
+}

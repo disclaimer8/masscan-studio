@@ -1,0 +1,19 @@
+{
+  "argv_file": "runner-argv.json",
+  "capture_started_utc": 1796039432.860319,
+  "capture_stopped_utc": 1796039506.619322,
+  "end_marker_seen": true,
+  "exe_sha256": "09081250fd1bf2d067e1e0810a59e90f2ebcdf2e81be078b78c8d2030f0455d6",
+  "guest_exit": 0,
+  "guest_finished_utc": 1796039466.05991,
+  "guest_ssh_rc": 0,
+  "guest_started_utc": 1796039439.809862,
+  "guest_times": {
+    "finished_utc": 1796039464.828,
+    "started_utc": 1796039449.232
+  },
+  "guest_verify_exit": 0,
+  "invocation_nonce": "r9593d697a5451f4792c5a6a23344d139-ca0587f729f00dff",
+  "kind": "banners",
+  "tag": "wb01_banners"
+}

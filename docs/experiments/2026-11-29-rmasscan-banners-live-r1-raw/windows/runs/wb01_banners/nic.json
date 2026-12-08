@@ -1,0 +1,25 @@
+{
+  "nic": "Ethernet 2",
+  "before": {
+    "utc": 1796039449.22,
+    "stats": {
+      "ReceivedUnicastPackets": 29,
+      "ReceivedMulticastPackets": 0,
+      "ReceivedBroadcastPackets": 1,
+      "ReceivedDiscardedPackets": 0,
+      "ReceivedPacketErrors": 0,
+      "SentUnicastPackets": 26
+    }
+  },
+  "after": {
+    "utc": 1796039464.827,
+    "stats": {
+      "ReceivedUnicastPackets": 49,
+      "ReceivedMulticastPackets": 0,
+      "ReceivedBroadcastPackets": 1,
+      "ReceivedDiscardedPackets": 0,
+      "ReceivedPacketErrors": 0,
+      "SentUnicastPackets": 50
+    }
+  }
+}

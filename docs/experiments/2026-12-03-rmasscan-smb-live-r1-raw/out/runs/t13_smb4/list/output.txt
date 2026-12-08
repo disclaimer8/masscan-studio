@@ -1,0 +1,18 @@
+#masscan
+open tcp 139 198.18.0.2 1796262523
+open tcp 445 198.18.0.5 1796262523
+open tcp 445 198.18.0.2 1796262523
+open tcp 445 198.18.0.3 1796262523
+open tcp 139 198.18.0.3 1796262523
+open tcp 139 198.18.0.4 1796262523
+open tcp 139 198.18.0.5 1796262523
+open tcp 445 198.18.0.4 1796262523
+banner tcp 445 198.18.0.3 1796262526 smb SMBv1  time=2014-01-12 22:08:34 TZ=+0  domain=WORKGROUP version=87.0.79 ntlm-ver=0 domain=WORKGROUP name=EPSON8831FE domain-dns= name-dns=EPSON8831FE os=EPSON Storage Server ver=NQ 6.2 domain=WORKGROUP
+banner tcp 139 198.18.0.4 1796262526 smb SMBv1  time=2014-01-12 22:08:34 TZ=+0  domain=WORKGROUP version=87.0.79 ntlm-ver=0 domain=WORKGROUP name=EPSON8831FE domain-dns= name-dns=EPSON8831FE os=EPSON Storage Server ver=NQ 6.2 domain=WORKGROUP
+banner tcp 445 198.18.0.2 1796262526 smb SMBv2  guid=12345678-9abc-def0-1122-334455667788 time=2014-01-12 22:08:34  boottime=2014-01-01 00:00:00  version=10.0.17763 ntlm-ver=15
+banner tcp 445 198.18.0.5 1796262526 smb SMBv2  guid=12345678-9abc-def0-1122-334455667788 time=2014-01-12 22:08:34  boottime=2014-01-01 00:00:00  version=10.0.17763 ntlm-ver=15
+banner tcp 139 198.18.0.3 1796262527 smb ERROR(Not listening on called name)
+banner tcp 445 198.18.0.4 1796262527 smb SMBv1  time=2018-06-12 09:43:58 TZ=+0  domain=S659C27D
+banner tcp 139 198.18.0.2 1796262527 smb SMBv1  time=2014-01-12 22:08:34 TZ=+0  domain=WORKGROUP version=87.0.79 ntlm-ver=0 domain=WORKGROUP name=EPSON8831FE domain-dns= name-dns=EPSON8831FE os=EPSON Storage Server ver=NQ 6.2 domain=WORKGROUP
+banner tcp 139 198.18.0.5 1796262527 smb SMBv1  time=2018-06-12 09:43:58 TZ=+0  domain=S659C27D
+# end

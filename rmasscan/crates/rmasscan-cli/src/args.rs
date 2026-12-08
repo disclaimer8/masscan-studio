@@ -9,7 +9,7 @@
 //! Опции вывода (`SET_output_*`, main-conf.c:1616–1806, `-o<буква>` :3401–3459) разбираются с семантикой C:
 //! `-o<буква> FILE` переводится в длинные опции до clap, повтор опции вывода побеждает последним (Р17), `--show`,
 //! `--noshow` и `--open` применяются в порядке командной строки. Отклонения от C: неизвестный `--output-format` -
-//! ошибка (Р6); redis и ротация отклоняются с причиной (Р1).
+//! ошибка (Р6); ротация отклоняется с причиной (Р1), redis поддержан (`out-redis.c`).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -18,27 +18,23 @@ use std::path::Path;
 
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser};
 use rmasscan_core::config::{
-    NicConfig, ScanConfig, apply_core_kv, is_boolean, is_integer, normalize_key, parse_mac,
-    parse_rate, parse_shard, parse_source_port,
+    NicConfig, NmapStub, ScanConfig, apply_core_kv, is_boolean, is_integer, nmap_stub,
+    normalize_key, parse_mac, parse_rate, parse_shard, parse_source_port,
 };
 use rmasscan_core::targets::{
-    TEMPL_ICMP_ECHO, TEMPL_SCTP, TEMPL_UDP, add_top_ports, parse_ports_with, range_parse_ipv4,
+    TEMPL_ICMP_ECHO, TEMPL_OPROTO_FIRST, TEMPL_SCTP, TEMPL_TCP, TEMPL_UDP, add_top_ports,
+    parse_ports_with, range_parse_ipv4,
 };
 
 use crate::conf::{FullConf, OutputConfPatch, apply_conf_key, banner_app, check_c_index};
-use crate::output::{Format, OutputOptions};
+use crate::output::{Format, OutputOptions, RedisDest};
 use crate::status::StatusMode;
 
 /// `--webxml` (main-conf.c:3033–3034).
 const NMAP_XSL: &str = "http://nmap.org/svn/docs/nmap.xsl";
 
 /// Допустимые значения `--output-format` в тексте отказа (Р6).
-const FORMAT_NAMES: &str =
-    "list, json, ndjson, grepable, xml, binary, hostonly, unicornscan, certs, interactive, none";
-
-/// Отказы Р1 с причиной.
-const REDIS_REFUSAL: &str =
-    "--output-format redis is not supported (rmasscan writes results only to a file or stdout)";
+const FORMAT_NAMES: &str = "list, json, ndjson, grepable, xml, binary, hostonly, unicornscan, certs, redis, interactive, none";
 
 // Опции v1. Значения, у которых в C своя грамматика (`--rate`, `--shard`,
 // MAC, `--source-port`), хранятся строками и разбираются функциями ядра.
@@ -108,8 +104,24 @@ pub struct Cli {
         help = "UDP ports to scan (same as -pU:PORTS)"
     )]
     pub udp_ports: Vec<String>,
-    // `-sS`, `-sU`, `-sZ` (main-conf.c:3524-3549) приходят из [`preprocess_args`] как `--rmasscan-scan=S|U|Z`.
-    #[arg(long = "rmasscan-scan", value_name = "S|U|Z", hide = true)]
+    // `--tcp-ports` (main-conf.c:2656-2662): порты TCP; сам по себе ставит `scan_type.tcp` для `--top-ports`.
+    #[arg(
+        long = "tcp-ports",
+        alias = "tcp-port",
+        value_name = "PORTS",
+        help = "TCP ports to scan (same as -pT:PORTS)"
+    )]
+    pub tcp_ports: Vec<String>,
+    // `--oprotos` (main-conf.c:2649-2655): номера прочих IP-протоколов и `scan_type.oproto`.
+    #[arg(
+        long = "oprotos",
+        alias = "oproto",
+        value_name = "PROTOS",
+        help = "Other IP protocol numbers to scan (same as -pO:PROTOS)"
+    )]
+    pub oprotos: Vec<String>,
+    // `-sS`, `-sU`, `-sZ`, `-sO` (main-conf.c:3524-3549) приходят из [`preprocess_args`] как `--rmasscan-scan=...`.
+    #[arg(long = "rmasscan-scan", value_name = "S|U|Z|O", hide = true)]
     pub scan_types: Vec<String>,
     // `--ping`, `--ping-sweep` (main-conf.c:2721-2729): добавляет `I:0`.
     #[arg(
@@ -152,6 +164,14 @@ pub struct Cli {
         help = "File with ranges to exclude, one per line, # starts a comment"
     )]
     pub excludefile: Vec<String>,
+    // main-conf.c:2698-2714: порты исключений; префикс по умолчанию от типа скана левее, как у `-p`.
+    #[arg(
+        long = "exclude-ports",
+        alias = "exclude-port",
+        value_name = "PORTS",
+        help = "Ports to exclude from the scan (repeatable)"
+    )]
+    pub exclude_ports: Vec<String>,
     #[arg(
         long,
         value_name = "N",
@@ -253,6 +273,68 @@ pub struct Cli {
         help = "IP time-to-live of the probes, 1-255 (default 255)"
     )]
     pub ttl: Option<String>,
+    // `SET_min_packet` (main-conf.c:1533-1543, таблица :2401): хранится и пишется в --echo; на пакеты не влияет,
+    // как в C.
+    #[arg(
+        long = "min-packet",
+        alias = "min-pkt",
+        value_name = "N",
+        help = "Minimum packet size (stored for --echo; no effect, as in masscan; default 60)"
+    )]
+    pub min_packet: Option<String>,
+    // main-conf.c:2770-2776: хранится без потребителя; >= 1460 отказывает.
+    #[arg(
+        long = "data-length",
+        value_name = "N",
+        help = "Bytes of random data to append (accepted and stored; no effect, as in masscan; must be < 1460)"
+    )]
+    pub data_length: Option<String>,
+    // main-conf.c:2768-2769: хранится без потребителя.
+    #[arg(
+        long,
+        value_name = "DIR",
+        help = "nmap data directory (accepted and stored; no effect, as in masscan)"
+    )]
+    pub datadir: Option<String>,
+    // `SET_randomize_hosts` (main-conf.c:1851-1860, F_BOOL :2374): no-op, порядок и так перемешивает BlackRock.
+    #[arg(
+        long = "randomize-hosts",
+        help = "Randomize the order of hosts (always on; accepted as a no-op, as in masscan)"
+    )]
+    pub randomize_hosts: bool,
+    // main-conf.c:3025-3027: тег 802.1Q адаптера; кадры с тегом порт не строит — живой скан отказывает в validate.
+    #[arg(
+        long,
+        alias = "adapter-vlan",
+        value_name = "ID",
+        help = "802.1Q VLAN id of the adapter (stored; a live scan with it is refused: tagged frames are not supported)"
+    )]
+    pub vlan: Option<String>,
+    // main-conf.c:2882-2884: бэкенда PF_RING нет; живой скан отказывает в validate текстом C.
+    #[arg(
+        long,
+        help = "Use PF_RING instead of libpcap (not supported: no PF_RING backend; a live scan is refused)"
+    )]
+    pub pfring: bool,
+    // main-conf.c:2967: в C действует только на Windows (sendqueue), который бэкенд Windows и так использует.
+    #[arg(
+        long,
+        alias = "sendqueue",
+        help = "Use the Windows send queue (already used on Windows; no effect elsewhere, as in masscan)"
+    )]
+    pub sendq: bool,
+    // `--debug if` (main-conf.c:2777-2780): значение следующим словом забирает препроцесс, как у
+    // `--banner1`; операция ставится только при значении `if`, прочее игнорируется, как у C.
+    #[arg(
+        long = "debug",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "",
+        action = clap::ArgAction::Append,
+        value_name = "WHAT",
+        help = "Debug operation: only 'if' (adapter self-test) is implemented, as in masscan"
+    )]
+    pub debug: Vec<String>,
     // Р9: `badsum` - singleton (main-conf.c:2758, :3074).
     #[arg(
         long,
@@ -409,6 +491,51 @@ pub struct Cli {
     pub iflist: bool,
     #[arg(long, conflicts_with_all = ["echo_all", "packet_trace"], help = "Print the configuration and exit")]
     pub echo: bool,
+    // `Operation_EchoCidr` (main.c:1808-1811): цели наибольшими CIDR-блоками, по одному на строку.
+    #[arg(
+        long = "echo-cidr",
+        conflicts_with_all = ["list", "echo", "echo_all", "offline", "iflist", "readscan", "packet_trace"],
+        help = "Print the targets as CIDR blocks and exit"
+    )]
+    pub echo_cidr: bool,
+    // `Operation_ReadRange` (main.c:1760-1762, main-readrange.c): нормализованные диапазоны целей построчно.
+    #[arg(
+        long = "readrange",
+        alias = "readranges",
+        conflicts_with_all = ["list", "echo", "echo_all", "echo_cidr", "offline", "iflist", "readscan", "packet_trace"],
+        help = "Print the normalized target ranges and exit"
+    )]
+    pub readrange: bool,
+    // `Operation_Selftest` (main.c:1816-1862): регрессионные проверки ядра, `regression test: success!`.
+    #[arg(
+        long = "selftest",
+        aliases = ["self-test", "regress"],
+        conflicts_with_all = ["list", "echo", "echo_all", "echo_cidr", "readrange", "offline", "iflist", "readscan", "packet_trace"],
+        help = "Run the built-in regression checks and exit (alias: --regress)"
+    )]
+    pub selftest: bool,
+    // `Operation_Benchmark` (main.c:1790-1795): замеры blackrock-1, blackrock-2 и smack, exit 1 у C.
+    #[arg(
+        long = "benchmark",
+        conflicts_with_all = ["list", "echo", "echo_all", "echo_cidr", "readrange", "selftest", "offline", "iflist", "readscan", "packet_trace"],
+        help = "Benchmark BlackRock (1 and 2) and smack and exit (with status 1, as in masscan)"
+    )]
+    pub benchmark: bool,
+    // `--nmap` (main-conf.c:2868-2871): справка в стиле nmap в stdout и exit 1, как у C.
+    #[arg(
+        long = "nmap",
+        help = "Print the nmap-style help and exit (with status 1, as in masscan)"
+    )]
+    pub nmap: bool,
+    // `--banner1 FILE` (main-conf.c:2760-2762): C выполняет `banner1_test` прямо при разборе и выходит с
+    // кодом 1; значение следующим словом как есть забирает [`preprocess_args`], первое вхождение решает.
+    #[arg(
+        long = "banner1",
+        value_name = "FILE",
+        action = clap::ArgAction::Append,
+        help = "Read a pcap file through the banner1 test harness and exit (with status 1, as in masscan)"
+    )]
+    pub banner1: Vec<String>,
     #[arg(
         long = "echo-all",
         conflicts_with = "packet_trace",
@@ -451,6 +578,19 @@ pub struct Cli {
         help = "Report banners: UDP replies (dns-ver, ntp, nbtstat, snmp, isakmp, coap, memcached, zeroaccess and raw) and TCP connections through a user-mode TCP stack (http, ftp, smtp, pop3, imap4, ssh, telnet, vnc, rdp, memcached, minecraft; alias: --banner)"
     )]
     pub banners: Vec<String>,
+    // `debug-tcp`/`tcp-debug` (`F_BOOL`, `SET_debug_tcp`, main-conf.c:2348-2357, :2425): строки `LOGtcb`
+    // стека TCP в stderr; применяется по порядку argv вместе с баннерами ([`Cli::banner_steps`]).
+    #[arg(
+        long = "debug-tcp",
+        alias = "tcp-debug",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "",
+        action = clap::ArgAction::Append,
+        value_name = "BOOL",
+        help = "Print TCP stack debug lines (LOGtcb) to stderr (alias: --tcp-debug)"
+    )]
+    pub debug_tcp: Vec<String>,
     // `nobanners`/`nobanner` (`F_BOOL`, `src/main-conf.c:1546-1554`, :2379): `is_banners = !parseBoolean(value)`.
     #[arg(
         long = "nobanners",
@@ -619,9 +759,22 @@ pub struct Cli {
         value_name = "FORMAT",
         value_parser = output_format_value,
         overrides_with = "output_format",
-        help = "list, json, ndjson, grepable, xml, binary, hostonly, unicornscan, certs, interactive or none"
+        help = "list, json, ndjson, grepable, xml, binary, hostonly, unicornscan, certs, redis, interactive or none"
     )]
     pub output_format: Option<String>,
+    // main-conf.c:2891-2922: ставит формат redis и имя файла `<redis>`; порт по умолчанию 6379.
+    #[arg(
+        long,
+        value_name = "IP[:PORT]",
+        help = "Send the results to this Redis server as SADD commands (sets the redis output format)"
+    )]
+    pub redis: Option<String>,
+    #[arg(
+        long = "redis-pwd",
+        value_name = "PASSWORD",
+        help = "Redis AUTH password"
+    )]
+    pub redis_pwd: Option<String>,
     // main-conf.c:1643–1657: без формата значит XML.
     #[arg(
         long = "output-filename",
@@ -687,6 +840,13 @@ pub struct Cli {
         help = "Print the Discovered lines on stdout also with a file format"
     )]
     pub interactive: bool,
+    // main-conf.c:2888-2890: ставит `output.is_reason`, который в C никто не читает и эхо не печатает:
+    // принимается без эффекта, как в C (причины в записях rmasscan пишет всегда).
+    #[arg(
+        long,
+        help = "Accepted as a no-op, as in masscan (its is_reason flag has no reader)"
+    )]
+    pub reason: bool,
     #[arg(
         long,
         overrides_with_all = ["interactive", "nointeractive"],
@@ -784,6 +944,12 @@ pub struct Cli {
     /// Строки stderr, которые C печатает по ходу разбора argv и продолжает ([`preprocess_args_with_notes`]).
     #[arg(skip)]
     notes: Vec<String>,
+    /// Позиция clap первого `--banner1`: C выполняет его и `--nmap` прямо при разборе, решает левейший.
+    #[arg(skip)]
+    banner1_pos: Option<usize>,
+    /// Позиция clap первого `--nmap` (пара к `banner1_pos`).
+    #[arg(skip)]
+    nmap_pos: Option<usize>,
 }
 
 /// Один шаг опций баннеров в порядке argv: обычный ключ ядра или опция, чей смысл читается из набранного
@@ -803,6 +969,9 @@ enum PortEvent {
     Scan(char),
     Ports(String),
     UdpPorts(String),
+    TcpPorts(String),
+    OprotoPorts(String),
+    ExcludePorts(String),
 }
 
 /// Префикс по умолчанию для портов без префикса (main-conf.c:2670–2674): UDP важнее SCTP, иначе TCP (`0`).
@@ -818,7 +987,7 @@ fn port_default(udp: bool, sctp: bool) -> u32 {
 
 /// Идентификаторы clap опций, которые кладутся в `ScanConfig` позиционно (ключи правее `--resume` переопределяют
 /// файл, ключи левее переопределяются им, `masscan_set_parameter` вызывается в порядке argv).
-const POSITIONAL_KEYS: [&str; 29] = [
+const POSITIONAL_KEYS: [&str; 36] = [
     "pcap",
     "nmap_payloads",
     "pcap_payloads",
@@ -842,6 +1011,13 @@ const POSITIONAL_KEYS: [&str; 29] = [
     "source_port",
     "interface",
     "ttl",
+    "min_packet",
+    "data_length",
+    "datadir",
+    "vlan",
+    "pfring",
+    "sendq",
+    "debug",
     "badsum",
     "noreset",
     "tcp_mss",
@@ -852,7 +1028,8 @@ const POSITIONAL_KEYS: [&str; 29] = [
 
 /// Опции баннеров: идентификатор clap и ключ `masscan_set_parameter` (`src/main-conf.c:2377-2403`,
 /// `connection-timeout` старого стиля `:2765-2767`).
-const BANNER_KEYS: [(&str, &str); 18] = [
+const BANNER_KEYS: [(&str, &str); 19] = [
+    ("debug_tcp", "debug-tcp"),
     ("banners", "banners"),
     ("nobanners", "nobanners"),
     ("rawudp", "rawudp"),
@@ -903,7 +1080,7 @@ struct FileMarker {
 const OUTPUT_GROUPS: [(&str, &[&str]); 6] = [
     // Только `--output-format` ставит формат безусловно; имя файла и таблица стилей лишь подставляют XML
     // при формате 0 (main-conf.c:1643, 2100), `--no-stylesheet` формат не трогает (:2983).
-    ("format", &["output_format"]),
+    ("format", &["output_format", "redis"]),
     ("filename", &["output_filename"]),
     ("append", &["append_output"]),
     ("flush", &["output_flush"]),
@@ -992,8 +1169,8 @@ fn dash_o_format(arg: &str) -> Result<&'static str, String> {
         Some(b'B') => Ok("binary"),
         Some(b'H') => Ok("hostonly"),
         Some(b'U') => Ok("unicornscan"),
-        // `-oR` это redis (Р1).
-        Some(b'A' | b'N' | b'S' | b'R') => Err(format!("nmap({arg}): unsupported output format")),
+        Some(b'R') => Ok("redis"),
+        Some(b'A' | b'N' | b'S') => Err(format!("nmap({arg}): unsupported output format")),
         _ => Err(format!("nmap({arg}): unknown output format")),
     }
 }
@@ -1055,6 +1232,31 @@ where
             continue;
         }
         let a = equals_option(&raw)?.unwrap_or(raw);
+        // nmap-заглушки старого стиля (`nmap_stub`, `src/main-conf.c:2781-3024`): отказ это текст C как есть
+        // (exit 1), предупреждение уходит в `notes` и разбор продолжается, молчаливый ключ просто исчезает.
+        // Имя в тексте набранное, значение не-singleton берётся из следующего слова, как у C (:3293); без
+        // следующего слова C печатает `<имя>: empty parameter` и прекращает разбор (:3300-3303), здесь та же
+        // строка уходит в `notes` без предупреждения ключа.
+        if let Some(rest) = a.strip_prefix("--") {
+            let (typed, inline) = match rest.find('=').or_else(|| rest.find(':')) {
+                Some(i) => (&rest[..i], true),
+                None => (rest, false),
+            };
+            if let Some(stub) = nmap_stub(&normalize_key(typed)) {
+                match stub {
+                    NmapStub::Refuse(text) => return Err(format!("nmap({typed}): {text}")),
+                    NmapStub::Warn { text, takes_value } => {
+                        if takes_value && !inline && it.next().is_none() {
+                            notes.push(format!("{typed}: empty parameter"));
+                        } else {
+                            notes.push(format!("nmap({typed}): {text}"));
+                        }
+                        continue;
+                    }
+                    NmapStub::Silent => continue,
+                }
+            }
+        }
         // Свободный текст семи `--http-*` (`src/main-conf.c:3286-3294`: `value = argv[++i]`): следующее слово это
         // значение, с чего бы оно ни начиналось, как у типизированных опций баннеров выше. Слово с `-` clap принял бы за
         // опцию, поэтому оно уходит формой `--имя=значение`, которую clap читает как есть (финальное ревью, M2).
@@ -1062,6 +1264,24 @@ where
             && let Some(v) = it.next_if(|v| v.starts_with('-'))
         {
             out.push(format!("{a}={v}"));
+            continue;
+        }
+        // `--banner1 FILE` (`main-conf.c:2760-2762`, значение по `:3286-3294`): следующее слово это имя
+        // файла как есть, даже с `-`; без него `<имя>: empty parameter` (`:3300-3303`, имя здесь
+        // каноническое после `EQUALS`). Форма `--banner1=…` сюда не попадает.
+        if a == "--banner1" {
+            let v = it
+                .next()
+                .ok_or_else(|| "banner1: empty parameter".to_string())?;
+            out.push(format!("--banner1={v}"));
+            continue;
+        }
+        // `--debug if` (`main-conf.c:2777-2780`): то же взятие значения следующим словом как есть.
+        if a == "--debug" {
+            let v = it
+                .next()
+                .ok_or_else(|| "debug: empty parameter".to_string())?;
+            out.push(format!("--debug={v}"));
             continue;
         }
         if let Some((name, inline)) = numable_split(&a) {
@@ -1090,22 +1310,134 @@ where
         } else if a.starts_with("-6") {
             // main-conf.c:3321-3324 (`case '6'` on `argv[i][1]`): "Silently ignore this: IPv6 features enabled
             // all the time". Тоже для `-6x`: C смотрит только вторую букву.
-        } else if a == "-sL" {
-            out.push("--list".into());
-        } else if let Some(t @ ("S" | "U" | "Z")) = a.strip_prefix("-s") {
-            // main-conf.c:3524-3549: `-sS`, `-sU`, `-sZ` (ровно одна буква) выбирают типы скана.
-            out.push(format!("--rmasscan-scan={t}"));
+        } else if let Some(rest) = a.strip_prefix("-s") {
+            // main-conf.c:3499-3559: ровно одна нецифровая буква после `-s`, иначе `unknown parameter`. Отказы и
+            // предупреждение `-sT` это тексты C как есть; `-sY` у C молча ничего не делает (:3546-3547).
+            let mut letters = rest.chars();
+            match (letters.next(), letters.next()) {
+                (Some('L'), None) => out.push("--list".into()),
+                (Some(t @ ('S' | 'U' | 'Z' | 'O')), None) => {
+                    out.push(format!("--rmasscan-scan={t}"))
+                }
+                (Some('T'), None) => {
+                    notes.push(format!(
+                        "nmap({a}): connect() is too synchronous for cool kids"
+                    ));
+                    notes.push("WARNING: doing SYN scan (-sS) anyway, ignoring (-sT)".into());
+                }
+                (Some('Y'), None) => {}
+                (Some(c), None) if !c.is_ascii_digit() => {
+                    let text = match c {
+                        'A' => "ACK scan not yet supported",
+                        'C' => "unsupported",
+                        'F' => "FIN scan not yet supported",
+                        'I' => "Zombie scans will never be supported",
+                        'M' => "Maimon scan not yet supported",
+                        'n' => "ping-sweeps not yet supported",
+                        'N' => "NULL scan not yet supported",
+                        'V' => "unlikely this will be supported",
+                        'W' => "Windows scan not yet supported",
+                        'X' => "Xmas scan not yet supported",
+                        _ => "unsupported option",
+                    };
+                    return Err(format!("nmap({a}): {text}"));
+                }
+                _ => return Err(format!("{a}: unknown parameter")),
+            }
         } else if a == "-iL" {
             // main-conf.c:3375-3377: nmap-стиль `-iL FILE` это `includefile`; clap прочёл бы его как `-i L`.
             out.push("--includefile".into());
+        } else if a == "-iR" {
+            // main-conf.c:3378-3382: `-iR` это `include 0.0.0.0/0`.
+            out.push("0.0.0.0/0".into());
+        } else if let Some(rest) = a.strip_prefix("-i") {
+            // main-conf.c:3371-3395: `-i` с одной нецифровой буквой кроме L/R это отказ nmap, иначе `adapter`
+            // склеенно или следующим словом (у нас `--interface`); голое `-i` берёт следующее слово.
+            let mut letters = rest.chars();
+            if matches!(letters.next(), Some(c) if !c.is_ascii_digit()) && letters.next().is_none()
+            {
+                return Err(format!("nmap({a}): unsupported option"));
+            }
+            let v = if rest.is_empty() {
+                it.next().ok_or_else(|| format!("{a}: empty parameter"))?
+            } else {
+                rest.to_string()
+            };
+            out.push(format!("--interface={v}"));
+        } else if a == "-W" {
+            // main-conf.c:3578-3580: `Operation_List_Adapters`, и C на этом прекращает разбор `argv`; здесь
+            // `--iflist` обычная операция, остальные аргументы разбираются и конфликтуют как у `--iflist`.
+            out.push("--iflist".into());
+        } else if let Some(v) = a.strip_prefix("-g") {
+            // main-conf.c:3360-3366: `-g<port>` или `-g <port>` это `adapter-port` (у нас `--source-port`).
+            let v = if v.is_empty() {
+                it.next().ok_or_else(|| format!("{a}: empty parameter"))?
+            } else {
+                v.to_string()
+            };
+            out.push(format!("--source-port={v}"));
+        } else if let Some(v) = a.strip_prefix("-S") {
+            // main-conf.c:3561-3567: `-S<ip>` или `-S <ip>` это `adapter-ip`.
+            let v = if v.is_empty() {
+                it.next().ok_or_else(|| format!("{a}: empty parameter"))?
+            } else {
+                v.to_string()
+            };
+            out.push(format!("--adapter-ip={v}"));
         } else if a.starts_with("-o") {
             let format = dash_o_format(&a)?;
+            if format == "redis" {
+                // main-conf.c:3425-3429: следующее слово без `-` это адрес redis, а не файл; без него адрес
+                // остаётся 0.0.0.0:0 и connect падает при открытии, как у C.
+                out.push("--output-format=redis".into());
+                if let Some(addr) = it.next_if(|f| !(f.starts_with('-') && f.len() > 1)) {
+                    out.push(format!("--redis={addr}"));
+                }
+                continue;
+            }
             let file = it
                 .next()
                 .filter(|f| !(f.starts_with('-') && f.len() > 1))
                 .ok_or_else(|| "missing output filename".to_string())?;
             out.push(format!("--output-format={format}"));
             out.push(format!("--output-filename={file}"));
+        } else if a.starts_with("-A") {
+            // main-conf.c:3326-3328: переключатель смотрит только вторую букву, текст с токеном целиком.
+            return Err(format!(
+                "nmap({a}): unsupported: this tool only does SYN scan"
+            ));
+        } else if a.starts_with("-b") {
+            return Err(format!(
+                "nmap({a}): FTP bounce scans will never be supported"
+            ));
+        } else if a.starts_with("-f") {
+            return Err(format!("nmap({a}): fragmentation not yet supported"));
+        } else if a.starts_with("-F") {
+            return Err(format!("nmap({a}): unsupported, no slow/fast mode"));
+        } else if a.starts_with("-O") {
+            return Err(format!(
+                "nmap({a}): unsupported, OS detection is too complex"
+            ));
+        } else if a.starts_with("-P") {
+            // main-conf.c:3476-3486: `-Pn` молча (мы и так не пингуем), остальное `unsupported option`.
+            if !a.starts_with("-Pn") {
+                return Err(format!("nmap({a}): unsupported option, maybe in future"));
+            }
+        } else if a.starts_with("-r") {
+            return Err(format!(
+                "nmap({a}): wat? randomization is our raison d'etre!! rethink prease"
+            ));
+        } else if a.starts_with("-R") {
+            return Err(format!(
+                "nmap({a}): unsupported. This code will never do DNS lookups."
+            ));
+        } else if a.starts_with("-T") {
+            return Err(format!(
+                "nmap({a}): unsupported, we do timing WAY different than nmap"
+            ));
+        } else if a.starts_with("-n") || a.starts_with("-v") || a.starts_with("-d") {
+            // main-conf.c:3397-3400 (`-n`: DNS не делается никогда), :3336-3342 и :3568-3574 (`-d`/`-v`: только
+            // уровень лога C, на конфигурацию не влияет). Все три молча исчезают.
         } else {
             out.push(a);
         }
@@ -1128,7 +1460,7 @@ const HTTP_FREE_TEXT: [&str; 7] = [
 /// Таблица `EQUALS` (`src/main-conf.c:833-849`): ключ [`normalize_key`] каждого длинного имени и синонима clap (вместе
 /// с `--help` и `--version`) и длинное имя его опции. Внутренние опции `--rmasscan-…`, которые пишет сам
 /// [`preprocess_args`], в неё не входят: скрытая опция, которую пользователь набирать не должен, обязана начинаться с
-/// `rmasscan-`. Совпадение двух имён после нормализации одно, `nocapture`/`no-capture`, и это одна опция (как у C,
+/// `rmasscan-`. Совпадения имён после нормализации два — `nocapture`/`no-capture` и `selftest`/`self-test`, оба одна опция (как у C,
 /// `:2403`); тест `equals_table_has_one_option_per_key` держит это для всей таблицы.
 struct EqualsTable(HashMap<String, String>);
 
@@ -1212,7 +1544,7 @@ pub fn clap_exit_code(kind: clap::error::ErrorKind) -> u8 {
 }
 
 /// Ключи, которые C хранит в `nic[i]` (`masscan_set_parameter`, main-conf.c:2470-2641), в нормализованном виде.
-const NIC_KEYS: [&str; 27] = [
+const NIC_KEYS: [&str; 29] = [
     "adapter",
     "if",
     "interface",
@@ -1240,6 +1572,8 @@ const NIC_KEYS: [&str; 27] = [
     "routermacipv6",
     "routeripv6",
     "routerip",
+    "vlan",
+    "adaptervlan",
 ];
 
 /// `--имя[i]`, `--имя[i]=v` или `--имя[i]:v` для ключа массива адаптеров: имя с индексом и встроенное значение.
@@ -1453,12 +1787,47 @@ fn parse_format(name: &str) -> Result<Format, String> {
         "hostonly" => Format::Hostonly,
         // `main-conf.c:1701`: буквы `-o` у certs нет; баннеры печатаются PEM в stdout (`src/out-certs.c`).
         "certs" => Format::Certs,
-        "redis" => return Err(REDIS_REFUSAL.into()),
+        "redis" => Format::Redis,
         other => {
             return Err(format!(
                 "FAIL: unknown output-format: {other}\n  hint: {FORMAT_NAMES}"
             ));
         }
+    })
+}
+
+/// Значение `--redis IP[:PORT]` (main-conf.c:2891-2916): один адрес IPv4 (`range_parse_ipv4`, диапазон это
+/// ошибка), затем пробелы и `:порт` цифрой (`strtoul` базы 0, по умолчанию 6379; хвост после цифр C игнорирует,
+/// как и `:` без цифры). Тексты отказов C дословно (у IP два пробела после `FAIL:`).
+pub(crate) fn parse_redis_dest(value: &str) -> Result<RedisDest, String> {
+    let (ip_part, port_part) = match value.split_once(':') {
+        Some((ip, port)) => (ip.trim_end(), Some(port)),
+        None => (value, None),
+    };
+    let range = range_parse_ipv4(ip_part)
+        .ok()
+        .filter(|r| r.begin == r.end && r.begin != 0)
+        .ok_or_else(|| format!("FAIL:  bad redis IP address: {value}"))?;
+    let mut port: u32 = 6379;
+    if let Some(p) = port_part.filter(|p| p.as_bytes().first().is_some_and(u8::is_ascii_digit)) {
+        // `strtoul(..., 0)`: `0x` это hex, ведущий `0` — восьмеричное, дальше мусор игнорируется.
+        port = if let Some(hex) = p.strip_prefix("0x").or_else(|| p.strip_prefix("0X")) {
+            let d: String = hex.chars().take_while(char::is_ascii_hexdigit).collect();
+            u32::from_str_radix(&d, 16).unwrap_or(u32::MAX)
+        } else if p.len() > 1 && p.starts_with('0') {
+            let d: String = p.chars().take_while(|c| ('0'..='7').contains(c)).collect();
+            u32::from_str_radix(&d, 8).unwrap_or(u32::MAX)
+        } else {
+            let d: String = p.chars().take_while(char::is_ascii_digit).collect();
+            d.parse::<u32>().unwrap_or(u32::MAX)
+        };
+        if port == 0 || port > 65535 {
+            return Err(format!("FAIL: bad redis port: {p}"));
+        }
+    }
+    Ok(RedisDest {
+        addr: std::net::SocketAddrV4::new(range.begin.into(), port as u16),
+        password: None,
     })
 }
 
@@ -1500,6 +1869,8 @@ impl Cli {
             .map_err(from_clap)?;
         let mut cli = Cli::from_arg_matches(&m).map_err(ParseError::Clap)?;
         cli.notes = notes;
+        cli.banner1_pos = m.indices_of("banner1").and_then(|mut i| i.next());
+        cli.nmap_pos = m.indices_of("nmap").and_then(|mut i| i.next());
         // `src/main-conf.c:2688-2696`: неизвестное имя это выход с кодом 1 прямо при разборе.
         for name in &cli.banner_types {
             banner_app(name).map_err(ParseError::Masscan)?;
@@ -1534,6 +1905,9 @@ impl Cli {
                 (|s: String| PortEvent::Ports(s)) as fn(String) -> PortEvent,
             ),
             ("udp_ports", |s| PortEvent::UdpPorts(s)),
+            ("tcp_ports", |s| PortEvent::TcpPorts(s)),
+            ("oprotos", |s| PortEvent::OprotoPorts(s)),
+            ("exclude_ports", |s| PortEvent::ExcludePorts(s)),
             ("scan_types", |s| {
                 PortEvent::Scan(s.chars().next().unwrap_or('S'))
             }),
@@ -1598,6 +1972,17 @@ impl Cli {
         &self.notes
     }
 
+    /// Позиция clap первого `--banner1` в argv; пара [`Cli::nmap_first_pos`] решает порядок двух
+    /// операций, которые C выполняет прямо при разборе.
+    pub fn banner1_first_pos(&self) -> Option<usize> {
+        self.banner1_pos
+    }
+
+    /// Позиция clap первого `--nmap` в argv.
+    pub fn nmap_first_pos(&self) -> Option<usize> {
+        self.nmap_pos
+    }
+
     /// Задана ли хоть одна опция вывода или статуса (Р19: они допустимы только со сканом и `--readscan`).
     pub fn output_flags_given(&self) -> bool {
         self.output_format.is_some()
@@ -1660,14 +2045,34 @@ impl Cli {
             ));
         }
         let stylesheet = self.style.clone();
-        let format = match &self.output_format {
+        let mut format = match &self.output_format {
             Some(f) => parse_format(f)?,
             None if self.output_filename.is_some() || self.style_sets_xml => Format::Xml,
             None => Format::Default,
         };
+        // `--redis` (main-conf.c:2891-2922) разбирается всегда (ошибка адреса фатальна, как у C), а формат и
+        // имя `<redis>` ставит, только если `--output-format` не задан явно: у C ключи идут по позиции argv и
+        // последний побеждает; здесь позиции формата и redis не сравниваются.
+        let redis = match &self.redis {
+            Some(v) => {
+                let mut d = parse_redis_dest(v)?;
+                d.password.clone_from(&self.redis_pwd);
+                Some(d)
+            }
+            None => None,
+        };
+        if redis.is_some() && self.output_format.is_none() {
+            format = Format::Redis;
+        }
+        let filename = if format == Format::Redis && self.output_filename.is_none() {
+            Some("<redis>".to_string())
+        } else {
+            self.output_filename.clone()
+        };
         let mut o = OutputOptions {
             format,
-            filename: self.output_filename.clone(),
+            filename,
+            redis,
             append: self.append_output.last().is_some_and(|v| parse_boolean(v)),
             flush: self.output_flush.last().is_some_and(|v| parse_boolean(v)),
             interactive: self.interactive,
@@ -1717,10 +2122,23 @@ impl Cli {
             if self.in_segment("ndjson_status", seg) {
                 full.ndjson_status = self.ndjson_status_flag();
             }
+            // Первый `--banner1` сегмента ставится до файла сегмента: в общем порядке argv и файлов
+            // решает первое вхождение (C выполняет его на месте, main-conf.c:2760-2762).
+            if full.banner1.is_none()
+                && let Some(pos) = self.banner1_pos
+                && self.segment_of(pos) == seg
+                && let Some(v) = self.banner1.first()
+            {
+                full.banner1 = Some(v.clone());
+                full.banner1_pos = Some(pos);
+            }
             if let Some(mk) = self.markers.get(seg) {
                 full.output.touched.clear();
                 full.port_default = self.port_default_at(mk.pos);
                 apply_conf_key(mk.kind, &mk.path, &mut full, &mut loader, 0, None)?;
+                if full.banner1.is_some() && full.banner1_pos.is_none() {
+                    full.banner1_pos = Some(mk.pos);
+                }
                 for group in std::mem::take(&mut full.output.touched) {
                     full.output.file_pos.insert(group, mk.pos);
                 }
@@ -1750,7 +2168,13 @@ impl Cli {
         for (_, ev) in self.port_events.iter().take_while(|(p, _)| *p < pos) {
             match ev {
                 PortEvent::Scan('U') | PortEvent::UdpPorts(_) => udp = true,
-                PortEvent::Scan('S') | PortEvent::Ports(_) => {}
+                // `scan_type.tcp`/`oproto` (main-conf.c:2649-2662) префикс по умолчанию не меняют: его дают только
+                // UDP и SCTP (:2670-2674); `--exclude-ports` сам префикс берёт отсюда же (:2702-2705).
+                PortEvent::Scan('S' | 'O')
+                | PortEvent::Ports(_)
+                | PortEvent::TcpPorts(_)
+                | PortEvent::OprotoPorts(_)
+                | PortEvent::ExcludePorts(_) => {}
                 PortEvent::Scan(_) => sctp = true,
             }
         }
@@ -1764,7 +2188,7 @@ impl Cli {
         let (mut udp, mut sctp) = (false, false);
         for (_, ev) in &self.port_events {
             match ev {
-                PortEvent::Scan('S') => {}
+                PortEvent::Scan('S' | 'O') => {}
                 PortEvent::Scan('U') => udp = true,
                 PortEvent::Scan(_) => sctp = true,
                 PortEvent::Ports(p) => {
@@ -1775,6 +2199,21 @@ impl Cli {
                     udp = true;
                     parse_ports_with(cfg.targets.ports_mut(), p, TEMPL_UDP)
                         .map_err(|e| format!("bad --udp-ports {p:?}: {e}"))?;
+                }
+                // main-conf.c:2656-2662: фиксированный TCP; `scan_type.tcp` учитывает `apply_top_ports`.
+                PortEvent::TcpPorts(p) => {
+                    parse_ports_with(cfg.targets.ports_mut(), p, TEMPL_TCP)
+                        .map_err(|e| format!("bad --tcp-ports {p:?}: {e}"))?;
+                }
+                // main-conf.c:2649-2655: номера IP-протоколов со сдвигом `Templ_Oproto_first`.
+                PortEvent::OprotoPorts(p) => {
+                    parse_ports_with(cfg.targets.ports_mut(), p, TEMPL_OPROTO_FIRST)
+                        .map_err(|e| format!("bad --oprotos {p:?}: {e}"))?;
+                }
+                // main-conf.c:2698-2714: в `exclude`, префикс по умолчанию от типов левее, как у `-p`.
+                PortEvent::ExcludePorts(p) => {
+                    parse_ports_with(cfg.excludes.ports_mut(), p, port_default(udp, sctp))
+                        .map_err(|e| format!("bad --exclude-ports {p:?}: {e}"))?;
                 }
             }
         }
@@ -1793,19 +2232,20 @@ impl Cli {
     /// Таблицы `--top-ports` в конце разбора по итоговым типам скана (main-conf.c:3609-3619), то есть после всех
     /// файлов конфигурации: ARP-скан, заданный файлом (`arpscan =`), тоже снимает TCP по умолчанию.
     fn apply_top_ports(&self, cfg: &mut ScanConfig) -> Result<(), String> {
-        let (mut tcp, mut udp, mut sctp) = (false, false, false);
+        let (mut tcp, mut udp, mut sctp, mut oproto) = (false, false, false, false);
         for (_, ev) in &self.port_events {
             match ev {
-                PortEvent::Scan('S') => tcp = true,
+                PortEvent::Scan('S') | PortEvent::TcpPorts(_) => tcp = true,
                 PortEvent::Scan('U') | PortEvent::UdpPorts(_) => udp = true,
+                PortEvent::Scan('O') | PortEvent::OprotoPorts(_) => oproto = true,
                 PortEvent::Scan(_) => sctp = true,
-                PortEvent::Ports(_) => {}
+                PortEvent::Ports(_) | PortEvent::ExcludePorts(_) => {}
             }
         }
         // main-conf.c:3609-3612: без UDP, SCTP, ping, ARP и oproto по умолчанию TCP. `scan_type.arp` ставит только
-        // `SET_arpscan` (`--arp`, `--arpscan`, `arpscan =` в файле; `cfg.arpscan`), не `-pI:2`. oproto у rmasscan не
-        // задаётся ничем: нет ни `-sO`, ни ключа `oprotos` (main-conf.c:2649-2655, :3524), а `-pO:` его у C не ставит.
-        if !udp && !sctp && !self.ping && !cfg.arpscan {
+        // `SET_arpscan` (`--arp`, `--arpscan`, `arpscan =` в файле; `cfg.arpscan`), не `-pI:2`. `scan_type.oproto`
+        // ставит `--oprotos` (:2649-2655) или `-sO` (:3524-3526), но не `-pO:`.
+        if !udp && !sctp && !self.ping && !cfg.arpscan && !oproto {
             tcp = true;
         }
         if let Some(v) = self.top_ports.last() {
@@ -1944,6 +2384,38 @@ impl Cli {
             && let Some(t) = &self.ttl
         {
             apply_core_kv(cfg, "ttl", t).map_err(|e| e.to_string())?;
+        }
+        // Хранимые без потребителя ключи C (`min-packet` ещё и печатается в эхо): разбор и проверки у ядра.
+        if take("min_packet")
+            && let Some(v) = &self.min_packet
+        {
+            apply_core_kv(cfg, "min-packet", v).map_err(|e| e.to_string())?;
+        }
+        if take("data_length")
+            && let Some(v) = &self.data_length
+        {
+            apply_core_kv(cfg, "data-length", v).map_err(|e| e.to_string())?;
+        }
+        if take("datadir")
+            && let Some(v) = &self.datadir
+        {
+            apply_core_kv(cfg, "datadir", v).map_err(|e| e.to_string())?;
+        }
+        if take("debug") {
+            for v in &self.debug {
+                apply_core_kv(cfg, "debug", v).map_err(|e| e.to_string())?;
+            }
+        }
+        if take("vlan")
+            && let Some(v) = &self.vlan
+        {
+            apply_core_kv(cfg, "vlan", v).map_err(|e| e.to_string())?;
+        }
+        if take("pfring") && self.pfring {
+            cfg.pfring = true;
+        }
+        if take("sendq") && self.sendq {
+            cfg.sendq = true;
         }
         if take("badsum") && self.badsum {
             cfg.badsum = true;
@@ -2125,6 +2597,10 @@ fn merge_file_output(o: &mut OutputOptions, file: &OutputConfPatch, cli: &Cli) {
     {
         o.format = f;
     }
+    // Адрес и пароль redis из файла идут той же группой, что формат: ключ `redis =` в C ставит все три сразу.
+    if !right("format") && file.redis.is_some() {
+        o.redis.clone_from(&file.redis);
+    }
     if !right("filename") && file.filename.is_some() {
         o.filename.clone_from(&file.filename);
     }
@@ -2266,7 +2742,7 @@ mod tests {
             assert_eq!(masscan_err(a), "missing output filename", "{a:?}");
         }
         // Неподдерживаемая или неизвестная буква сообщается до проверки имени файла (main-conf.c:3401–3452).
-        for f in ["-oA", "-oN", "-oS", "-oR"] {
+        for f in ["-oA", "-oN", "-oS"] {
             let want = format!("nmap({f}): unsupported output format");
             assert_eq!(masscan_err(&[f]), want);
             assert_eq!(masscan_err(&[f, "x"]), want);
@@ -2329,12 +2805,13 @@ mod tests {
             ("hostonly", Format::Hostonly),
             ("unicornscan", Format::Unicornscan),
             ("interactive", Format::Interactive),
+            ("redis", Format::Redis),
             ("none", Format::None),
         ] {
             assert_eq!(opts(&["--output-format", name]).format, f, "{name}");
         }
         let want = "FAIL: unknown output-format: nmap\n  hint: list, json, ndjson, grepable, xml, binary, \
-                    hostonly, unicornscan, certs, interactive, none";
+                    hostonly, unicornscan, certs, redis, interactive, none";
         assert_eq!(masscan_err(&["--output-format", "nmap"]), want);
         // Каждое вхождение проверяется, даже перекрытое последним (Р6 при Р17).
         assert_eq!(masscan_err(&["--output-format", "nmap", "-oL", "x"]), want);
@@ -2353,14 +2830,14 @@ mod tests {
         );
         assert_eq!(parse_format("certs"), Ok(Format::Certs));
         assert!(
-            masscan_err(&["--output-format", "nmap"]).contains("unicornscan, certs, interactive")
+            masscan_err(&["--output-format", "nmap"])
+                .contains("unicornscan, certs, redis, interactive")
         );
     }
 
     #[test]
-    fn redis_and_rotate_are_refused() {
+    fn rotate_is_refused() {
         for (a, name) in [
-            (&["--output-format", "redis"][..], "--output-format redis"),
             (&["--rotate", "3600"][..], "--rotate"),
             (&["--output-rotate", "hourly"][..], "--rotate"),
             (&["--rotate-dir", "x"][..], "--rotate-dir"),
@@ -2374,6 +2851,47 @@ mod tests {
             );
         }
         assert!(masscan_err(&["--rotate", "3600"]).contains("rotat"));
+    }
+
+    /// `--redis IP[:PORT]`/`-oR` (`main-conf.c:2891-2922`, `:3425-3429`): адрес, порт по умолчанию 6379,
+    /// тексты отказов C; `-oR` без адреса формат ставит, адрес остаётся `0.0.0.0:0`.
+    #[test]
+    fn redis_dest_parsing_follows_c() {
+        let o = opts(&["--redis", "127.0.0.1"]);
+        assert_eq!(o.format, Format::Redis);
+        assert_eq!(o.filename.as_deref(), Some("<redis>"));
+        assert_eq!(
+            o.redis
+                .as_ref()
+                .map(|d| (d.addr.to_string(), d.password.clone())),
+            Some(("127.0.0.1:6379".into(), None))
+        );
+        let o = opts(&["-oR", "10.0.0.2:6380", "--redis-pwd", "s3cret"]);
+        assert_eq!(
+            o.redis
+                .as_ref()
+                .map(|d| (d.addr.to_string(), d.password.clone())),
+            Some(("10.0.0.2:6380".into(), Some("s3cret".into())))
+        );
+        let o = opts(&["-oR"]);
+        assert_eq!((o.format, o.redis.is_none()), (Format::Redis, true));
+        // Плохой адрес фатален уже при разборе, как у C в `masscan_set_parameter`.
+        assert_eq!(
+            masscan_err(&["--redis", "999.1.1.1"]),
+            "FAIL:  bad redis IP address: 999.1.1.1"
+        );
+        assert_eq!(
+            masscan_err(&["--redis", "10.0.0.0/24"]),
+            "FAIL:  bad redis IP address: 10.0.0.0/24"
+        );
+        assert_eq!(
+            masscan_err(&["--redis", "127.0.0.1:99999"]),
+            "FAIL: bad redis port: 99999"
+        );
+        assert_eq!(
+            parse_redis_dest("127.0.0.1:0x18eb").unwrap().addr.port(),
+            6379
+        );
     }
 
     #[test]
@@ -3503,6 +4021,175 @@ adapter-ip = 198.18.0.9\noutput-filename = base.xml\n",
         );
     }
 
+    /// Ключи семейств портов старого стиля (main-conf.c:2642-2662) и `--exclude-ports` (:2698-2714):
+    /// фиксированные префиксы, `scan_type` для `--top-ports` (:3609-3612) и префикс исключений от типа левее.
+    #[test]
+    fn port_family_keys_and_exclude_ports_follow_c() {
+        assert_eq!(ports_of(&["--tcp-ports", "80"]), [(80, 80)]);
+        assert_eq!(ports_of(&["--oprotos", "47"]), [(3 * U + 303, 3 * U + 303)]);
+        // `--tcp-ports` не снимает UDP-префикс у `-p` правее: `scan_type.udp` от `-sU` остаётся.
+        assert_eq!(
+            ports_of(&["-sU", "--tcp-ports", "80", "-p53"]),
+            [(80, 80), (U + 53, U + 53)]
+        );
+        // Только oproto: TCP по умолчанию для `--top-ports` не включается (:3609-3612).
+        assert_eq!(
+            ports_of(&["--top-ports", "5", "--oprotos", "47"]),
+            [(3 * U + 303, 3 * U + 303)]
+        );
+        let excludes = |a: &[&str]| {
+            let mut cfg = parse(a).unwrap().to_config().unwrap();
+            cfg.excludes.ports_mut().sort_and_merge();
+            cfg.excludes
+                .ports()
+                .as_slice()
+                .iter()
+                .map(|r| (r.begin, r.end))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            excludes(&["-p80,443", "--exclude-ports", "443"]),
+            [(443, 443)]
+        );
+        assert_eq!(
+            excludes(&["-sU", "--exclude-ports", "53"]),
+            [(U + 53, U + 53)]
+        );
+        assert!(
+            parse(&["--exclude-ports", "99999"])
+                .unwrap()
+                .to_config()
+                .is_err()
+        );
+    }
+
+    /// Короткие nmap-флаги `-g`/`-S`/`-iR`/`-W` (main-conf.c:3360-3366, :3378-3382, :3561-3567, :3578-3580) и
+    /// хранимые ключи без потребителя (`--min-packet` :1533-1543, `--data-length`/`--datadir` :2768-2776,
+    /// `--randomize-hosts` :1851-1860).
+    #[test]
+    fn short_nmap_flags_and_stored_keys_follow_c() {
+        assert_eq!(
+            preprocess_args(["rmasscan", "-g40000", "-S", "10.0.0.9", "-iR", "-W"]).unwrap(),
+            [
+                "rmasscan",
+                "--source-port=40000",
+                "--adapter-ip=10.0.0.9",
+                "0.0.0.0/0",
+                "--iflist"
+            ]
+        );
+        assert!(parse(&["-W"]).unwrap().iflist);
+        let cfg = parse(&["-g", "40100", "-S10.0.0.8"])
+            .unwrap()
+            .to_config()
+            .unwrap();
+        assert_eq!(cfg.source_port, Some((40100, 40100)));
+        assert_eq!(cfg.adapter_ip, Some(0x0a00_0008));
+        let cfg = parse(&[
+            "--min-packet",
+            "100",
+            "--data-length",
+            "20",
+            "--datadir",
+            "/tmp/x",
+            "--randomize-hosts",
+        ])
+        .unwrap()
+        .to_config()
+        .unwrap();
+        assert_eq!((cfg.min_packet_size, cfg.data_length), (100, 20));
+        assert_eq!(cfg.datadir.as_deref(), Some("/tmp/x"));
+        assert!(
+            parse(&["--data-length", "1460"])
+                .unwrap()
+                .to_config()
+                .is_err()
+        );
+        assert!(parse(&["--min-packet", "x"]).unwrap().to_config().is_err());
+    }
+
+    /// nmap-заглушки: длинные ключи старого стиля (`src/main-conf.c:2781-3024`) и короткие флаги
+    /// (:3326-3590) отказывают текстами C как есть (exit 1 через `ParseError::Masscan`), предупреждения
+    /// уходят в `parse_notes` и разбор продолжается, молчаливые ключи исчезают.
+    #[test]
+    fn nmap_stub_texts_and_codes_follow_c() {
+        // Длинные отказы: имя в тексте набранное, значение не-singleton съедено до отказа, как у C.
+        assert_eq!(
+            masscan_err(&["--dns-servers", "1.1.1.1"]),
+            "nmap(dns-servers): unsupported: DNS lookups too synchronous"
+        );
+        assert_eq!(
+            masscan_err(&["--DNS-Servers=1.1.1.1"]),
+            "nmap(DNS-Servers): unsupported: DNS lookups too synchronous"
+        );
+        assert_eq!(
+            masscan_err(&["--traceroute"]),
+            "nmap(traceroute): unsupported"
+        );
+        assert_eq!(
+            masscan_err(&["--min-parallelism", "1"]),
+            "nmap(min-parallelism): unsupported: we all the parallel!"
+        );
+        // Предупреждения без выхода: `min-rate` берёт значение, singleton `send-eth` следующее слово не трогает.
+        let cli = parse(&["--min-rate", "5", "10.0.0.1", "-p80"]).unwrap();
+        assert_eq!(
+            cli.parse_notes(),
+            ["nmap(min-rate): unsupported, we go as fast as --max-rate allows"]
+        );
+        assert_eq!(cli.targets, ["10.0.0.1"]);
+        let cli = parse(&["--send-eth", "10.0.0.1", "-p80"]).unwrap();
+        assert_eq!(
+            cli.parse_notes(),
+            ["nmap(send-eth): unnecessary, we always do --send-eth"]
+        );
+        assert_eq!(cli.targets, ["10.0.0.1"]);
+        let cli = parse(&["--release-memory", "--backtrace", "-p80"]).unwrap();
+        assert_eq!(
+            cli.parse_notes(),
+            ["nmap(release-memory): this is our default option"]
+        );
+        // Короткие отказы и молчаливые флаги.
+        assert_eq!(
+            masscan_err(&["-A"]),
+            "nmap(-A): unsupported: this tool only does SYN scan"
+        );
+        assert_eq!(
+            masscan_err(&["-sA"]),
+            "nmap(-sA): ACK scan not yet supported"
+        );
+        assert_eq!(masscan_err(&["-sQ"]), "nmap(-sQ): unsupported option");
+        assert_eq!(masscan_err(&["-sSU"]), "-sSU: unknown parameter");
+        assert_eq!(
+            masscan_err(&["-T4"]),
+            "nmap(-T4): unsupported, we do timing WAY different than nmap"
+        );
+        assert_eq!(
+            masscan_err(&["-PA"]),
+            "nmap(-PA): unsupported option, maybe in future"
+        );
+        assert_eq!(masscan_err(&["-iX"]), "nmap(-iX): unsupported option");
+        // `-sT`: две строки предупреждения и обычный SYN-скан дальше.
+        let cli = parse(&["-sT", "10.0.0.1", "-p80"]).unwrap();
+        assert_eq!(
+            cli.parse_notes(),
+            [
+                "nmap(-sT): connect() is too synchronous for cool kids",
+                "WARNING: doing SYN scan (-sS) anyway, ignoring (-sT)"
+            ]
+        );
+        assert_eq!(ports_of(&["-sT", "-p80"]), [(80, 80)]);
+        // Молчаливые `-n`/`-Pn`/`-v`/`-d`/`-sY` и `-i` как адаптер.
+        let cli = parse(&["-n", "-Pn", "-vv", "-d", "-sY", "-ieth9", "-p80"]).unwrap();
+        assert!(cli.parse_notes().is_empty());
+        assert_eq!(cli.interface.as_deref(), Some("eth9"));
+        // `-sO` ставит `scan_type.oproto`: TCP-умолчание `--top-ports` снято, префикс `-p` не тронут.
+        assert_eq!(
+            ports_of(&["--top-ports", "5", "-sO", "-pO:47"]),
+            [(3 * U + 303, 3 * U + 303)]
+        );
+        assert_eq!(ports_of(&["-sO", "-p80"]), [(80, 80)]);
+    }
+
     #[test]
     fn top_ports_follow_scan_types() {
         let tcp5 = [(21, 21), (80, 80), (443, 443), (990, 990), (8080, 8080)];
@@ -3613,7 +4300,10 @@ adapter-ip = 198.18.0.9\noutput-filename = base.xml\n",
             })
             .collect();
         pairs.sort();
-        assert_eq!(pairs, [["no-capture", "nocapture"]]);
+        assert_eq!(
+            pairs,
+            [["no-capture", "nocapture"], ["self-test", "selftest"]]
+        );
         for name in [
             "help",
             "version",
@@ -3638,7 +4328,28 @@ adapter-ip = 198.18.0.9\noutput-filename = base.xml\n",
     fn equals_rewrites_every_long_option() {
         use clap::error::ErrorKind;
         use clap::parser::ValueSource;
+        // `--banner1` без значения это ошибка ещё в препроцессе (C: `banner1: empty parameter`,
+        // main-conf.c:3300-3303); его три формы проверяются явно здесь, до цикла.
+        assert_eq!(
+            preprocess_args(["rmasscan", "--banner1"]).unwrap_err(),
+            "banner1: empty parameter"
+        );
+        assert_eq!(
+            pre(&["--BANNER1", "x.pcap"]),
+            ["rmasscan", "--banner1=x.pcap"]
+        );
+        assert_eq!(pre(&["--banner1=x.pcap"]), ["rmasscan", "--banner1=x.pcap"]);
+        // `--debug` без значения — та же ошибка препроцесса, что у `--banner1`.
+        assert_eq!(
+            preprocess_args(["rmasscan", "--debug"]).unwrap_err(),
+            "debug: empty parameter"
+        );
+        assert_eq!(pre(&["--DEBUG", "if"]), ["rmasscan", "--debug=if"]);
+        assert_eq!(pre(&["--debug=if"]), ["rmasscan", "--debug=if"]);
         for (name, id) in clap_long_names() {
+            if name == "banner1" || name == "debug" {
+                continue;
+            }
             let shout = format!("--{}", name.to_uppercase().replace('-', "_"));
             let plain = format!("--{name}");
             for (typed, canon) in [
@@ -4068,6 +4779,12 @@ adapter-ip = 198.18.0.9\noutput-filename = base.xml\n",
                 .to_config()
                 .is_err()
         );
+        // `debug-tcp`/`tcp-debug` (`F_BOOL`): голый флаг, `=false` и последнее вхождение решает.
+        assert!(cfg(&["--debug-tcp"]).debug_tcp);
+        assert!(!cfg(&["--debug-tcp=false"]).debug_tcp);
+        assert!(cfg(&["--tcp-debug"]).debug_tcp);
+        assert!(!cfg(&["--debug-tcp", "--debug-tcp=false"]).debug_tcp);
+        assert!(cfg(&["--debug-tcp=false", "--debug-tcp"]).debug_tcp);
         let cli = parse(&[
             "--max-rate",
             "50",

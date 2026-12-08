@@ -1,0 +1,43 @@
+{
+  "banners": [
+    {
+      "about": "an SSH-2.0 server ident: the scanner's ident goes back at the first LF; ssh is every byte received (D6)",
+      "apps": [
+        "ssh"
+      ],
+      "peer": 2,
+      "port": 2222,
+      "scenario_port": 22
+    },
+    {
+      "about": "the HTTP hello answered with Server and a title, then the server's FIN: http.server, title, http (D1, B3)",
+      "apps": [
+        "http.server",
+        "title",
+        "http"
+      ],
+      "peer": 2,
+      "port": 8080,
+      "scenario_port": 80
+    },
+    {
+      "about": "TLS: the ClientHello answered with a ServerHello and a two-certificate chain in one write: ssl, the chain and the leaf certificates in banout order (reference B3, B4)",
+      "apps": [
+        "ssl",
+        "X509CA",
+        "X509"
+      ],
+      "peer": 2,
+      "port": 8443,
+      "scenario_port": 443
+    }
+  ],
+  "bind": "198.18.0.2",
+  "open": [],
+  "pid": 57567,
+  "ready": true,
+  "script_errors": [],
+  "silent": [],
+  "silent_proven": null,
+  "stopped": true
+}

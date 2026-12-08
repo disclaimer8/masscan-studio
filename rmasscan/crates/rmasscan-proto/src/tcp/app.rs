@@ -126,6 +126,10 @@ pub(crate) trait Session: Send {
 /// Источник сессий таблицы (`banner1->payloads.tcp[port_them]` и классификатор).
 pub(crate) trait Sessions: Send + Sync {
     fn new_session(&self, remote_port: u16) -> Box<dyn Session>;
+    /// `--debug-tcp` (`is_tcp_debug` C): таблица ставит флаг каждому новому блоку.
+    fn debug_tcp(&self) -> bool {
+        false
+    }
     /// Сессия второго соединения (`stream->next`): `None`, если источник вторых сессий не даёт (заглушки тестов
     /// без реконнекта); таблица тогда соединение не создаёт.
     fn new_reconnect_session(&self, _remote_port: u16) -> Option<Box<dyn Session>> {

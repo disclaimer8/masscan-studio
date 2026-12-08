@@ -12,6 +12,7 @@
 //! Единственный срок вне сетки 2 с это TIME_WAIT (FIN + 5 с): там C сравнивает целые секунды по фазе своих часов, и
 //! RST или тихое уничтожение у него различаются в окне короче секунды; здесь проверка по микросекундам, детерминирована.
 
+use rmasscan_core::fxhash::FxBuild;
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
@@ -39,7 +40,7 @@ pub(crate) struct Conn {
 
 /// Таблица соединений.
 pub(crate) struct Table {
-    conns: HashMap<ConnKey, Conn>,
+    conns: HashMap<ConnKey, Conn, FxBuild>,
     /// `(срок, номер) -> ключ`: ровно одна запись на живое соединение.
     timers: BTreeMap<(u64, u64), ConnKey>,
     sessions: Arc<dyn Sessions>,
@@ -52,6 +53,8 @@ pub(crate) struct Table {
     seed: u64,
     source: SourceRanges,
     no_port: u64,
+    /// `--debug-tcp` источника сессий: ставится каждому новому блоку.
+    debug_tcp: bool,
 }
 
 impl Table {
@@ -63,8 +66,9 @@ impl Table {
         seed: u64,
         source: SourceRanges,
     ) -> Table {
+        let debug_tcp = sessions.debug_tcp();
         Table {
-            conns: HashMap::new(),
+            conns: HashMap::with_hasher(FxBuild::default()),
             timers: BTreeMap::new(),
             sessions,
             lifetime_secs,
@@ -76,6 +80,7 @@ impl Table {
             seed,
             source,
             no_port: 0,
+            debug_tcp,
         }
     }
 
@@ -116,6 +121,7 @@ impl Table {
             return false;
         }
         let mut tcb = Tcb::new(key, seqno_me, seqno_them, ttl, now);
+        tcb.debug = self.debug_tcp;
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         let deadline = tcb.deadline_micros.unwrap_or(now).min(self.ceiling(&tcb));

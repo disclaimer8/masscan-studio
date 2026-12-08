@@ -241,8 +241,10 @@ impl StandSim {
         } else {
             ("feth4201 (given)", "given")
         };
+        // rmasscan prints the stand's source-port range as given (`40000-40015`), like the argv below.
+        let (lo, hi) = bv::source_range();
         format!(
-            "[+] interface = {iface}\n[+] source-mac = {mac} ({mac_src})\n[+] source-ip = 198.18.0.1 (given)\n[+] router-mac = {} (given)\n[+] seed = 1 (given)\n[+] source-port = 40000 (given)\n[+] finished: Completed, sent 2, replies 2, open 2\n",
+            "[+] interface = {iface}\n[+] source-mac = {mac} ({mac_src})\n[+] source-ip = 198.18.0.1 (given)\n[+] router-mac = {} (given)\n[+] seed = 1 (given)\n[+] source-port = {lo}-{hi} (given)\n[+] finished: Completed, sent 2, replies 2, open 2\n",
             av::dash(st.peer_mac)
         )
     }

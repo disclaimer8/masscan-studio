@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rmasscan_core::throttle::Clock;
 
-use crate::io::{AdapterPair, IoError, Rx, RxHealth, SendStatus, Tx, TxBatch};
+use crate::io::{AdapterPair, IoError, Rx, RxHealth, SendStatus, Tx, TxBatch, TxBatchError};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -90,6 +90,11 @@ pub enum BatchStep {
     Prefix {
         sent: usize,
         rest: SendStatus,
+    },
+    /// Принят префикс из `sent` кадров, затем фатальная ошибка на кадре `sent`.
+    PrefixFail {
+        sent: usize,
+        message: String,
     },
     Fail(String),
 }
@@ -365,7 +370,7 @@ impl Tx for FakeTx {
         lock(&self.a.st).max_batch
     }
 
-    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, IoError> {
+    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, TxBatchError> {
         let step = {
             let mut st = lock(&self.a.st);
             st.batch_calls += 1;
@@ -378,13 +383,7 @@ impl Tx for FakeTx {
                 for (i, frame) in frames.iter().enumerate() {
                     let status = match self.send(frame, timeout) {
                         Ok(status) => status,
-                        Err(_) if i > 0 => {
-                            return Ok(TxBatch {
-                                sent: i,
-                                rest: SendStatus::Uncertain,
-                            });
-                        }
-                        Err(e) => return Err(e),
+                        Err(error) => return Err(TxBatchError::new(i, error)),
                     };
                     if status != SendStatus::Sent {
                         return Ok(TxBatch {
@@ -400,7 +399,13 @@ impl Tx for FakeTx {
             }
             Some(BatchStep::All) => (frames.len(), SendStatus::Sent),
             Some(BatchStep::Prefix { sent, rest }) => (sent, rest),
-            Some(BatchStep::Fail(m)) => return Err(IoError::new(m)),
+            Some(BatchStep::PrefixFail { sent, message }) => {
+                for frame in frames.iter().take(sent) {
+                    self.record_sent(frame);
+                }
+                return Err(TxBatchError::new(sent, IoError::new(message)));
+            }
+            Some(BatchStep::Fail(m)) => return Err(IoError::new(m).into()),
         };
         for frame in frames.iter().take(sent) {
             self.record_sent(frame);

@@ -1,0 +1,43 @@
+{
+  "tag": "t12_heartbleed",
+  "plan_ports": "443",
+  "rawudp": false,
+  "steps": [
+    {
+      "name": "binary",
+      "who": "rmasscan",
+      "out": "binary"
+    },
+    {
+      "name": "oracle-binary",
+      "who": "oracle",
+      "out": "binary"
+    },
+    {
+      "name": "list",
+      "who": "rmasscan",
+      "out": "list"
+    },
+    {
+      "name": "oracle-list",
+      "who": "oracle",
+      "out": "list"
+    }
+  ],
+  "tcp": {
+    "source": "198.18.0.9",
+    "neighbour_entry": true,
+    "banners": true,
+    "noreset": false,
+    "extra_args": [
+      "--heartbleed"
+    ],
+    "source_ports": [
+      40000,
+      40015
+    ],
+    "connection_timeout": 8,
+    "wait": 14,
+    "heartbeat": true
+  }
+}

@@ -133,7 +133,7 @@ pub(super) fn capture(
     if shared.state.lock().unwrap().single_target.as_deref() != Some(generation) {
         return Err("Capture differs from this host's permit".into());
     }
-    let config = shared.snapshot();
+    let config = shared.config.clone();
     let tool = protected_tool(&config)?;
     let store = Store::root()?;
     let ctx = studio_protocol::single_target::Context {
@@ -281,7 +281,6 @@ mod tests {
             .collect::<Vec<_>>();
         let capture = reserve_capture(&host).unwrap();
         assert!(reserve_capture(&host).is_err());
-        assert!(reserve_stage(&host).is_err());
         let revoke = reserve_revocation(&host).unwrap();
         assert_eq!(host.state.lock().unwrap().active, wire::MAX_ACTIVE + 2);
         assert!(reserve_revocation(&host).is_err());

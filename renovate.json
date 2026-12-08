@@ -2,5 +2,34 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "slint",
+        "slint-build",
+        "i-slint-backend-testing"
+      ],
+      "groupName": "Studio Slint",
+      "groupSlug": "studio-slint"
+    },
+    {
+      "description": "Update each shared crate across the Studio and engine workspaces in one patch PR.",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "getrandom",
+        "serde_json",
+        "sha2"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "groupName": "Cargo {{{depName}}} patches"
+    }
   ]
 }

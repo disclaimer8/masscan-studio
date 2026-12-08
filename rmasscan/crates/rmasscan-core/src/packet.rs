@@ -149,6 +149,18 @@ fn relink(
     }
 }
 
+/// `template_set_vlan`, templ-pkt.c:1491-1522: вставить `81 00` и младшие 16 бит `vlan`
+/// после MAC источника Ethernet-кадра и сдвинуть смещения IP/L4 на 4. Кадр короче 14 байт
+/// C пропускает без изменений.
+fn set_vlan(px: &mut Vec<u8>, offset_ip: &mut usize, offset_l4: &mut usize, vlan: u32) {
+    if px.len() < 14 {
+        return;
+    }
+    px.splice(12..12, [0x81, 0x00, (vlan >> 8) as u8, vlan as u8]);
+    *offset_ip += 4;
+    *offset_l4 += 4;
+}
+
 /// Заголовок длиной `N` с байта `at`: шаблоны держат заголовки IP и L4 целиком, поэтому паники здесь не бывает.
 fn header<const N: usize>(out: &mut [u8], at: usize) -> &mut [u8; N] {
     out[at..]
@@ -269,6 +281,18 @@ impl TcpSynTemplate {
         self.packet.get(self.offset_ip + 9) == Some(&6)
     }
 
+    /// `template_set_vlan` для этого шаблона: тег 802.1Q перед EtherType (только Ethernet).
+    pub fn set_vlan(&mut self, vlan: u32) {
+        if self.offset_ip == 14 {
+            set_vlan(
+                &mut self.packet,
+                &mut self.offset_ip,
+                &mut self.offset_tcp,
+                vlan,
+            );
+        }
+    }
+
     /// Частичная IP-сумма шаблона, templ-pkt.c:1293.
     pub fn checksum_ip(&self) -> u16 {
         self.checksum_ip
@@ -361,9 +385,9 @@ const AF_INET6: u32 = 10;
 /// Next Header из IPv4-протокола, 6 (:1189) и hop limit `0xFF` (:1199). Ethernet: dst это `router_mac_ipv6`, ethertype
 /// `86 dd` (:1163-1172), src MAC остаётся `source_mac` (:1273).
 ///
-/// Hop limit всегда `0xFF`: `--ttl` не доходит до IPv6, потому что `template_set_ttl` (templ-pkt.c:1473-1488) правит
-/// только `ipv4.packet`; харнесс C с `template_set_ttl(64)` выдал кадр с `ff`. Порт повторяет C, `mods.ttl` тут не
-/// читается. `--badsum` и опции TCP действуют как у IPv4-шаблона ([`TcpSynTemplate`]).
+/// Hop limit берётся из `mods.ttl` (по умолчанию `0xFF`; исправляет баг C в `template_set_ttl`,
+/// `templ-pkt.c:1473-1488`, который правил только `ipv4.packet`, баг B5). `--badsum` и опции TCP
+/// действуют как у IPv4-шаблона ([`TcpSynTemplate`]).
 #[derive(Clone, Debug)]
 pub struct Tcp6SynTemplate {
     packet: Vec<u8>,
@@ -373,7 +397,7 @@ pub struct Tcp6SynTemplate {
 }
 
 impl Tcp6SynTemplate {
-    /// Шаблон с параметрами по умолчанию (MSS 1460, без `--badsum`).
+    /// Шаблон с параметрами по умолчанию (MSS 1460, hop limit 255, без `--badsum`).
     pub fn new(source_mac: [u8; 6], router_mac_ipv6: [u8; 6], link: LinkType) -> Self {
         Self::new_with_options(
             source_mac,
@@ -383,7 +407,7 @@ impl Tcp6SynTemplate {
         )
     }
 
-    /// [`Tcp6SynTemplate::new`] с `--badsum` и опциями TCP; `mods.ttl` игнорируется (см. тип).
+    /// [`Tcp6SynTemplate::new`] с `--ttl` (hop limit), `--badsum` и опциями TCP.
     pub fn new_with_options(
         source_mac: [u8; 6],
         router_mac_ipv6: [u8; 6],
@@ -412,10 +436,10 @@ impl Tcp6SynTemplate {
             LinkType::Raw => 0,
         };
         let mut packet = head;
-        // IPv6: версия 6, класс трафика и метка потока 0, payload_length, next header 6, hop limit 255, адреса 0.
+        // IPv6: версия 6, класс трафика и метка потока 0, payload_length, next header 6, hop limit = mods.ttl, адреса 0.
         packet.extend_from_slice(&[0x60, 0, 0, 0]);
         packet.extend_from_slice(&(tcp.len() as u16).to_be_bytes());
-        packet.extend_from_slice(&[6, 0xff]);
+        packet.extend_from_slice(&[6, mods.ttl]);
         packet.extend_from_slice(&[0u8; 32]);
         let offset_tcp = packet.len();
         packet.extend_from_slice(&tcp);
@@ -523,6 +547,18 @@ impl IcmpEchoTemplate {
         }
     }
 
+    /// `template_set_vlan` для этого шаблона (только Ethernet).
+    pub fn set_vlan(&mut self, vlan: u32) {
+        if self.offset_ip == 14 {
+            set_vlan(
+                &mut self.packet,
+                &mut self.offset_ip,
+                &mut self.offset_icmp,
+                vlan,
+            );
+        }
+    }
+
     /// `template_set_target_ipv4`, ветка `Proto_ICMP_ping`, templ-pkt.c:942-988 и :1065-1080. `seqno` вызывающего
     /// потока (cookie с реальным `port_me`) идёт только в `ip_id`; `[id|seq]` это `icmp_echo_cookie` с
     /// `port_me = 0`. `out` очищается и получает кадр целиком.
@@ -601,6 +637,18 @@ impl UdpTemplate {
             offset_ip,
             offset_udp,
             ip_base,
+        }
+    }
+
+    /// `template_set_vlan` для этого шаблона (только Ethernet).
+    pub fn set_vlan(&mut self, vlan: u32) {
+        if self.offset_ip == 14 {
+            set_vlan(
+                &mut self.packet,
+                &mut self.offset_ip,
+                &mut self.offset_udp,
+                vlan,
+            );
         }
     }
 
@@ -689,6 +737,18 @@ impl SctpTemplate {
         }
     }
 
+    /// `template_set_vlan` для этого шаблона (только Ethernet).
+    pub fn set_vlan(&mut self, vlan: u32) {
+        if self.offset_ip == 14 {
+            set_vlan(
+                &mut self.packet,
+                &mut self.offset_ip,
+                &mut self.offset_sctp,
+                vlan,
+            );
+        }
+    }
+
     /// `template_set_target_ipv4`, ветка `Proto_SCTP`, templ-pkt.c:907-910, :942-988 и :1048-1064. `port_them`
     /// 16-битный (`port_them &= 0xFFFF`, :909), `ip_id = ip_them ^ port_them ^ seqno`, `seqno` (cookie с индексом
     /// `Templ_SCTP + порт`) идёт в `initiate_tag`, verification tag остаётся 0. CRC-32C пишется так, как его пишет C
@@ -738,17 +798,28 @@ pub const DEFAULT_ARP_TEMPLATE: &[u8] = &[
 /// `DLT_NULL`/`DLT_RAW`.
 #[derive(Clone, Debug)]
 pub struct ArpTemplate {
-    packet: [u8; 42],
+    packet: Vec<u8>,
+    offset_arp: usize,
 }
 
 impl ArpTemplate {
     /// `_template_init` для ARP, templ-pkt.c:1272-1281: MAC источника попадает и в Ethernet, и в `sha`.
     pub fn new(source_mac: [u8; 6]) -> Self {
-        let mut packet = [0u8; 42];
-        packet.copy_from_slice(DEFAULT_ARP_TEMPLATE);
+        let mut packet = DEFAULT_ARP_TEMPLATE.to_vec();
         packet[6..12].copy_from_slice(&source_mac);
         packet[22..28].copy_from_slice(&source_mac);
-        Self { packet }
+        Self {
+            packet,
+            offset_arp: 14,
+        }
+    }
+
+    /// `template_set_vlan` для этого шаблона: тег 802.1Q перед EtherType.
+    pub fn set_vlan(&mut self, vlan: u32) {
+        if self.offset_arp == 14 {
+            let mut l4 = self.offset_arp;
+            set_vlan(&mut self.packet, &mut self.offset_arp, &mut l4, vlan);
+        }
     }
 
     /// `template_set_target_ipv4`, ветка `Templ_ARP`, templ-pkt.c:914-928: `spa = ip_me`, `tpa = ip_them`.
@@ -756,8 +827,8 @@ impl ArpTemplate {
     pub fn build_arp(&self, ip_them: u32, ip_me: u32, out: &mut Vec<u8>) {
         out.clear();
         out.extend_from_slice(&self.packet);
-        out[28..32].copy_from_slice(&ip_me.to_be_bytes());
-        out[38..42].copy_from_slice(&ip_them.to_be_bytes());
+        out[self.offset_arp + 14..self.offset_arp + 18].copy_from_slice(&ip_me.to_be_bytes());
+        out[self.offset_arp + 24..self.offset_arp + 28].copy_from_slice(&ip_them.to_be_bytes());
     }
 }
 
@@ -839,6 +910,55 @@ mod tests {
         // Независимо через checksum_ipv4: вычитает текущее поле и инвертирует.
         let c = checksum::checksum_ipv4(0x0a00_0002, 0x0808_0808, 6, &f[34..]);
         assert_eq!(&f[50..52], &c.to_be_bytes());
+    }
+
+    #[test]
+    fn vlan_tag_is_inserted_before_ethertype() {
+        // template_set_vlan (templ-pkt.c:1491-1522): тег после MAC источника, остальной кадр
+        // сдвигается на 4 байта без изменения IP/TCP и их сумм (суммы от L2 не зависят).
+        let mut t = tmpl(LinkType::Ethernet);
+        let mut plain = Vec::new();
+        t.build_syn(
+            0x0808_0808,
+            443,
+            0x0a00_0002,
+            12345,
+            0xdead_beef,
+            &mut plain,
+        );
+        t.set_vlan(0x1234);
+        let mut tagged = Vec::new();
+        t.build_syn(
+            0x0808_0808,
+            443,
+            0x0a00_0002,
+            12345,
+            0xdead_beef,
+            &mut tagged,
+        );
+        assert_eq!(tagged.len(), plain.len() + 4);
+        assert_eq!(&tagged[..12], &plain[..12]);
+        assert_eq!(&tagged[12..16], &[0x81, 0x00, 0x12, 0x34]);
+        assert_eq!(&tagged[16..], &plain[12..]);
+        assert_eq!(checksum::ip_header_checksum(&tagged, 18, 38), 0xffff);
+        // DLT_NULL: тега нет (set_vlan смотрит смещение Ethernet).
+        let mut n = tmpl(LinkType::Null);
+        let mut before = Vec::new();
+        n.build_syn(0x0808_0808, 443, 0x0a00_0002, 12345, 7, &mut before);
+        n.set_vlan(9);
+        let mut after = Vec::new();
+        n.build_syn(0x0808_0808, 443, 0x0a00_0002, 12345, 7, &mut after);
+        assert_eq!(before, after);
+        // ARP: тело сдвигается целиком, spa/tpa пишутся по сдвинутому смещению.
+        let mut a = ArpTemplate::new(hex6("020000000001"));
+        let mut plain = Vec::new();
+        a.build_arp(0xc612_0002, 0xc612_0001, &mut plain);
+        a.set_vlan(42);
+        let mut tagged = Vec::new();
+        a.build_arp(0xc612_0002, 0xc612_0001, &mut tagged);
+        assert_eq!(tagged.len(), plain.len() + 4);
+        assert_eq!(&tagged[12..16], &[0x81, 0x00, 0x00, 0x2a]);
+        assert_eq!(&tagged[16..], &plain[12..]);
     }
 
     #[test]
@@ -1668,8 +1788,9 @@ mod tests {
     /// `--ttl 64` в C не доходит до IPv6: `template_set_ttl` правит только `ipv4.packet` (templ-pkt.c:1478-1486),
     /// hop limit остаётся 0xFF (харнесс вызывал `template_set_ttl(64)` и получил `ff`).
     #[test]
-    fn tcp6_syn_template_options_match_c_and_ttl_does_not_reach_ipv6() {
-        let c = "aabbccddee02 021122334455 86dd 60000000 0020 06 ff fd00000000000000 0000000000000002 \
+    fn tcp6_syn_template_options_match_c_and_ttl_reaches_ipv6() {
+        // Исправление бага B5 (C templ-pkt.c:1473-1488): `--ttl 64` ставит hop limit 0x40 (у C оставался 0xff).
+        let c = "aabbccddee02 021122334455 86dd 60000000 0020 06 40 fd00000000000000 0000000000000002 \
             20010db800000000 0000000000000001 9c40 0050 deadbeef 00000000 8002 0401 0632 0000 \
             020404b0 0402 030303 00 00 00";
         let mods = PacketModifiers {
@@ -1692,7 +1813,7 @@ mod tests {
         t.build_syn(THEM6, 80, ME6, 40000, 0xdead_beef, &mut out);
         assert_eq!(out.len(), 86);
         assert_eq!(out, hexv(c));
-        assert_eq!(out[21], 0xff, "hop limit stays 255 whatever --ttl says");
+        assert_eq!(out[21], 64, "hop limit follows --ttl");
         let (src, dst, next, seg) = ip6_tcp_parts(&out, 14);
         assert_eq!(rfc8200_sum(src, dst, next, seg), 0xFFFF);
     }

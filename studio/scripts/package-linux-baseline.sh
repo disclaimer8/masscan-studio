@@ -9,7 +9,7 @@ test -z "$(git -C "$source_root" status --porcelain)" || { echo 'A clean checkou
 source_commit=$(git -C "$source_root" rev-parse HEAD)
 scratch=$(mktemp -d /tmp/studio-linux-build.XXXXXX)
 container="studio-linux-build-${scratch##*.}"
-image="studio-linux-baseline:1.99.1-24.04"
+image="studio-linux-baseline:1.100.1-24.04"
 cleanup() {
     docker rm -f "$container" >/dev/null 2>&1 || true
 }
@@ -23,7 +23,7 @@ git -C "$scratch/checkout" remote remove origin
 
 mkdir "$scratch/image"
 cat > "$scratch/image/Dockerfile" <<'DOCKER'
-FROM rust:1.99.1-slim-bookworm@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd AS toolchain
+FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS toolchain
 FROM ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     build-essential pkg-config git ca-certificates libsqlite3-dev libfontconfig1-dev \

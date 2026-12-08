@@ -80,7 +80,7 @@ the last two items.
 
    ```sh
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-   . ~/.cargo/env        # rust-toolchain.toml in the archive selects 1.99.1 on first use
+   . ~/.cargo/env        # rustup selects the version pinned in the archive on first use
    ```
 
 2. **Build the exact commit from `git archive`** (never a working tree, never a branch name).

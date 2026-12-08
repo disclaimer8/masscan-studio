@@ -29,9 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust toolchain
-        run: |
-          rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
-          rustup default 1.99.1
+        run: rustup toolchain install
       - name: Linux system libraries
         if: runner.os == 'Linux'
         run: |
@@ -57,9 +55,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             studio/target
-          key: studio-${{ runner.os }}-1.99.1-${{ hashFiles('studio/Cargo.lock') }}
+          key: studio-${{ runner.os }}-${{ hashFiles('studio/rust-toolchain.toml') }}-${{ hashFiles('studio/Cargo.lock') }}
           restore-keys: |
-            studio-${{ runner.os }}-1.99.1-
+            studio-${{ runner.os }}-${{ hashFiles('studio/rust-toolchain.toml') }}-
       - name: Windows restricted owner token probe (no packets)
         if: runner.os == 'Windows'
         run: cargo xtask probe-windows-token

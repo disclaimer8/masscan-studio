@@ -399,7 +399,7 @@ fn fwd_from_row(row: &MIB_IPFORWARD_ROW2) -> Fwd {
         prefix_len: row.DestinationPrefix.PrefixLength,
         next_hop,
         metric: row.Metric,
-        mib_loopback: row.Loopback,
+        mib_loopback: row.Loopback != 0,
         loopback_if: false,
     }
 }
@@ -545,7 +545,7 @@ fn fwd6_from_row(row: &MIB_IPFORWARD_ROW2) -> Fwd6 {
         prefix_len: row.DestinationPrefix.PrefixLength,
         next_hop,
         metric: row.Metric,
-        mib_loopback: row.Loopback,
+        mib_loopback: row.Loopback != 0,
         loopback_if: false,
     }
 }
@@ -775,7 +775,7 @@ mod tests {
                 ..Default::default()
             },
             Metric: metric,
-            Loopback: loopback,
+            Loopback: u8::from(loopback),
             ..Default::default()
         };
         let via4 = |r: &mut MIB_IPFORWARD_ROW2, gw: Ipv4Addr| {

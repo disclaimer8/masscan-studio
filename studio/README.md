@@ -15,7 +15,7 @@ there is no vendored second engine. Studio is a Rust/Slint application.
 
 ## Build and run
 
-Use Rust 1.99.1 and a system SQLite development library. SQLite is dynamically
+Use the Rust version in `rust-toolchain.toml` and a system SQLite development library. SQLite is dynamically
 linked; `bundled` and `buildtime_bindgen` are not enabled. On Windows, run
 `. ./scripts/windows-sqlite.ps1` in PowerShell first. It downloads the pinned
 official SQLite DLL, checks its SHA-256, and creates an MSVC import library.

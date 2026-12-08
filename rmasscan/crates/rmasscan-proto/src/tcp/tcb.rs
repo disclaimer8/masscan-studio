@@ -11,14 +11,14 @@
 //! - `assert(payload_length < 2000)` на обрезанном повторе (`:1941`, справка E1.2) не переносится;
 //! - очередь отправки ограничена ([`SEND_QUEUE_MAX_SEGMENTS`]); C без предела, но его приложения предела не достают.
 //!
-//! Не переносятся поля, которые C читает только в отладочном журнале: `ackno_me`, `seqno_me_first`,
-//! `seqno_them_first` (`:240-263`, `:1451-1455`), и `syns_sent` переподключения (4c). Баннер, состояние парсера и поток
+//! Не переносится поле, которое C читает только в отладочном журнале: `ackno_me` (его роль в префиксе
+//! `LOGtcb` играет `seqno_them`), и `syns_sent` (только счётчик журнала). Баннер, состояние парсера и поток
 //! hello (`banout`, `banner1_state`, `stream`, `app_state`) живут у приложения ([`App`]).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use rmasscan_core::stack::{ConnKey, SegmentOut};
+use rmasscan_core::stack::{ConnAddrs, ConnKey, SegmentOut};
 
 /// Наибольший сегмент, который стек ставит в очередь: `tcb->mss = 1400` (`src/stack-tcp-core.c:1031`), окно и MSS
 /// собеседника не смотрятся.
@@ -229,6 +229,15 @@ pub(crate) struct Tcb {
     /// Срок таймера блока; `None` значит, что запись таймера отвязана (`timeout_unlink`). Таблица снимает срок перед
     /// событием `Timeout` и ставит +2 с, если автомат его не поставил (`tcpcon_timeouts`, `:314-327`).
     pub(crate) deadline_micros: Option<u64>,
+    /// Приложение попросило второе соединение (`tcpapi_reconnect`, `src/stack-tcp-core.c:1781-1794`): таблица
+    /// создаёт его после события и сбрасывает флаг.
+    pub(crate) reconnect_pending: bool,
+    /// `--debug-tcp` (`is_tcp_debug` C): строки `LOGtcb` этого блока в stderr.
+    pub(crate) debug: bool,
+    /// `seqno_me_first` после SYN-ACK (`:2017-2018`): наш ISN.
+    seqno_me_first: u32,
+    /// `seqno_them_first` после SYN-ACK (`:2015-2016`): их ISN.
+    seqno_them_first: u32,
 }
 
 impl Tcb {
@@ -254,7 +263,79 @@ impl Tcb {
             segments: VecDeque::new(),
             created_micros: now_micros,
             deadline_micros: Some(now_micros.saturating_add(SEC)),
+            reconnect_pending: false,
+            debug: false,
+            seqno_me_first: seqno_me.wrapping_sub(1),
+            seqno_them_first: seqno_them.wrapping_sub(1),
         }
+    }
+
+    /// `state_to_string` (`src/stack-tcp-core.c:215-238`).
+    fn state_name(state: TcpState) -> &'static str {
+        match state {
+            TcpState::SynSent => "SYN_SENT",
+            TcpState::EstablishedSend => "ESTABLISHED_SEND",
+            TcpState::EstablishedRecv => "ESTABLISHED_RECV",
+            TcpState::CloseWait => "CLOSE-WAIT",
+            TcpState::LastAck => "LAST-ACK",
+            TcpState::FinWait1Send => "FIN-WAIT-1-SEND",
+            TcpState::FinWait1Recv => "FIN-WAIT-1-RECV",
+            TcpState::FinWait2 => "FIN-WAIT-2",
+            TcpState::Closing => "CLOSING",
+            TcpState::TimeWait => "TIME-WAIT",
+        }
+    }
+
+    /// Одна строка `vLOGtcb` (`src/stack-tcp-core.c:241-263`) без печати: префикс
+    /// `[ip_them:port state offsets] arrow:port_me [offsets] {state} ` и сообщение;
+    /// при `dir == 2` префикс до `{` забит пробелами, как у C.
+    fn debug_line(&self, dir: u8, msg: &str) -> String {
+        let ip_them = match self.key.addrs {
+            ConnAddrs::V4 { remote, .. } => std::net::Ipv4Addr::from(remote).to_string(),
+            ConnAddrs::V6 { remote, .. } => std::net::Ipv6Addr::from(remote).to_string(),
+        };
+        let arrow = if dir > 0 { "-->" } else { "<--" };
+        let them = self.seqno_them.wrapping_sub(self.seqno_them_first);
+        let mut prefix = format!(
+            "[{ip_them}:{} {them:4},{them:4}] {arrow}:{:5} [{:4},{:4}] {{{}}} ",
+            self.key.remote_port,
+            self.key.local_port,
+            self.seqno_me.wrapping_sub(self.seqno_me_first),
+            self.ackno_them.wrapping_sub(self.seqno_me_first),
+            Self::state_name(self.state),
+        );
+        if dir == 2
+            && let Some(i) = prefix.find('{')
+        {
+            prefix.replace_range(..i, &" ".repeat(i));
+        }
+        format!("{prefix}{msg}")
+    }
+
+    /// `LOGtcb` (`src/stack-tcp-core.c:267-276`): печать в stderr при `--debug-tcp`.
+    fn log(&self, dir: u8, msg: String) {
+        if self.debug {
+            eprint!("{}", self.debug_line(dir, &msg));
+        }
+    }
+
+    /// `what_to_string` (`src/stack-tcp-core.c:1227-1242`).
+    fn what_name(what: What) -> &'static str {
+        match what {
+            What::Timeout => "TIMEOUT",
+            What::SynAck => "SYNACK",
+            What::Rst => "RST",
+            What::Fin => "FIN",
+            What::Ack => "ACK",
+            What::Data => "DATA",
+            What::Close => "CLOSE",
+        }
+    }
+
+    /// `_tcb_change_state_to` (`src/stack-tcp-core.c:742-752`): смена состояния с её строкой лога.
+    fn change_state(&mut self, new_state: TcpState) {
+        self.state = new_state;
+        self.log(2, format!("to {{{}}}\n", Self::state_name(new_state)));
     }
 
     /// Очередь отправки: `(seqno, длина, is_fin)` сегментов.
@@ -315,7 +396,7 @@ impl TcbCtl<'_> {
     fn send_held(&mut self, bytes: &[u8], shared: Option<&Arc<[u8]>>, hold: Hold) -> bool {
         match self.tcb.state {
             TcpState::EstablishedRecv | TcpState::EstablishedSend => {
-                self.tcb.state = TcpState::EstablishedSend;
+                self.tcb.change_state(TcpState::EstablishedSend);
                 // Пустая посылка не встаёт (`:1356-1357`): буфер под неё не заводится.
                 if !bytes.is_empty() {
                     let data = shared.map_or_else(|| Bytes::copy_of(bytes), Bytes::shared);
@@ -330,10 +411,11 @@ impl TcbCtl<'_> {
     /// `tcpapi_recv` (`src/stack-tcp-core.c:1734-1755`): FIN_WAIT1_SEND и FIN_WAIT1_RECV переходят в FIN_WAIT1_RECV,
     /// любое другое состояние в EST_RECV (`default:` стоит при `case STATE_ESTABLISHED_SEND`).
     pub(crate) fn recv(&mut self) {
-        self.tcb.state = match self.tcb.state {
+        let new_state = match self.tcb.state {
             TcpState::FinWait1Send | TcpState::FinWait1Recv => TcpState::FinWait1Recv,
             _ => TcpState::EstablishedRecv,
         };
+        self.tcb.change_state(new_state);
     }
 
     /// `tcpapi_close` (`src/stack-tcp-core.c:1811-1820`): событие CLOSE в тот же блок с его же номерами
@@ -352,6 +434,18 @@ impl TcbCtl<'_> {
             self.lifetime_secs,
             self.out,
         );
+    }
+
+    /// `tcpapi_reconnect(socket, stream->next, App_Connect)` (`src/stack-tcp-core.c:1781-1794`): таблица создаст
+    /// второе соединение после события (у C создаётся внутри вызова; наблюдаемо то же, см. заметки задачи 7).
+    pub(crate) fn reconnect(&mut self) {
+        self.tcb.reconnect_pending = true;
+    }
+
+    /// `banner_set_small_window(socket, true)` (`src/stack-tcp-core.c:1556-1563`): все следующие кадры блока с
+    /// окном 600.
+    pub(crate) fn set_small_window(&mut self) {
+        self.tcb.is_small_window = true;
     }
 
     /// `tcpapi_set_timeout(socket, secs, 0)` (`src/stack-tcp-core.c:1712-1729`): срок от времени события
@@ -436,12 +530,15 @@ pub(crate) fn incoming(
     // FILTER: FIN не по порядку и повтор FIN (`:1951-1966`).
     if what == W::Fin {
         if seq == tcb.seqno_them.wrapping_sub(1) {
+            tcb.log(1, "duplicate FIN\n".to_string());
             send_ack(tcb, out);
             return TcbResult::Okay;
         } else if seq != tcb.seqno_them {
+            tcb.log(1, "out-of-order FIN\n".to_string());
             return TcbResult::Okay;
         }
     }
+    tcb.log(1, format!("##{}##\n", Tcb::what_name(what)));
 
     // Срок жизни (`:1970-1980`): `when_created + timeout_connection < secs`, здесь против запланированного срока тика.
     if what == W::Timeout && cx.at_micros > after(tcb.created_micros, u64::from(cx.lifetime_secs)) {
@@ -463,8 +560,9 @@ pub(crate) fn incoming(
                 // `:2013-2026`.
                 tcb.seqno_them = seq;
                 tcb.seqno_me = ack;
+                tcb.log(1, "SYNACK connection established\n".to_string());
                 send_ack(tcb, out);
-                tcb.state = St::EstablishedRecv;
+                tcb.change_state(St::EstablishedRecv);
                 notify(tcb, app, out, cx, AppEvent::Connected, &[]);
             }
             _ => {}
@@ -473,13 +571,13 @@ pub(crate) fn incoming(
         St::EstablishedSend => match what {
             W::Close => {
                 seg_send(tcb, out, &Bytes::empty(), Hold::Static, true);
-                tcb.state = St::FinWait1Send;
+                tcb.change_state(St::FinWait1Send);
             }
             W::Fin => {
                 // `:2042-2052`: второй ACK вслед за ACK `_tcb_seg_recv`; ветка `else` после фильтра FIN недостижима.
                 if seq == tcb.seqno_them {
                     seg_recv(tcb, app, out, cx, &[], seq, true);
-                    tcb.state = St::FinWait1Send;
+                    tcb.change_state(St::FinWait1Send);
                     send_ack(tcb, out);
                 } else {
                     send_ack(tcb, out);
@@ -489,7 +587,7 @@ pub(crate) fn incoming(
                 // `:2053-2066`: итог подтверждения не смотрится, решает только очередь.
                 seg_acknowledge(tcb, ack);
                 if head_is_empty(tcb) {
-                    tcb.state = St::EstablishedRecv;
+                    tcb.change_state(St::EstablishedRecv);
                     notify(tcb, app, out, cx, AppEvent::SendSent, &[]);
                 }
             }
@@ -502,12 +600,12 @@ pub(crate) fn incoming(
         St::EstablishedRecv => match what {
             W::Close => {
                 seg_send(tcb, out, &Bytes::empty(), Hold::Static, true);
-                tcb.state = St::FinWait1Recv;
+                tcb.change_state(St::FinWait1Recv);
             }
             W::Fin => {
                 if seq == tcb.seqno_them {
                     seg_recv(tcb, app, out, cx, &[], seq, true);
-                    tcb.state = St::CloseWait;
+                    tcb.change_state(St::CloseWait);
                     // `application_notify(..., APP_CLOSE, 0, payload_length, ...)`: нагрузки у FIN нет.
                     notify(tcb, app, out, cx, AppEvent::Close, &[]);
                 } else {
@@ -528,7 +626,7 @@ pub(crate) fn incoming(
             W::Fin => {}
             W::Ack => {
                 if seg_acknowledge(tcb, ack) && head_is_empty(tcb) {
-                    tcb.state = St::FinWait1Recv;
+                    tcb.change_state(St::FinWait1Recv);
                     notify(tcb, app, out, cx, AppEvent::SendSent, &[]);
                 }
             }
@@ -540,13 +638,13 @@ pub(crate) fn incoming(
         St::FinWait1Recv => match what {
             W::Fin => {
                 seg_recv(tcb, app, out, cx, &[], seq, true);
-                tcb.state = St::Closing;
+                tcb.change_state(St::Closing);
                 send_ack(tcb, out);
                 notify(tcb, app, out, cx, AppEvent::Close, &[]);
             }
             W::Ack => {
                 if seg_acknowledge(tcb, ack) && they_have_acked_my_fin(tcb) {
-                    tcb.state = St::FinWait2;
+                    tcb.change_state(St::FinWait2);
                     notify(tcb, app, out, cx, AppEvent::Close, &[]);
                 }
             }
@@ -578,7 +676,7 @@ pub(crate) fn incoming(
             }
             W::Fin => {
                 seg_recv(tcb, app, out, cx, &[], seq, true);
-                tcb.state = St::TimeWait;
+                tcb.change_state(St::TimeWait);
                 tcb.deadline_micros = Some(after(cx.at_micros, TIME_WAIT_SECS));
             }
             // ACK, SYN-ACK, RST, DATA и CLOSE (`:2241-2263`): данные здесь не подтверждаются.
@@ -588,7 +686,7 @@ pub(crate) fn incoming(
         St::CloseWait => match what {
             W::Close => {
                 seg_send(tcb, out, &Bytes::empty(), Hold::Static, true);
-                tcb.state = St::LastAck;
+                tcb.change_state(St::LastAck);
             }
             // Напоминание приложению, что его ждут (`:2277-2281`).
             W::Timeout => notify(tcb, app, out, cx, AppEvent::Close, &[]),
@@ -613,6 +711,7 @@ pub(crate) fn incoming(
 /// Уничтожение блока со стороны автомата: очередь освобождена, таймер отвязан (`tcpcon_destroy_tcb`, `:884-909`).
 /// Сброс баннеров и удаление из таблицы делает тот, кто получил `Destroyed`.
 fn destroy(tcb: &mut Tcb) -> TcbResult {
+    tcb.log(2, "--DESTROYED--\n".to_string());
     tcb.segments.clear();
     tcb.deadline_micros = None;
     TcbResult::Destroyed
@@ -633,6 +732,13 @@ fn send_packet(tcb: &Tcb, out: &mut Vec<SegmentOut>, flags: u8, payload: &[u8]) 
 
 /// `_tcb_send_ack` (`src/stack-tcp-core.c:1835-1838`).
 fn send_ack(tcb: &Tcb, out: &mut Vec<SegmentOut>) {
+    tcb.log(
+        0,
+        format!(
+            "xmit ACK ackingthem={}\n",
+            tcb.seqno_them.wrapping_sub(tcb.seqno_them_first)
+        ),
+    );
     send_packet(tcb, out, ACK, &[]);
 }
 
@@ -691,9 +797,27 @@ fn seg_send(tcb: &mut Tcb, out: &mut Vec<SegmentOut>, buf: &Bytes, hold: Hold, i
             .segments
             .back()
             .map_or(tcb.seqno_me, |s| s.seqno.wrapping_add(s.len32()));
+        tcb.log(
+            0,
+            format!(
+                "send = {}-bytes {} @ {}\n",
+                chunk.len(),
+                if is_fin { "FIN" } else { "" },
+                seqno.wrapping_sub(tcb.seqno_me_first)
+            ),
+        );
         // Голова очереди уходит сразу (`:1405-1412`).
         let is_head = tcb.segments.is_empty();
         if is_head {
+            tcb.log(
+                0,
+                format!(
+                    "xmit = {}-bytes {} @ {}\n",
+                    chunk.len(),
+                    if is_fin { "FIN" } else { "" },
+                    seqno.wrapping_sub(tcb.seqno_me_first)
+                ),
+            );
             send_packet(tcb, out, PSH_ACK | if is_fin { FIN } else { 0 }, &chunk);
         }
         tcb.segments.push_back(Segment {
@@ -704,7 +828,7 @@ fn seg_send(tcb: &mut Tcb, out: &mut Vec<SegmentOut>, buf: &Bytes, hold: Hold, i
         });
         // `APP_SENDING` (`:1397-1398`) не шлётся: сюда данные приходят только в EST_SEND, FIN его не шлёт (справка F1).
         if is_head && !is_fin {
-            tcb.state = TcpState::EstablishedSend;
+            tcb.change_state(TcpState::EstablishedSend);
         }
         if last {
             return;
@@ -765,15 +889,19 @@ fn seg_acknowledge(tcb: &mut Tcb, ackno: u32) -> bool {
         length -= seg_len;
         tcb.seqno_me = tcb.seqno_me.wrapping_add(seg_len);
         tcb.ackno_them = tcb.ackno_them.wrapping_add(seg_len);
+        tcb.log(1, format!("ACKed {seg_len}-bytes\n"));
         if ackno == tcb.ackno_them {
             return true;
         }
     }
     // Частичный ACK головы (`:1525-1545`): `seqno_me` уходит вперёд, номер головы нет, и повтор отказывает.
+    let mut partial_fin = None;
     if let Some(seg) = tcb.segments.front_mut()
         && length < seg.len32()
     {
-        let moved = length.wrapping_add(u32::from(seg.is_fin));
+        let fin = seg.is_fin;
+        partial_fin = Some(fin);
+        let moved = length.wrapping_add(u32::from(fin));
         tcb.seqno_me = tcb.seqno_me.wrapping_add(moved);
         tcb.ackno_them = tcb.ackno_them.wrapping_add(moved);
         match seg.hold {
@@ -787,6 +915,12 @@ fn seg_acknowledge(tcb: &mut Tcb, ackno: u32) -> bool {
             }
         }
     }
+    if let Some(fin) = partial_fin {
+        tcb.log(
+            1,
+            format!("ACKed {length}-bytes {}\n", if fin { "FIN" } else { "" }),
+        );
+    }
     true
 }
 
@@ -795,9 +929,15 @@ fn seg_acknowledge(tcb: &mut Tcb, ackno: u32) -> bool {
 fn ack_fin(tcb: &mut Tcb, ackno: u32) -> bool {
     match tcb.segments.front() {
         Some(seg) if seg.seqno.wrapping_add(1) == ackno => {
+            tcb.log(1, "ACKed FIN\n".to_string());
             tcb.seqno_me = tcb.seqno_me.wrapping_add(1);
             tcb.ackno_them = tcb.ackno_them.wrapping_add(1);
             true
+        }
+        Some(seg) if seg.seqno == ackno => false,
+        Some(_) => {
+            tcb.log(1, "@@@@@BAD ACK of FIN@@@@\n".to_string());
+            false
         }
         _ => false,
     }
@@ -839,6 +979,7 @@ fn seg_recv(
         send_ack(tcb, out);
         return;
     }
+    tcb.log(2, format!("received {} bytes\n", payload.len()));
     tcb.seqno_them = tcb
         .seqno_them
         .wrapping_add(wrap32(payload.len()))
@@ -869,6 +1010,26 @@ mod tests {
     /// Время создания блока и срок жизни по умолчанию (`timeout_connection` 30, `src/stack-tcp-core.c:665-667`).
     const T0: u64 = 1_700_000_000_000_000;
     const LIFE: u32 = 30;
+
+    /// Формат `vLOGtcb`: смещения от первых номеров после SYN-ACK, ширина полей C,
+    /// при `dir == 2` префикс до `{` забит пробелами.
+    #[test]
+    fn debug_line_matches_vlogtcb_format() {
+        let mut t = Tcb::new(KEY, S, R, 64, T0);
+        t.seqno_me = S + 10;
+        t.ackno_them = S + 3;
+        t.seqno_them = R + 7;
+        assert_eq!(
+            t.debug_line(1, "##DATA##\n"),
+            "[10.0.0.2:80    8,   8] -->:40000 [  11,   4] {SYN_SENT} ##DATA##\n"
+        );
+        let blanked = t.debug_line(2, "to {ESTABLISHED_RECV}\n");
+        let brace = blanked.find('{').unwrap();
+        assert!(blanked[..brace].chars().all(|c| c == ' '));
+        assert!(blanked[brace..].starts_with("{SYN_SENT} to {ESTABLISHED_RECV}"));
+        assert_eq!(Tcb::what_name(What::SynAck), "SYNACK");
+        assert_eq!(Tcb::state_name(TcpState::FinWait1Send), "FIN-WAIT-1-SEND");
+    }
 
     /// Кадр в сравнении: флаги, seq, ack, длина нагрузки.
     type F = (u8, u32, u32, usize);

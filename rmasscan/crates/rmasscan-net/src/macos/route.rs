@@ -1,38 +1,34 @@
 //! Darwin read-only routing observations. PF_ROUTE handles are nonblocking;
 //! one absolute <=1s deadline covers writes, readiness, EINTR and foreign replies.
 use super::ifinfo;
+use crate::adapter_common::errno_msg;
 use crate::network_plan::{InterfaceObservation, check_observation};
 use crate::route_parse::{
-    LO0, RtReply, defaults_from_rt, defaults6_from_rt, lookup_from_rt, lookup6_from_rt,
+    LO0, RtReply, lookup_from_rt, lookup6_from_rt, merge_defaults_rt, merge_defaults6_rt,
     parse_rt_reply, rt_get_request, rt_get_request6,
 };
+use crate::unix_sys::{last_errno, poll_one, socket};
 use crate::{
     NetError,
     discover::{Iface, Interfaces, Route, RouteTable, RouteV6},
 };
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 const BUF_LEN: usize = 4096;
+/// `NET_RT_DUMP2` (`sys/socket.h` Darwin): дамп таблицы маршрутов, включая scoped-маршруты (`RTF_IFSCOPE`).
+const NET_RT_DUMP2: libc::c_int = 7;
 static SEQ: AtomicI32 = AtomicI32::new(1);
-fn last_errno() -> i32 {
-    std::io::Error::last_os_error()
-        .raw_os_error()
-        .unwrap_or(libc::EIO)
-}
 fn sys(op: &str, e: i32) -> NetError {
-    NetError::System(format!("{op}: {}", std::io::Error::from_raw_os_error(e)))
+    NetError::System(errno_msg(op, e))
 }
 /// Сокет `PF_ROUTE` с фильтром семейства `family` (`AF_INET` или `AF_INET6`).
+/// Без `SOCK_CLOEXEC`: `FD_CLOEXEC` не ставится, а `O_NONBLOCK` ставит `fcntl` после открытия.
 fn route_socket(family: libc::c_int) -> Result<OwnedFd, NetError> {
-    // SAFETY: scalar socket arguments; the result is checked before ownership transfer.
-    let raw = unsafe { libc::socket(libc::PF_ROUTE, libc::SOCK_RAW, family) };
-    if raw < 0 {
-        return Err(sys("socket(PF_ROUTE)", last_errno()));
-    }
-    // SAFETY: raw is a newly acquired descriptor owned solely by this object.
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let fd =
+        socket(libc::PF_ROUTE, libc::SOCK_RAW, family).map_err(|e| sys("socket(PF_ROUTE)", e))?;
     // SAFETY: valid owned descriptor; F_GETFL has no pointer argument.
     let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
     if flags < 0 {
@@ -45,25 +41,17 @@ fn route_socket(family: libc::c_int) -> Result<OwnedFd, NetError> {
     Ok(fd)
 }
 fn ready(fd: &OwnedFd, event: libc::c_short, wait: Duration) -> Result<bool, NetError> {
-    let mut p = libc::pollfd {
-        fd: fd.as_raw_fd(),
-        events: event,
-        revents: 0,
-    };
     // Floor to milliseconds; a sub-ms residual becomes a nonblocking poll.
-    let millis = wait.as_millis().min(50) as libc::c_int;
-    // SAFETY: p is one writable pollfd, fd is owned and millis is bounded.
-    let n = unsafe { libc::poll(&mut p, 1, millis) };
-    if n < 0 {
-        return match last_errno() {
-            libc::EINTR => Ok(false),
-            e => Err(sys("poll(PF_ROUTE)", e)),
-        };
-    }
-    if p.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+    let millis = libc::c_int::try_from(wait.as_millis().min(50)).unwrap_or(libc::c_int::MAX);
+    let (n, revents) = match poll_one(fd.as_fd(), event, millis) {
+        Ok(r) => r,
+        Err(libc::EINTR) => return Ok(false),
+        Err(e) => return Err(sys("poll(PF_ROUTE)", e)),
+    };
+    if revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
         return Err(NetError::System("route socket readiness error".into()));
     }
-    Ok(n > 0 && p.revents & event != 0)
+    Ok(n > 0 && revents & event != 0)
 }
 fn retry_until<T>(
     deadline: Instant,
@@ -124,7 +112,7 @@ fn exchange(
     check_observation(deadline, cancelled)?;
     let fd = route_socket(family)?;
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id() as i32;
+    let pid = std::process::id().cast_signed();
     let req = request(seq, pid);
     let sent = retry_until(deadline, cancelled, Instant::now, |wait| {
         if !ready(&fd, libc::POLLOUT, wait)? {
@@ -169,6 +157,64 @@ fn exchange(
     })
     .map(Some)
 }
+/// Дамп таблицы маршрутов семейства `family` через `sysctl([CTL_NET, PF_ROUTE, 0, family, NET_RT_DUMP2, 0])`:
+/// без привилегий, возвращает в том числе привязанные к интерфейсу маршруты (`RTF_IFSCOPE`, например `default` на
+/// `en0` при активном VPN на `utun`). При росте таблицы между двумя вызовами повторяет до 4 раз.
+fn sysctl_rt_dump2(family: libc::c_int) -> Result<Vec<u8>, NetError> {
+    let mut mib = [libc::CTL_NET, libc::PF_ROUTE, 0, family, NET_RT_DUMP2, 0];
+    for _ in 0..4 {
+        let mut len: libc::size_t = 0;
+        // SAFETY: `mib` — живой массив из 6 `c_int`; `oldp == NULL` запрашивает требуемый размер в `len`.
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                6,
+                std::ptr::null_mut(),
+                &raw mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc < 0 {
+            return Err(sys("sysctl(NET_RT_DUMP2 size)", last_errno()));
+        }
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let mut actual = len.saturating_add(len / 4).saturating_add(256);
+        let mut buf = vec![0u8; actual];
+        // SAFETY: `mib` живой (6 элементов); `buf` имеет длину `actual`, ядро пишет не более `actual` байт и
+        // обновляет `actual` фактической длиной.
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                6,
+                buf.as_mut_ptr().cast::<libc::c_void>(),
+                &raw mut actual,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 {
+            buf.truncate(actual);
+            return Ok(buf);
+        }
+        let e = last_errno();
+        if e != libc::ENOMEM {
+            return Err(sys("sysctl(NET_RT_DUMP2)", e));
+        }
+    }
+    Err(sys("sysctl(NET_RT_DUMP2)", libc::ENOMEM))
+}
+
+fn iface_names() -> BTreeMap<u32, String> {
+    ifinfo::iface_list()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|i| (i.index, i.name))
+        .collect()
+}
+
 pub(crate) struct OsRoutes;
 impl RouteTable for OsRoutes {
     fn lookup(&self, dst: Ipv4Addr) -> Result<Option<Route>, NetError> {
@@ -189,14 +235,20 @@ impl RouteTable for OsRoutes {
         Ok(lookup_from_rt(reply.as_ref(), dst, &ifaces))
     }
     fn default_routes(&self) -> Result<Vec<Route>, NetError> {
-        Ok(defaults_from_rt(
-            rt_get(
-                Ipv4Addr::UNSPECIFIED,
-                Instant::now() + Duration::from_secs(1),
-                &|| false,
-            )?
-            .as_ref(),
-        ))
+        let primary = rt_get(
+            Ipv4Addr::UNSPECIFIED,
+            Instant::now() + Duration::from_secs(1),
+            &|| false,
+        )?;
+        let dump = sysctl_rt_dump2(libc::AF_INET)?;
+        let names = iface_names();
+        merge_defaults_rt(primary.as_ref(), &dump, |idx| {
+            names
+                .get(&idx)
+                .cloned()
+                .unwrap_or_else(|| format!("ifindex {idx}"))
+        })
+        .map_err(|e| NetError::System(format!("route dump: {e}")))
     }
 
     /// `RTM_GET` к IPv6 `dst` (шлюз link-local без KAME-зоны); адрес любого интерфейса это адрес хоста через `lo0`.
@@ -211,9 +263,18 @@ impl RouteTable for OsRoutes {
         Ok(lookup6_from_rt(reply.as_ref(), dst, &own, lo0))
     }
 
-    /// Один маршрут IPv6 по умолчанию: `RTM_GET ::`.
+    /// Маршруты IPv6 по умолчанию: основной (`RTM_GET ::`) плюс дополнительные (включая `RTF_IFSCOPE`) из `NET_RT_DUMP2`.
     fn default_routes_v6(&self) -> Result<Vec<RouteV6>, NetError> {
-        Ok(defaults6_from_rt(rt_get6(Ipv6Addr::UNSPECIFIED)?.as_ref()))
+        let primary = rt_get6(Ipv6Addr::UNSPECIFIED)?;
+        let dump = sysctl_rt_dump2(libc::AF_INET6)?;
+        let names = iface_names();
+        merge_defaults6_rt(primary.as_ref(), &dump, |idx| {
+            names
+                .get(&idx)
+                .cloned()
+                .unwrap_or_else(|| format!("ifindex {idx}"))
+        })
+        .map_err(|e| NetError::System(format!("route dump: {e}")))
     }
 }
 pub(crate) struct OsIfaces;
@@ -240,6 +301,14 @@ mod bounded_tests {
         cell::Cell,
         time::{Duration, Instant},
     };
+    #[test]
+    fn route_socket_keeps_its_flags() {
+        use std::os::fd::AsFd;
+        let fd = route_socket(libc::AF_INET).unwrap();
+        let (status, cloexec) = crate::unix_fd_tests::fd_flags(fd.as_fd());
+        assert_ne!(status & libc::O_NONBLOCK, 0, "route_socket sets O_NONBLOCK");
+        assert!(!cloexec, "route_socket does not set FD_CLOEXEC");
+    }
     #[test]
     fn network_plan_foreign_replies_and_eintr_keep_original_deadline() {
         let start = Instant::now();
@@ -299,5 +368,14 @@ mod bounded_tests {
             );
             assert!(r.is_err());
         }
+    }
+
+    #[test]
+    fn sysctl_rt_dump2_reads_kernel_defaults_without_privileges() {
+        let v4 = OsRoutes.default_routes().unwrap();
+        let v6 = OsRoutes.default_routes_v6().unwrap();
+        // На живом хосте вызов без привилегий не падает; если есть маршруты, ни один не помечен local.
+        assert!(v4.iter().all(|r| !r.local), "{v4:?}");
+        assert!(v6.iter().all(|r| !r.local), "{v6:?}");
     }
 }

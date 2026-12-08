@@ -68,7 +68,7 @@ pub(super) fn prepare_source(root: &Path, source: &Path) -> Result<PathBuf> {
 pub(super) fn validate_package(macos: &Path) -> Result<()> {
     for name in ["studio-ui", "studio-runner"] {
         validate(&macos.join(name))
-            .map_err(|e| format!("{name} cannot be staged in the work session: {e}"))?;
+            .map_err(|e| format!("{name} fails the package executable admission policy: {e}"))?;
     }
     Ok(())
 }

@@ -1,0 +1,9 @@
+#masscan
+open tcp 80 198.18.0.4 1795981496
+open tcp 80 198.18.0.5 1795981496
+open tcp 3389 198.18.0.5 1795981496
+banner tcp 80 198.18.0.5 1795981498 http.server rmasscan-lab
+banner tcp 80 198.18.0.5 1795981498 http HTTP/1.1 200 OK\x0d\x0aServer: rmasscan-lab\x0d\x0a
+banner tcp 80 198.18.0.4 1795981506 http.server rmasscan-lab
+banner tcp 80 198.18.0.4 1795981506 http HTTP/1.1 200 OK\x0d\x0aServer: rmasscan-lab\x0d\x0aContent-Length: 0\x0d\x0a\x0d
+# end

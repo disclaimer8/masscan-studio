@@ -1,0 +1,8 @@
+#masscan
+open tcp 443 198.18.0.5 1795981949
+open tcp 443 198.18.0.5 1795981950
+banner tcp 443 198.18.0.5 1795981952 ssl TLS/1.2 cipher:0xc02f ALERT(0x0228) 
+banner tcp 443 198.18.0.5 1795981952 vuln SSL[HEARTBLEED] 
+banner tcp 443 198.18.0.5 1795981953 ssl TLS/1.2 cipher:0xc02f ALERT(0x0228) 
+banner tcp 443 198.18.0.5 1795981953 vuln SSL[HEARTBLEED] 
+# end

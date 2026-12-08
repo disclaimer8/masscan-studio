@@ -5,13 +5,64 @@
 //! источник тестовых векторов.
 
 use siphasher::sip::SipHasher24;
-use std::hash::Hasher;
 
 /// SipHash-2-4 с ключом `k0, k1` (в C ключ - `uint64_t[2]`, crypto-siphash24.c:128).
 pub fn siphash24(data: &[u8], k0: u64, k1: u64) -> u64 {
-    let mut h = SipHasher24::new_with_keys(k0, k1);
-    h.write(data);
-    h.finish()
+    SipHasher24::new_with_keys(k0, k1).hash(data)
+}
+
+/// Один раунд SipHash-2-4 (crypto-siphash24.c:44-53).
+#[inline(always)]
+fn sip_round(v: &mut [u64; 4]) {
+    v[0] = v[0].wrapping_add(v[1]);
+    v[1] = v[1].rotate_left(13);
+    v[1] ^= v[0];
+    v[0] = v[0].rotate_left(32);
+    v[2] = v[2].wrapping_add(v[3]);
+    v[3] = v[3].rotate_left(16);
+    v[3] ^= v[2];
+    v[0] = v[0].wrapping_add(v[3]);
+    v[3] = v[3].rotate_left(21);
+    v[3] ^= v[0];
+    v[2] = v[2].wrapping_add(v[1]);
+    v[1] = v[1].rotate_left(17);
+    v[1] ^= v[2];
+    v[2] = v[2].rotate_left(32);
+}
+
+/// SipHash-2-4 для входа фиксированной длины `N` (кратно 8 или нет): все полные 8-байтные
+/// блоки идут циклом, последний блок содержит остаток и длину в старшем байте, как в C
+/// (crypto-siphash24.c:59-101). Результат побитово равен [`siphash24`].
+#[inline(always)]
+fn siphash24_fixed<const N: usize>(data: &[u8; N], k0: u64, k1: u64) -> u64 {
+    let mut v = [
+        k0 ^ 0x736f_6d65_7073_6575,
+        k1 ^ 0x646f_7261_6e64_6f6d,
+        k0 ^ 0x6c79_6765_6e65_7261,
+        k1 ^ 0x7465_6462_7974_6573,
+    ];
+    let (chunks, rem) = data.as_chunks::<8>();
+    for c in chunks {
+        let m = u64::from_le_bytes(*c);
+        v[3] ^= m;
+        sip_round(&mut v);
+        sip_round(&mut v);
+        v[0] ^= m;
+    }
+    let mut last = (N as u64) << 56;
+    for (i, &b) in rem.iter().enumerate() {
+        last |= u64::from(b) << (8 * i);
+    }
+    v[3] ^= last;
+    sip_round(&mut v);
+    sip_round(&mut v);
+    v[0] ^= last;
+    v[2] ^= 0xff;
+    sip_round(&mut v);
+    sip_round(&mut v);
+    sip_round(&mut v);
+    sip_round(&mut v);
+    v[0] ^ v[1] ^ v[2] ^ v[3]
 }
 
 /// syn-cookie.c:135-151.
@@ -32,7 +83,7 @@ pub fn syn_cookie_ipv4(
     data[8..12].copy_from_slice(&ip_me.to_le_bytes());
     data[12..16].copy_from_slice(&port_me.to_le_bytes());
     // x[0] = x[1] = entropy (syn-cookie.c:142-143).
-    siphash24(&data, entropy, entropy)
+    siphash24_fixed(&data, entropy, entropy)
 }
 
 /// syn-cookie.c:155-171. SipHash-2-4 по `uint64_t data[5]` (LE хоста, 40 байт):
@@ -57,7 +108,7 @@ pub fn syn_cookie_ipv6(
     data[24..32].copy_from_slice(&(ip_me as u64).to_le_bytes());
     let ports = (port_them << 16) | port_me;
     data[32..40].copy_from_slice(&u64::from(ports).to_le_bytes());
-    siphash24(&data, entropy, entropy)
+    siphash24_fixed(&data, entropy, entropy)
 }
 
 /// Cookie `[id|seq]` ICMP Echo: `syn_cookie(ip_them, Templ_ICMP_echo, ip_me, 0, entropy)` с `port_me = 0`,

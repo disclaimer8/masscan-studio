@@ -1,0 +1,289 @@
+[mp-live] start 2026-12-04T20:26:22Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[mp-live] start 2026-12-04T20:26:22Z
+[mp-live] start 2026-12-04T20:26:22Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+--- scanner routes ---
+--- scanner routes ---
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 
+	nexthop via 198.18.2.1 dev vs1 weight 1 
+198.18.1.0/24 dev vs0 proto kernel scope link src 198.18.1.9 
+198.18.2.0/24 dev vs1 proto kernel scope link src 198.18.2.9 
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 
+	nexthop via 198.18.2.1 dev vs1 weight 1 
+198.18.1.0/24 dev vs0 proto kernel scope link src 198.18.1.9 
+198.18.2.0/24 dev vs1 proto kernel scope link src 198.18.2.9 
+198.18.99.2 via 198.18.1.1 dev vs0 src 198.18.1.9 uid 0 
+    cache 
+198.18.99.2 via 198.18.1.1 dev vs0 src 198.18.1.9 uid 0 
+    cache 
+[mp-live] rust rc=0
+[mp-live] rust rc=0
+[mp-live] oracle rc=1
+[mp-live] oracle rc=1
+rust: open=False banner=False routed_ttl63_at_target=True
+oracle: open=False banner=False routed_ttl63_at_target=False
+verdict: FAIL
+rust: open=False banner=False routed_ttl63_at_target=True
+oracle: open=False banner=False routed_ttl63_at_target=False
+verdict: FAIL
+[mp-live] verdict rc=1 at 2026-12-04T20:26:34Z
+[mp-live] verdict rc=1 at 2026-12-04T20:26:34Z
+[mp-live] ALL DONE 2026-12-04T20:26:34Z
+[mp-live] ALL DONE 2026-12-04T20:26:34Z
+[mp-live] start 2026-12-04T20:28:28Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[mp-live] start 2026-12-04T20:28:28Z
+[mp-live] start 2026-12-04T20:28:28Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+--- scanner routes ---
+--- scanner routes ---
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 onlink 
+	nexthop via 198.18.2.1 dev vs1 weight 1 onlink 
+203.0.113.0/24 dev vs0 proto kernel scope link src 203.0.113.1 
+203.0.114.0/24 dev vs1 proto kernel scope link src 203.0.114.1 
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 onlink 
+	nexthop via 198.18.2.1 dev vs1 weight 1 onlink 
+203.0.113.0/24 dev vs0 proto kernel scope link src 203.0.113.1 
+203.0.114.0/24 dev vs1 proto kernel scope link src 203.0.114.1 
+198.18.99.2 via 198.18.1.1 dev vs0 src 203.0.113.1 uid 0 
+    cache 
+198.18.99.2 via 198.18.1.1 dev vs0 src 203.0.113.1 uid 0 
+    cache 
+[mp-live] rust rc=0
+[mp-live] rust rc=0
+[mp-live] start 2026-12-04T21:19:42Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[mp-live] start 2026-12-04T21:19:42Z
+[mp-live] start 2026-12-04T21:19:42Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+--- tx-checksumming after ethtool ---
+--- tx-checksumming after ethtool ---
+mp-scan-3002460 vs0: mp-scan-3002460 vs0: ethtool -k failed
+mp-rtr-3002460 vr2: ethtool -k failed
+mp-rtr-3002460 vr2: ethtool -k failed
+mp-tgt-3002460 vt0: ethtool -k failed
+mp-tgt-3002460 vt0: ethtool -k failed
+--- scanner routes ---
+ethtool -k failed
+--- scanner routes ---
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 onlink 
+	nexthop via 198.18.2.1 dev vs1 weight 1 onlink 
+203.0.113.0/24 dev vs0 proto kernel scope link src 203.0.113.1 
+203.0.114.0/24 dev vs1 proto kernel scope link src 203.0.114.1 
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 onlink 
+	nexthop via 198.18.2.1 dev vs1 weight 1 onlink 
+203.0.113.0/24 dev vs0 proto kernel scope link src 203.0.113.1 
+203.0.114.0/24 dev vs1 proto kernel scope link src 203.0.114.1 
+198.18.99.2 via 198.18.1.1 dev vs0 src 203.0.113.1 uid 0 
+    cache 
+198.18.99.2 via 198.18.1.1 dev vs0 src 203.0.113.1 uid 0 
+    cache 
+[mp-live] rust rc=0
+[mp-live] rust rc=0
+Terminated                 ip netns exec "$NS_S" "$bin" "${extra[@]}" --adapter-ip 198.18.1.9 -p80 198.18.99.2 --banners --rate 10 --wait 5 --seed 1 --retries 0 -oL "$OUT/$who.txt" > "$OUT/$who.stdout" 2> "$OUT/$who.stderr"
+Terminated                 ip netns exec "$NS_S" "$bin" "${extra[@]}" --adapter-ip 198.18.1.9 -p80 198.18.99.2 --banners --rate 10 --wait 5 --seed 1 --retries 0 -oL "$OUT/$who.txt" > "$OUT/$who.stdout" 2> "$OUT/$who.stderr"
+[mp-live] oracle rc=143
+[mp-live] oracle rc=143
+Terminated                 ip netns exec "$NS_S" "$bin" "${extra[@]}" --adapter-ip 198.18.1.9 -p80 198.18.99.2 --banners --rate 10 --wait 5 --seed 1 --retries 0 -oL "$OUT/$who.txt" > "$OUT/$who.stdout" 2> "$OUT/$who.stderr"
+[mp-live] oracle rc=143
+Terminated                 ip netns exec "$NS_S" "$bin" "${extra[@]}" --adapter-ip 198.18.1.9 -p80 198.18.99.2 --banners --rate 10 --wait 5 --seed 1 --retries 0 -oL "$OUT/$who.txt" > "$OUT/$who.stdout" 2> "$OUT/$who.stderr"
+[mp-live] oracle rc=143
+Terminated                 ip netns exec "$NS_T" pkill -f "python3 - 198.18.99.2" 2> /dev/null
+Terminated                 ip netns exec "$NS_T" pkill -f "python3 - 198.18.99.2" 2> /dev/null
+Terminated                 ip netns exec "$NS_T" pkill -f "python3 - 198.18.99.2" 2> /dev/null
+Terminated                 ip netns exec "$NS_T" pkill -f "python3 - 198.18.99.2" 2> /dev/null
+/home/a1/rm-mp-live-r1/run-multipath-live.sh: line 109: lp: unbound variable
+/home/a1/rm-mp-live-r1/run-multipath-live.sh: line 109: lp: unbound variable
+rust: open=False banner=False routed_ttl254_at_target=True
+oracle: open=False banner=False routed_ttl254_at_target=False
+verdict: FAIL
+rust: open=False banner=False routed_ttl254_at_target=True
+oracle: open=False banner=False routed_ttl254_at_target=False
+verdict: FAIL
+[mp-live] verdict rc=1 at 2026-12-04T21:43:32Z
+[mp-live] verdict rc=1 at 2026-12-04T21:43:32Z
+[mp-live] ALL DONE 2026-12-04T21:43:32Z
+[mp-live] ALL DONE 2026-12-04T21:43:32Z
+[mp-live] start 2026-12-05T21:36:06Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[mp-live] start 2026-12-05T21:36:06Z
+[mp-live] start 2026-12-05T21:36:06Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+--- tx-checksumming after ethtool ---
+mp-scan-3662868:vs0: --- tx-checksumming after ethtool ---
+mp-scan-3662868:vs0: tx-checksumming: off
+tx-checksumming: off
+mp-rtr-3662868:vr2: mp-rtr-3662868:vr2: tx-checksumming: off
+tx-checksumming: off
+mp-tgt-3662868:vt0: mp-tgt-3662868:vt0: tx-checksumming: off
+tx-checksumming: off
+--- scanner routes ---
+--- scanner routes ---
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 onlink 
+	nexthop via 198.18.2.1 dev vs1 weight 1 onlink 
+203.0.113.0/24 dev vs0 proto kernel scope link src 203.0.113.1 
+203.0.114.0/24 dev vs1 proto kernel scope link src 203.0.114.1 
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 onlink 
+	nexthop via 198.18.2.1 dev vs1 weight 1 onlink 
+203.0.113.0/24 dev vs0 proto kernel scope link src 203.0.113.1 
+203.0.114.0/24 dev vs1 proto kernel scope link src 203.0.114.1 
+198.18.99.2 via 198.18.1.1 dev vs0 src 203.0.113.1 uid 0 
+    cache 
+198.18.99.2 via 198.18.1.1 dev vs0 src 203.0.113.1 uid 0 
+    cache 
+[mp-live] rust rc=0
+[mp-live] rust rc=0
+[mp-live] start 2026-12-06T11:44:15Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[mp-live] start 2026-12-06T11:44:15Z
+[mp-live] start 2026-12-06T11:44:15Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+--- tx-checksumming after ethtool ---
+--- tx-checksumming after ethtool ---
+mp-scan-4045915:vs0: mp-scan-4045915:vs0: tx-checksumming: off
+tx-checksumming: off
+mp-rtr-4045915:vr2: mp-rtr-4045915:vr2: tx-checksumming: off
+tx-checksumming: off
+mp-tgt-4045915:vt0: mp-tgt-4045915:vt0: tx-checksumming: off
+tx-checksumming: off
+--- scanner routes ---
+--- scanner routes ---
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 onlink 
+	nexthop via 198.18.2.1 dev vs1 weight 1 onlink 
+203.0.113.0/24 dev vs0 proto kernel scope link src 203.0.113.1 
+203.0.114.0/24 dev vs1 proto kernel scope link src 203.0.114.1 
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 onlink 
+	nexthop via 198.18.2.1 dev vs1 weight 1 onlink 
+203.0.113.0/24 dev vs0 proto kernel scope link src 203.0.113.1 
+203.0.114.0/24 dev vs1 proto kernel scope link src 203.0.114.1 
+198.18.99.2 via 198.18.1.1 dev vs0 src 203.0.113.1 uid 0 
+    cache 
+198.18.99.2 via 198.18.1.1 dev vs0 src 203.0.113.1 uid 0 
+    cache 
+[mp-live] rust rc=0
+[mp-live] rust rc=0
+[mp-live] start 2026-12-06T20:48:16Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[mp-live] start 2026-12-06T20:48:16Z
+[mp-live] start 2026-12-06T20:48:16Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+--- tx-checksumming after ethtool ---
+--- tx-checksumming after ethtool ---
+mp-scan-104412:vs0: mp-scan-104412:vs0: tx-checksumming: off
+tx-checksumming: off
+mp-rtr-104412:vr2: mp-rtr-104412:vr2: tx-checksumming: off
+tx-checksumming: off
+mp-tgt-104412:vt0: mp-tgt-104412:vt0: tx-checksumming: off
+tx-checksumming: off
+--- scanner routes ---
+--- scanner routes ---
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 onlink 
+	nexthop via 198.18.2.1 dev vs1 weight 1 onlink 
+203.0.113.0/24 dev vs0 proto kernel scope link src 203.0.113.1 
+203.0.114.0/24 dev vs1 proto kernel scope link src 203.0.114.1 
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 onlink 
+	nexthop via 198.18.2.1 dev vs1 weight 1 onlink 
+203.0.113.0/24 dev vs0 proto kernel scope link src 203.0.113.1 
+203.0.114.0/24 dev vs1 proto kernel scope link src 203.0.114.1 
+198.18.99.2 via 198.18.1.1 dev vs0 src 203.0.113.1 uid 0 
+    cache 
+198.18.99.2 via 198.18.1.1 dev vs0 src 203.0.113.1 uid 0 
+    cache 
+[mp-live] rust rc=0
+[mp-live] rust rc=0
+[mp-live] oracle rc=0
+[mp-live] oracle rc=0
+rust: open=True banner=True routed_ttl254_at_target=True
+oracle: open=True banner=False routed_ttl254_at_target=True
+verdict: FAIL
+rust: open=True banner=True routed_ttl254_at_target=True
+oracle: open=True banner=False routed_ttl254_at_target=True
+verdict: FAIL
+[mp-live] verdict rc=1 at 2026-12-06T20:48:39Z
+[mp-live] verdict rc=1 at 2026-12-06T20:48:39Z
+[mp-live] ALL DONE 2026-12-06T20:48:39Z
+[mp-live] ALL DONE 2026-12-06T20:48:39Z
+[mp-live] start 2026-12-06T20:55:08Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+[mp-live] start 2026-12-06T20:55:08Z
+[mp-live] start 2026-12-06T20:55:08Z
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+1df31f50c229d952303c69d533df2d3d4def1b873491157d9d63c7dc1534f42d  /home/a1/rm-smb-live-r4/target/release/rmasscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e  /home/a1/rmasscan-oracle/masscan/bin/masscan
+--- tx-checksumming after ethtool ---
+--- tx-checksumming after ethtool ---
+mp-scan-110581:vs0: mp-scan-110581:vs0: tx-checksumming: off
+tx-checksumming: off
+mp-rtr-110581:vr2: mp-rtr-110581:vr2: tx-checksumming: off
+tx-checksumming: off
+mp-tgt-110581:vt0: mp-tgt-110581:vt0: tx-checksumming: off
+tx-checksumming: off
+--- scanner routes ---
+--- scanner routes ---
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 onlink 
+	nexthop via 198.18.2.1 dev vs1 weight 1 onlink 
+203.0.113.0/24 dev vs0 proto kernel scope link src 203.0.113.1 
+203.0.114.0/24 dev vs1 proto kernel scope link src 203.0.114.1 
+default 
+	nexthop via 198.18.1.1 dev vs0 weight 1 onlink 
+	nexthop via 198.18.2.1 dev vs1 weight 1 onlink 
+203.0.113.0/24 dev vs0 proto kernel scope link src 203.0.113.1 
+203.0.114.0/24 dev vs1 proto kernel scope link src 203.0.114.1 
+198.18.99.2 via 198.18.1.1 dev vs0 src 203.0.113.1 uid 0 
+    cache 
+198.18.99.2 via 198.18.1.1 dev vs0 src 203.0.113.1 uid 0 
+    cache 
+[mp-live] rust rc=0
+[mp-live] rust rc=0
+[mp-live] oracle rc=0
+[mp-live] oracle rc=0
+rust: open=True banner=True routed_ttl254_at_target=True
+oracle: open=True banner=False routed_ttl254_at_target=True
+verdict: PASS
+rust: open=True banner=True routed_ttl254_at_target=True
+oracle: open=True banner=False routed_ttl254_at_target=True
+verdict: PASS
+[mp-live] verdict rc=0 at 2026-12-06T20:55:31Z
+[mp-live] verdict rc=0 at 2026-12-06T20:55:31Z
+[mp-live] ALL DONE 2026-12-06T20:55:31Z
+[mp-live] ALL DONE 2026-12-06T20:55:31Z

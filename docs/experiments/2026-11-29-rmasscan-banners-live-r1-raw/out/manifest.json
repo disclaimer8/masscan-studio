@@ -1,0 +1,38 @@
+{
+  "banners": "linux",
+  "conf_masked": false,
+  "created_utc": 1795981172.2763648,
+  "lab": {
+    "sha256": "9db176ea9567b270aaf89aea1d9a240444ee40154ec23ba760522b6a26524efa",
+    "size": 8553384
+  },
+  "lab_id": "8b3b721d-daac-4aad-87c5-8a5e1ac83b9b",
+  "oracle": {
+    "sha256": "8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e",
+    "size": 2106920
+  },
+  "rmasscan": {
+    "sha256": "042477a93d2e4ff4b3e0ff956cad656003decd65ff5b79b58934f8b5c363ca6c",
+    "size": 3031496
+  },
+  "schema": 1,
+  "stand": {
+    "default_route": "via 198.18.0.2 dev veth-a (scanner namespace only)",
+    "open_ports": [
+      80,
+      8080
+    ],
+    "peer_if": "veth-b",
+    "peer_ips": [
+      "198.18.0.2",
+      "198.18.0.3",
+      "198.18.0.4",
+      "198.18.0.5"
+    ],
+    "peer_mac": "02:aa:00:00:00:02",
+    "scanner_if": "veth-a",
+    "scanner_ip": "198.18.0.1",
+    "scanner_mac": "02:aa:00:00:00:01"
+  },
+  "suite": "banners-suite linux"
+}

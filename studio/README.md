@@ -4,9 +4,9 @@
 `MacPhysical`, `LinuxPhysical` and `WindowsPhysical`. A saved profile from another
 OS remains readable but cannot start on the wrong OS. The older `MacNetwork`
 profile retains its sealed fixture and single-target acceptance restrictions.
-IPC v5 requires the matching helper. This is not a notarized release.
+IPC v5 requires the matching helper. Local builds use ad-hoc signing on macOS.
 Use the [release checklist](RELEASE-CHECKLIST.md) and
-[current integration evidence](../docs/experiments/2026-11-10-studio-integration.md)
+[integration report](../docs/experiments/2026-11-10-studio-integration.md)
 for the exact scope of verification.
 
 This workspace connects the selected Slint interface to the current `rmasscan`
@@ -84,6 +84,8 @@ Studio (one Mac, one macOS version, debug build) is recorded in
 `docs/experiments/2026-10-26-studio-mac-feth-raw-acceptance.md`; its status
 words there govern.
 
+On an Ubuntu X11 desktop, install the [runtime packages](PACKAGING.md#linux-baseline-release) before launching the extracted UI.
+
 ## Ordinary network scanning
 
 Fresh settings select the native OS profile with empty targets and rate 100.
@@ -116,13 +118,8 @@ profile exclusively for a sealed synthetic multi-peer/routed fixture on this Mac
 The helper enforces its exact topology before opening a packet adapter. Arbitrary
 Wi-Fi/Ethernet devices are not enabled through this fixture profile; use the
 separate ordinary-network profile above for authorized devices.
-Windows/Linux show **Mac network · scanning disabled**; read-only physical route
-checks are macOS-only. This is not a general-network release.
-
-No targets are inferred from the current network. Existing feth and Simulation
-profile meanings and saved settings are unchanged. Follow the
-[release checklist](RELEASE-CHECKLIST.md) for the separate owned-target policy and
-physical-interface acceptance still required before enabling broader use.
+On Linux and Windows, select the local native profile for ordinary IPv4/TCP
+jobs. The fixture profile requires macOS.
 
 Enter IPv4 addresses, CIDRs or ranges, TCP ports, optional exclusions and a rate.
 **Check settings** validates without manufacturing an adapter or sending packets.
@@ -231,23 +228,14 @@ On Linux x86-64/glibc, supply the package's `studio-runner` path to those same
 commands. Install `pkexec`, `polkitd` and `binutils`, and run a desktop polkit
 authentication agent. The installed path is
 `/usr/local/libexec/masscan-studio/<sha256>/studio-runner`. No custom polkit policy
-or service is installed. **Authorize** establishes the session; Linux network
-preflight reports unavailable and raw scanning stays closed on Linux. CI tests actual
-pkexec with a temporary policy in its disposable VM; desktop prompt interaction
-still needs manual verification.
+or service is installed. Run the UI as an ordinary user. **Authorize** opens
+the session for the installed runner. CI exercises pkexec in a disposable VM.
+The [release checklist](RELEASE-CHECKLIST.md) tracks desktop authorization and
+physical-interface checks for the release candidate.
 
-## Deliberate current limits
-
-Simulation uses authenticated named pipes on Windows and inherited anonymous
-pipes on macOS/Linux. Windows checks both peer processes using retained handles,
-user/logon identity and a protected pipe DACL; it does not elevate. Unix sockets
-have peer identity tests on macOS/Linux; system elevation is implemented on both.
-Do not launch the UI with sudo or as Administrator. Linux desktop session
-authorization/cancellation acceptance, physical NIC selection and Windows/Linux
-raw profiles remain open. Linux setup installation is recorded separately above.
-Raw scanning is gated per profile, independently of host actions and saved
-profiles: open for Mac feth on macOS, closed for every Windows and Linux raw
-profile and for physical NICs.
+Simulation uses an ordinary runner. On Windows, Studio checks both named-pipe
+peers using retained process handles and the user and logon identities. On macOS
+and Linux, Simulation communicates over inherited pipes.
 
 ## Windows session authorization
 
@@ -265,8 +253,7 @@ no service or driver. Run `studio-ui.exe` as an ordinary user. **Authorize** ope
 UAC for that exact installed runner; **Lock** ends the session. Use the same
 Windows account for consent. Authorizing with another account is unsupported.
 The personal build is unsigned, so UAC identifies an unknown publisher.
-Windows preflight reports unavailable; raw scanning stays closed on Windows. Simulation
-uses an ordinary runner. Rebuilt packages require their matching installed hash.
+The Windows physical profile requires Npcap. Simulation uses an ordinary runner. Rebuilt packages require their matching installed hash.
 The tools executable works without a source checkout or Rust installation.
 
 ## Host actions and export

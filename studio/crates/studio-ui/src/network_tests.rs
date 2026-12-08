@@ -401,16 +401,7 @@ fn history_edit_profile_and_repeat_keep_selected_coverage_with_filtered_and_zero
         let value = NetworkCoverage::from_saved(&saved).unwrap().unwrap();
         let original = network_ui::coverage(&ui, Some(&value)).unwrap();
         *cache.borrow_mut() = Some(original.clone());
-        let rows = Rows {
-            observations: RefCell::new(HashMap::new()),
-            hosts: RefCell::new(HashMap::new()),
-            table: RefCell::new(Table::new(0)),
-            keys: RefCell::new(HashMap::new()),
-            notify: ModelNotify::default(),
-            summary_dirty: Cell::new(true),
-            simulation: Cell::new(false),
-            archived: Cell::new(false),
-        };
+        let rows = Rows::default();
         let mut observations = store.observations(saved.scan).unwrap();
         // Keep the observed clock collision deterministic: plain "80" also
         // matches the discovered-time column of the port90 row.

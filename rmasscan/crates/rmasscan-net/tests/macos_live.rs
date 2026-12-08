@@ -47,7 +47,7 @@ use rmasscan_core::receive::{PortStatus, Reply};
 use rmasscan_core::targets::{add_target_string, parse_ports};
 use rmasscan_engine::{
     AdapterPair, Checkpoint, Engine, EngineHandle, EngineOptions, Event, FailReason, IoError,
-    Outcome, Reason, Rx, RxHealth, SendStatus, Tx, TxBatch,
+    Outcome, Reason, Rx, RxHealth, SendStatus, Tx, TxBatch, TxBatchError,
 };
 use rmasscan_net::{
     NetStats, NetStatsHandle, OpenedAdapter, iface_exists, inventory_bpf, nic_mac, nic_mac_masked,
@@ -272,7 +272,7 @@ impl Tx for GuardTx {
 
     /// Каждый кадр пачки проверяется до проброса; `uncertain_after` режет
     /// пачку ровно на своём номере.
-    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, IoError> {
+    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, TxBatchError> {
         for f in frames {
             assert_lab_frame(f);
         }
@@ -444,7 +444,7 @@ impl Tx for GuardPeerTx {
         self.inner.max_batch()
     }
 
-    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, IoError> {
+    fn send_batch(&mut self, frames: &[&[u8]], timeout: Duration) -> Result<TxBatch, TxBatchError> {
         for frame in frames {
             assert_eq!(frame.len(), 60, "injector frame length");
             assert_eq!(frame[0..6], SRC_MAC, "injector dst MAC is not the scanner");

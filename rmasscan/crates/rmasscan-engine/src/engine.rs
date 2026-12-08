@@ -30,6 +30,7 @@
 //! очереди кадров стека адаптера (`stack_out`) только на перекладывание готовых
 //! кадров; две эти блокировки никогда не держатся вместе.
 
+use rmasscan_core::fxhash::FxBuild;
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
@@ -40,11 +41,12 @@ use std::time::Duration;
 
 use rmasscan_core::arp::ARP_FRAME_LEN;
 use rmasscan_core::banner::BannerRecord;
+#[cfg(test)]
 use rmasscan_core::ndp::NDP_FRAME_LEN;
 use rmasscan_core::packet::LinkType;
 use rmasscan_core::probe::{NicBinding, PlanError, ProbeCursor, ReadyPlan};
 use rmasscan_core::receive::{PortStatus, Reply, arp_reply_for, ndp_reply_for, parse_reply};
-use rmasscan_core::stack::{StackOutput, StackStats, TableParams, TcpStack};
+use rmasscan_core::stack::{SourceRanges, StackOutput, StackStats, TableParams, TcpStack};
 use rmasscan_core::tcp_frame::{TcpFrameBuilder, stateless_rst, tcp_segment};
 use rmasscan_core::throttle::{Clock, SystemClock, Throttler};
 
@@ -234,7 +236,7 @@ type DedupKey = (u32, u16, u32, u16, u8, u8, Option<(u128, u128)>);
 #[derive(Debug)]
 pub struct DedupCache {
     cap: usize,
-    set: HashSet<DedupKey>,
+    set: HashSet<DedupKey, FxBuild>,
     order: VecDeque<DedupKey>,
 }
 
@@ -243,7 +245,7 @@ impl DedupCache {
         let cap = capacity.clamp(1, MAX_DEDUP_ENTRIES);
         Self {
             cap,
-            set: HashSet::new(),
+            set: HashSet::with_hasher(FxBuild::default()),
             order: VecDeque::new(),
         }
     }
@@ -666,7 +668,7 @@ struct Shared {
     /// Кадры Neighbor Advertisement от RX к TX своего адаптера (`stack_transmit_packetbuffer`, stack-queue.h:36:
     /// RX форматирует ответ, отправляет TX). Пишет RX-поток адаптера, читает его TX-поток. Пусто и не читается у
     /// адаптера без `source_ipv6`, поэтому путь IPv4 не меняется.
-    ndp_out: Vec<Mutex<VecDeque<[u8; NDP_FRAME_LEN]>>>,
+    ndp_out: Vec<Mutex<VecDeque<Vec<u8>>>>,
     /// `plan.nics()[k].source_ipv6.is_some()`: отвечает ли адаптер `k` на Neighbor Solicitation.
     ndp_enabled: Vec<bool>,
     /// [`EngineOptions::arp_responder`].
@@ -965,8 +967,8 @@ const ARP_OUT_CAP: usize = 64;
 /// снятие, отправка идёт без неё), очередь остаётся на месте со своей ёмкостью, и ответ на редкий запрос не стоит
 /// выделения памяти в RX (ревью задачи 14a, M5). Головой очереди владеет только этот TX-поток (RX кладёт в хвост,
 /// `finalize` читает после выхода потоков), поэтому первые `snapshot` кадров и есть снимок.
-fn flush_replies<const N: usize>(
-    queue: &Mutex<VecDeque<[u8; N]>>,
+fn flush_replies<F: AsRef<[u8]>>(
+    queue: &Mutex<VecDeque<F>>,
     keep_going: &dyn Fn() -> bool,
     tx: &mut dyn Tx,
     timeout: Duration,
@@ -986,7 +988,7 @@ fn flush_replies<const N: usize>(
             break;
         };
         taken += 1;
-        if let Ok(SendStatus::Sent) = tx.send(&frame, timeout) {
+        if let Ok(SendStatus::Sent) = tx.send(frame.as_ref(), timeout) {
             sent += 1;
         }
     }
@@ -1259,7 +1261,23 @@ fn run_tx(
                     }
                 }
                 Err(e) => {
-                    shared.fail(FailReason::TxError(e.message));
+                    // Нарушение инварианта `TxBatchError`: при фатальном сбое не могли
+                    // уйти все `n` кадров (и тем более больше `n`).
+                    if e.sent >= n {
+                        shared.fail(FailReason::TxUncertain);
+                        break 'run END_HALTED;
+                    }
+                    if e.sent > 0 {
+                        // Принятый до сбоя префикс засчитывается в курсор и счётчики;
+                        // ошибка сразу завершает скан без сна и без окна гонки с Pause/Stop.
+                        let last = probes[e.sent - 1].index;
+                        cursor.advance_sent_n(e.sent);
+                        mid_burst.set(cursor.position() == last);
+                        my_sent += e.sent as u64;
+                        shared.sent.fetch_add(e.sent as u64, Ordering::AcqRel);
+                        shared.positions[idx].store(cursor.position(), Ordering::Release);
+                    }
+                    shared.fail(FailReason::TxError(e.error.message));
                     break 'run END_HALTED;
                 }
             }
@@ -1888,12 +1906,13 @@ impl Engine {
         // Своя таблица стека у каждого RX-потока (`tcpcon_create_table` в `receive_thread`, `src/main.c:612`): ёмкость
         // и бюджет скана делятся между адаптерами, ёмкость не меньше 1024.
         let tables: Vec<Option<Box<dyn TcpStack>>> = (0..count)
-            .map(|_| {
+            .map(|k| {
                 options.tcp_stack.as_ref().map(|o| {
                     o.factory.new_table(TableParams {
                         seed: plan.effective().seed(),
                         capacity: (o.table_capacity / count).max(1024),
                         banner_byte_budget: o.banner_byte_budget / count,
+                        source: source_ranges(&rx_plans[k]),
                     })
                 })
             })
@@ -1951,6 +1970,18 @@ impl Engine {
 /// План для RX-потока адаптера `k`: `parse_reply` сверяет адрес и порты
 /// источника с `plan.binding()` (то есть с `nic[0]`), поэтому для `k > 0`
 /// адаптер `k` ставится первым.
+/// Диапазоны источника адаптера этого RX-плана для реконнекта таблицы (`stack->src`): порты привязки,
+/// диапазон адресов IPv4 и одиночный адрес IPv6.
+fn source_ranges(plan: &ReadyPlan) -> SourceRanges {
+    let binding = plan.binding();
+    let nic = plan.nics().first();
+    SourceRanges {
+        ports: binding.source_ports,
+        ipv4: nic.map(|n| (binding.source_ipv4, n.source_ipv4_last)),
+        ipv6: nic.and_then(|n| n.source_ipv6).map(|a| (a, a)),
+    }
+}
+
 fn rx_plan(plan: &ReadyPlan, k: usize) -> Result<ReadyPlan, PlanError> {
     if k == 0 {
         return Ok(plan.clone());
@@ -2231,6 +2262,18 @@ mod tests {
             source_ports: (40000, 40015),
         });
         ReadyPlan::new_cli(eff, vec![nic]).unwrap()
+    }
+
+    /// Диапазоны источника таблицы берутся из привязки RX-плана: порты, диапазон IPv4 и одиночный IPv6 (Р10).
+    #[test]
+    fn source_ranges_come_from_the_rx_plan_binding() {
+        let plan = plan12(0, Shard::default(), 0);
+        let ranges = source_ranges(&plan);
+        assert_eq!(ranges.ports, (40000, 40015));
+        assert_eq!(ranges.ipv4, Some((0xc612_0063, 0xc612_0063)));
+        assert_eq!(ranges.ipv6, None);
+        let rotated = rx_plan(&plan, 0).unwrap();
+        assert_eq!(source_ranges(&rotated), ranges);
     }
 
     /// range = 4 адреса x 3 порта = 12.

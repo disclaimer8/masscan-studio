@@ -59,9 +59,9 @@ use rmasscan_engine::{
     AdapterPair, BannerOptions, Engine, EngineOptions, Event, Outcome, Output, Progress, Reason,
     RxHealth, StackSummary, TcpStackOptions,
 };
-use rmasscan_net::arp_resolve::{ArpPolicy, NextHopKind, arp_binding, resolve_next_hop_until};
+use rmasscan_net::arp_resolve::{ArpPolicy, NextHopKind, arp_binding, resolve_next_hop_until_vlan};
 use rmasscan_net::discover::{NextHopWhy, Source, usable_source_mac};
-use rmasscan_net::ndp_resolve::{NdpPolicy, ndp_binding, resolve_next_hop_v6_until};
+use rmasscan_net::ndp_resolve::{NdpPolicy, ndp_binding, resolve_next_hop_v6_until_vlan};
 use rmasscan_net::{
     DetectError, Detected, DetectedV6, Iface, Interfaces, NetError, NextHop, NextHop6, Overrides,
     RouteTable, Targets, Targets6, detect, detect_mixed, detect_offline, detect_v6,
@@ -248,6 +248,20 @@ fn bracket6(ip: Ipv6Addr) -> String {
     format!("[{}]", format_ipv6_c(u128::from(ip)))
 }
 
+/// Расширение порта источника по умолчанию до модели C {p, p+16} при `--banners` (Р10): только
+/// автоопределённый одиночный порт и только если p+16 влезает в u16. Явный `--source-port` (Given) и
+/// диапазоны не трогаются.
+fn widen_banners_ports(ports: (u16, u16), source: Source, banners: bool) -> (u16, u16) {
+    if banners
+        && source == Source::Detected
+        && ports.0 == ports.1
+        && let Some(last) = ports.0.checked_add(16)
+    {
+        return (ports.0, last);
+    }
+    ports
+}
+
 /// Адаптер `k` плана CLI. `--adapter-ip A-B` живёт только в `nics[k]` (одиночное поле хранит первый адрес `nic[0]`):
 /// диапазон берётся оттуда, если его первый адрес и есть источник привязки (обнаруженный адрес диапазона не имеет).
 /// Флаг 17 портов принадлежит этому же адаптеру (спека Р6).
@@ -270,12 +284,16 @@ fn nic_binding(
             )));
         }
     };
+    // Ширина 17 бывает только у диапазона самого C и у расширения Р10: оба идут с маской `last - first`.
+    let width17 =
+        u32::from(binding.source_ports.1).wrapping_sub(u32::from(binding.source_ports.0)) == 16;
     Ok(NicBinding {
         source_ipv4_last,
-        legacy_c_17_port_mask: nic.is_some_and(|n| n.legacy_c_17_port_mask),
+        legacy_c_17_port_mask: nic.is_some_and(|n| n.legacy_c_17_port_mask) || width17,
         // IPv6 только при целях IPv6: по `source_ipv6` движок включает ответчик NS (T4), план IPv4 без него.
         source_ipv6: ipv6.map(|v| v.source),
         next_hop_mac_ipv6: ipv6.and_then(|v| v.next_hop_mac),
+        vlan_id: nic.and_then(|n| n.vlan_id),
         binding: binding.clone(),
     })
 }
@@ -450,7 +468,9 @@ pub fn prepare(
         (s, _) => (s, Source::Given),
     };
     cfg.seed = seed.0;
-    // C: один порт `40000 + time % 20000` и диапазон {p, p+16}; здесь один порт (решение 6).
+    // C: один порт `40000 + time % 20000` и диапазон {p, p+16}; без баннеров здесь один порт (решение 6).
+    // С `--banners` диапазон по умолчанию расширяется до модели C {p, p+16} (Р10, справка §D1): второму
+    // соединению на TLS-порт нужен следующий порт. Явный `--source-port` не трогается.
     let source_ports = match cfg.source_port {
         Some(p) => (p, Source::Given),
         None => {
@@ -458,6 +478,10 @@ pub fn prepare(
             ((p, p), Source::Detected)
         }
     };
+    let source_ports = (
+        widen_banners_ports(source_ports.0, source_ports.1, cfg.banners),
+        source_ports.1,
+    );
     cfg.source_port = Some(source_ports.0);
     let eff = validate(&cfg, Operation::Scan).map_err(|e| e.to_string())?;
     // `--offline --packet-trace` печатает поток одного адаптера; поток `nic[k]` зависит от числа адаптеров
@@ -927,9 +951,9 @@ fn tcp_stack_options(
     }
 }
 
-/// Сколько записей баннеров даёт одно соединение не больше: одна запись на тип приложения (banout, справка B3), больше
-/// всех у HTTP: `http`, `http.server`, `title` и `html` (`src/proto-http.c:487-691`).
-const RECORDS_PER_CONNECTION: usize = 4;
+/// One uncharged record per application ID, including the first certificate of
+/// each kind. Further certificate records reserve metadata from the table budget.
+const DISTINCT_BANNER_APPS: usize = rmasscan_proto::app_id::ERROR as usize;
 
 /// Очередь результатов при `--banners` (перенос ревью задачи 4, N3) поверх обычного запаса `base` (записи и байты, как
 /// без баннеров). Наборы баннеров посреди скана (тик таблицы, FIN, RST) кладутся без ожидания (Р7: приём не встаёт),
@@ -938,9 +962,15 @@ const RECORDS_PER_CONNECTION: usize = 4;
 /// соединений уже нет. Поэтому сверх запаса очередь вмещает такой всплеск целиком: по записям наибольший набор каждого
 /// соединения таблицы, по байтам весь бюджет баннеров таблицы ([`BANNER_BYTE_BUDGET`]). Это пределы, а не выделение.
 fn banner_queue(base: (usize, usize), table_capacity: usize) -> (usize, usize) {
+    let repeat_slots = if table_capacity == 0 {
+        0
+    } else {
+        BANNER_BYTE_BUDGET / rmasscan_core::banner::REPEATED_BANNER_RECORD_COST
+    };
     (
         base.0
-            .saturating_add(table_capacity.saturating_mul(RECORDS_PER_CONNECTION)),
+            .saturating_add(table_capacity.saturating_mul(DISTINCT_BANNER_APPS))
+            .saturating_add(repeat_slots),
         base.1.saturating_add(BANNER_BYTE_BUDGET),
     )
 }
@@ -974,6 +1004,12 @@ pub fn stack_summary(s: &StackSummary, table_entries: usize, budget_mib: usize) 
         out.push_str(&format!(
             "[-] banners: {} banner bytes dropped (memory budget {budget_mib} MiB)\n",
             s.stack.banner_bytes_dropped
+        ));
+    }
+    if s.stack.reconnect_no_port > 0 {
+        out.push_str(&format!(
+            "[-] banners: {} TLS second connections not attempted (single source port)\n",
+            s.stack.reconnect_no_port
         ));
     }
     out
@@ -1173,7 +1209,7 @@ pub fn run_live_conf(
             };
             let arp = arp_binding(&binding.interface_id, my_ip, my_mac, binding.source_ports);
             let mut pair = open(backend, name, &arp)?;
-            let r = resolve_next_hop_until(
+            let r = resolve_next_hop_until_vlan(
                 &mut pair,
                 name,
                 my_mac,
@@ -1182,6 +1218,7 @@ pub fn run_live_conf(
                 kind,
                 &backend.arp_policy(),
                 clock.as_ref(),
+                p.eff.nics().get(k).and_then(|n| n.vlan_id),
                 &mut || backend.interrupts() > 0,
             );
             // Адаптер фазы ARP закрывается до открытия адаптера скана.
@@ -1214,7 +1251,7 @@ pub fn run_live_conf(
             };
             let ndp = ndp_binding(&binding.interface_id, my_mac, ip, binding.source_ports);
             let mut pair = open(backend, name, &ndp)?;
-            let r = resolve_next_hop_v6_until(
+            let r = resolve_next_hop_v6_until_vlan(
                 &mut pair,
                 name,
                 my_mac,
@@ -1223,6 +1260,7 @@ pub fn run_live_conf(
                 kind,
                 &backend.ndp_policy(),
                 clock.as_ref(),
+                p.eff.nics().get(k).and_then(|n| n.vlan_id),
                 &mut || backend.interrupts() > 0,
             );
             // Адаптер фазы NDP закрывается до открытия адаптера скана.
@@ -1664,6 +1702,200 @@ pub fn load_payload_table(pcap: Option<&str>, nmap: Option<&str>) -> Result<Payl
 }
 
 /// `--iflist`: интерфейсы и маршруты по умолчанию (свой формат, stdout); только чтение.
+/// MAC в формате `macaddress_fmt` C: строчные пары через двоеточие.
+fn fmt_mac_colon(m: [u8; 6]) -> String {
+    format!(
+        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+        m[0], m[1], m[2], m[3], m[4], m[5]
+    )
+}
+
+/// `Operation_DebugIF` (`main.c:1755-1758`, `rawsock_selftest_if` `rawsock.c:869-1010`): по каждому
+/// настроенному адаптеру открыть его, напечатать адреса источника и разрешить MAC шлюзов ARP/NDP.
+/// Как у C, неудача одного адаптера не останавливает остальные, а итог операции всегда успех;
+/// коды `err=` у C платформенные, здесь `-1` там, где бэкенд числа не даёт. Строка `router-ip`
+/// при неудаче идёт в stderr, как у C.
+pub fn run_debug_if(
+    cfg: &ScanConfig,
+    backend: &dyn Backend,
+    out: &mut dyn Write,
+    log: &mut dyn Write,
+) -> Result<(), String> {
+    let ifaces = backend
+        .interfaces()
+        .and_then(|i| i.list())
+        .unwrap_or_default();
+    let routes = backend.routes().ok();
+    let defaults = routes
+        .as_ref()
+        .and_then(|r| r.default_routes().ok())
+        .unwrap_or_default();
+    let defaults6 = routes
+        .as_ref()
+        .and_then(|r| r.default_routes_v6().ok())
+        .unwrap_or_default();
+    let clock = backend.clock();
+    let nics = if cfg.nics.is_empty() {
+        vec![rmasscan_core::config::NicConfig::default()]
+    } else {
+        cfg.nics.clone()
+    };
+    for nic in &nics {
+        let given = nic.adapter_name.clone().filter(|n| !n.is_empty());
+        let iface = match &given {
+            Some(name) => ifaces
+                .iter()
+                .find(|i| &i.name == name || &i.device_id == name)
+                .cloned(),
+            None => defaults.first().and_then(|r| {
+                ifaces
+                    .iter()
+                    .find(|i| i.name == r.ifname || i.index == r.ifindex)
+                    .cloned()
+            }),
+        };
+        let Some(iface) = iface.or_else(|| {
+            given.as_ref().map(|name| Iface {
+                name: name.clone(),
+                index: 0,
+                device_id: name.clone(),
+                description: None,
+                mac: nic.adapter_mac,
+                mac_masked: false,
+                ethernet: true,
+                up: true,
+                ipv4: nic
+                    .adapter_ip
+                    .map(|(first, _)| vec![Ipv4Addr::from(first)])
+                    .unwrap_or_default(),
+            })
+        }) else {
+            writeln!(out, "[-] if = not found (err=-1)").map_err(io_fail)?;
+            continue;
+        };
+        let shown = given.as_deref().unwrap_or(&iface.name);
+        writeln!(out, "[+] if = {shown}").map_err(io_fail)?;
+        let src4 = nic
+            .adapter_ip
+            .map(|(first, _)| Ipv4Addr::from(first))
+            .or_else(|| iface.ipv4.first().copied());
+        let src_mac = nic.adapter_mac.or(iface.mac);
+        let binding = AdapterBinding {
+            interface_id: iface.device_id.clone(),
+            link_type: LinkType::Ethernet,
+            source_ipv4: src4.map_or(0, u32::from),
+            source_mac: src_mac.unwrap_or([0; 6]),
+            next_hop_mac: [0xff; 6],
+            source_ports: (40000, 40000),
+        };
+        let mut pair = match backend.open(&binding) {
+            Ok(pair) => {
+                writeln!(out, "[+] pcap = opened").map_err(io_fail)?;
+                pair
+            }
+            Err(_) => {
+                writeln!(out, "[-] pcap = failed").map_err(io_fail)?;
+                continue;
+            }
+        };
+        match src4.filter(|ip| !ip.is_unspecified()) {
+            Some(ip) => writeln!(out, "[+] source-ipv4 = {ip}").map_err(io_fail)?,
+            None => writeln!(out, "[-] source-ipv4 = not found (err)").map_err(io_fail)?,
+        }
+        let src6 = nic
+            .adapter_ipv6
+            .map(|(first, _)| Ipv6Addr::from(first))
+            .filter(|ip| !ip.is_unspecified())
+            .or_else(|| {
+                backend
+                    .interfaces()
+                    .and_then(|i| i.ipv6_addrs(&iface))
+                    .ok()
+                    .and_then(|mut v| v.drain(..).next())
+            });
+        match src6 {
+            Some(ip) => writeln!(out, "[+] source-ipv6 = [{ip}]").map_err(io_fail)?,
+            None => writeln!(out, "[-] source-ipv6 = not found").map_err(io_fail)?,
+        }
+        match src_mac.filter(|m| *m != [0; 6]) {
+            Some(m) => writeln!(out, "[+] source-mac = {}", fmt_mac_colon(m)).map_err(io_fail)?,
+            None => writeln!(out, "[-] source-mac = not found (err=-1)").map_err(io_fail)?,
+        }
+        if !iface.ethernet {
+            writeln!(out, "[+] router-ip = implicit").map_err(io_fail)?;
+            writeln!(out, "[+] router-mac = implicit").map_err(io_fail)?;
+            continue;
+        }
+        let router4 = nic.router_ip.map(Ipv4Addr::from).or_else(|| {
+            defaults
+                .iter()
+                .find(|r| r.ifname == iface.name || r.ifindex == iface.index)
+                .and_then(|r| r.gateway)
+        });
+        match router4 {
+            Some(ip) => writeln!(out, "[+] router-ip = {ip}").map_err(io_fail)?,
+            None => writeln!(log, "[-] router-ip = not found(err=-1)").map_err(io_fail)?,
+        }
+        let mac4 = match (router4, src4, src_mac) {
+            (Some(gw), Some(me), Some(mac)) => resolve_next_hop_until_vlan(
+                &mut pair,
+                &iface.name,
+                mac,
+                me,
+                gw,
+                NextHopKind::Router,
+                &backend.arp_policy(),
+                clock.as_ref(),
+                nic.vlan_id,
+                &mut || false,
+            )
+            .ok()
+            .flatten()
+            .map(|r| r.mac),
+            _ => None,
+        };
+        match mac4 {
+            Some(m) => {
+                writeln!(out, "[+] router-mac-ipv4 = {}", fmt_mac_colon(m)).map_err(io_fail)?
+            }
+            None => writeln!(out, "[-] router-mac-ipv4 = not found").map_err(io_fail)?,
+        }
+        if let Some(me6) = src6 {
+            let gw6 = nic.router_ipv6.map(Ipv6Addr::from).or_else(|| {
+                defaults6
+                    .iter()
+                    .find(|r| r.ifname == iface.name || r.ifindex == iface.index)
+                    .and_then(|r| r.gateway)
+            });
+            let mac6 = match (gw6, src_mac) {
+                (Some(gw), Some(mac)) => resolve_next_hop_v6_until_vlan(
+                    &mut pair,
+                    &iface.name,
+                    mac,
+                    me6,
+                    gw,
+                    NextHopKind::Router,
+                    &backend.ndp_policy(),
+                    clock.as_ref(),
+                    nic.vlan_id,
+                    &mut || false,
+                )
+                .ok()
+                .flatten()
+                .map(|r| r.mac),
+                _ => None,
+            };
+            match mac6 {
+                Some(m) => {
+                    writeln!(out, "[+] router-mac-ipv6 = {}", fmt_mac_colon(m)).map_err(io_fail)?
+                }
+                None => writeln!(out, "[-] router-mac-ipv6 = not found").map_err(io_fail)?,
+            }
+        }
+    }
+    out.flush().map_err(io_fail)
+}
+
 pub fn iflist(backend: &dyn Backend, out: &mut dyn Write) -> Result<(), String> {
     let fail = |e: NetError| format!("cannot list interfaces: {e}");
     let list = backend.interfaces().and_then(|i| i.list()).map_err(fail)?;
@@ -1679,6 +1911,36 @@ pub fn iflist(backend: &dyn Backend, out: &mut dyn Write) -> Result<(), String> 
 mod tests {
     use super::*;
     use rmasscan_core::stack::StackStats;
+
+    /// Р10: при `--banners` автоопределённый одиночный порт расширяется до {p, p+16}; явный и диапазон — нет;
+    /// без баннеров прежний один порт; у верха u16 расширения нет.
+    #[test]
+    fn banners_default_source_port_widens_to_17() {
+        assert_eq!(
+            widen_banners_ports((41000, 41000), Source::Detected, true),
+            (41000, 41016)
+        );
+        assert_eq!(
+            widen_banners_ports((41000, 41000), Source::Detected, false),
+            (41000, 41000)
+        );
+        assert_eq!(
+            widen_banners_ports((65525, 65525), Source::Detected, true),
+            (65525, 65525)
+        );
+    }
+
+    #[test]
+    fn explicit_source_port_never_widened() {
+        assert_eq!(
+            widen_banners_ports((41000, 41000), Source::Given, true),
+            (41000, 41000)
+        );
+        assert_eq!(
+            widen_banners_ports((41000, 41003), Source::Detected, true),
+            (41000, 41003)
+        );
+    }
 
     /// Р5, решение D7 (перенос 6): `max(1024, rate × (жизнь + 4))`, жизнь это `--connection-timeout` или 30 при 0
     /// (`tcpcon_create_table`, `src/stack-tcp-core.c:665-667`); верхнего предела нет, таблица ленивая (это предел, а не
@@ -1735,6 +1997,7 @@ mod tests {
                 tcbs_live: 0,
                 table_full: 1,
                 banner_bytes_dropped: 65_536,
+                reconnect_no_port: 2,
             },
             frames_sent: 3,
             frames_dropped: 12,
@@ -1745,7 +2008,8 @@ mod tests {
             stack_summary(&all, 1024, 512),
             "[-] banners: 1 SYN-ACKs got no connection (table full, 1024 entries)\n\
              [-] banners: 12 stack frames dropped (transmit queue full)\n\
-             [-] banners: 65536 banner bytes dropped (memory budget 512 MiB)\n"
+             [-] banners: 65536 banner bytes dropped (memory budget 512 MiB)\n\
+             [-] banners: 2 TLS second connections not attempted (single source port)\n"
         );
         let frames = StackSummary {
             frames_dropped: 1,
@@ -1758,6 +2022,7 @@ mod tests {
         let bytes = StackSummary {
             stack: StackStats {
                 banner_bytes_dropped: 3,
+                reconnect_no_port: 0,
                 ..StackStats::default()
             },
             ..StackSummary::default()
@@ -1828,7 +2093,11 @@ mod tests {
         let base = (o.result_capacity, o.result_byte_capacity);
         assert_eq!(base, (4096, rmasscan_engine::DEFAULT_RESULT_BYTE_CAPACITY));
         let (entries, bytes) = banner_queue(base, 3400);
-        assert_eq!(entries, 4096 + 3400 * RECORDS_PER_CONNECTION);
+        assert_eq!(
+            entries,
+            4096 + 3400 * DISTINCT_BANNER_APPS
+                + BANNER_BYTE_BUDGET / rmasscan_core::banner::REPEATED_BANNER_RECORD_COST
+        );
         assert_eq!(
             bytes,
             rmasscan_engine::DEFAULT_RESULT_BYTE_CAPACITY + BANNER_BYTE_BUDGET

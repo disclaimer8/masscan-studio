@@ -775,7 +775,7 @@ mod tests {
                 ..Default::default()
             },
             Metric: metric,
-            Loopback: loopback,
+            Loopback: u8::from(loopback),
             ..Default::default()
         };
         let via4 = |r: &mut MIB_IPFORWARD_ROW2, gw: Ipv4Addr| {

@@ -36,9 +36,9 @@ const SOURCE_EXTENSIONS: &[&str] = &[
 ];
 /// Recorded evidence and other data. Nothing in these is executed or scanned.
 const DATA_EXTENSIONS: &[&str] = &[
-    "json", "pcap", "gz", "txt", "csv", "tsv", "psv", "bin", "lock", "sha256", "log", "err", "echo",
-    "stdout", "stderr", "sizes", "conf", "rc", "out", "diff", "hex", "svg", "png", "jpg", "jpeg",
-    "gif", "ico", "icns", "webp", "ttf", "otf", "woff", "woff2", "pdf", "plist", "pcapng",
+    "json", "pcap", "gz", "txt", "csv", "tsv", "psv", "bin", "lock", "sha256", "log", "err",
+    "echo", "stdout", "stderr", "sizes", "conf", "rc", "out", "diff", "hex", "svg", "png", "jpg",
+    "jpeg", "gif", "ico", "icns", "webp", "ttf", "otf", "woff", "woff2", "pdf", "plist", "pcapng",
 ];
 /// File names without a usable extension that the tree may hold (matched in lower case; a trailing `*`
 /// means prefix).

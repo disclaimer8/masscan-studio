@@ -103,7 +103,7 @@ allowed_name() {
   if [[ "$lb" =~ ^(license|readme|changelog|notice|copying|authors)([-_][^.]*)?(\.md|\.txt)?$ ]]; then return 0; fi
   case "$base" in
     ?*.rs | ?*.toml | ?*.sh | ?*.bash | ?*.zsh | ?*.ksh | ?*.fish | ?*.ps1 | ?*.cmd | ?*.bat | ?*.yml | ?*.yaml | ?*.md | ?*.mk | ?*.cmake | ?*.just | ?*.slint) return 0 ;;
-    ?*.json | ?*.pcap | ?*.gz | ?*.txt | ?*.csv | ?*.tsv | ?*.bin | ?*.lock | ?*.sha256 | ?*.log | ?*.err | ?*.echo | ?*.stdout | ?*.stderr) return 0 ;;
+    ?*.json | ?*.pcap | ?*.gz | ?*.txt | ?*.csv | ?*.tsv | ?*.psv | ?*.bin | ?*.lock | ?*.sha256 | ?*.log | ?*.err | ?*.echo | ?*.stdout | ?*.stderr) return 0 ;;
     ?*.sizes | ?*.conf | ?*.rc | ?*.out | ?*.diff | ?*.hex | ?*.svg | ?*.png | ?*.jpg | ?*.jpeg | ?*.gif | ?*.ico | ?*.icns | ?*.webp | ?*.ttf | ?*.otf | ?*.woff | ?*.woff2 | ?*.pdf | ?*.plist | ?*.pcapng) return 0 ;;
   esac
   return 1

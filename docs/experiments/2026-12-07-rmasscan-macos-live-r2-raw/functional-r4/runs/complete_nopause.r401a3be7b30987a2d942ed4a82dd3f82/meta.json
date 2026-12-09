@@ -1,0 +1,14 @@
+{
+  "capture_started_utc": 1796803679.281614,
+  "capture_stopped_utc": 1796803685.598332,
+  "euid": 501,
+  "exe_sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+  "guest_exit": 0,
+  "guest_finished_utc": 1796803683.153091,
+  "guest_started_utc": 1796803679.86323,
+  "invocation_nonce": "r401a3be7b30987a2d942ed4a82dd3f82",
+  "kind": "complete_nopause",
+  "rst_rlc": "1\n200",
+  "syncookie": "1",
+  "tag": "complete_nopause"
+}

@@ -1,0 +1,15 @@
+{
+  "capture_started_utc": 1796817036.006579,
+  "capture_stopped_utc": 1796817042.304552,
+  "checkpoint_file_exists": false,
+  "euid": 501,
+  "exe_sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+  "guest_exit": 3,
+  "guest_finished_utc": 1796817040.187368,
+  "guest_started_utc": 1796817036.59991,
+  "invocation_nonce": "re0bb20066e74cca39d51f18a68d2b385",
+  "kind": "rxloss",
+  "rst_rlc": "1\n200",
+  "syncookie": "1",
+  "tag": "rxloss"
+}

@@ -1,0 +1,15 @@
+{
+  "capture_started_utc": 1796835541.755042,
+  "capture_stopped_utc": 1796835558.163071,
+  "checkpoint_file_exists": false,
+  "euid": 501,
+  "exe_sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+  "guest_exit": 0,
+  "guest_finished_utc": 1796835555.950022,
+  "guest_started_utc": 1796835542.343113,
+  "invocation_nonce": "r8491fdf3ad84c6842a57f58513a56d93",
+  "kind": "linkloss",
+  "rst_rlc": "1\n200",
+  "syncookie": "1",
+  "tag": "linkloss"
+}

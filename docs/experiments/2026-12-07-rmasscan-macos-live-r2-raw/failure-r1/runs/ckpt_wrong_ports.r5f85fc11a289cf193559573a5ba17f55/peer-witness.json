@@ -1,0 +1,29 @@
+{
+  "end_marker_frames": 3,
+  "iface_rxtx_delta_hi": 7,
+  "iface_rxtx_delta_lo": 3,
+  "interface_drop_delta": 0,
+  "interface_drops": null,
+  "invalid_reasons": [],
+  "kernel_drops": 0,
+  "pcap_frames": 7,
+  "pcap_sha256": "89e31250156dc797c6ec7be8c67d904781432d3fbfa101d0f540eae691691d97",
+  "pcap_size_bytes": 554,
+  "quiesced_before_stop": true,
+  "received_by_filter": 7,
+  "start_marker_frames": 3,
+  "tcpdump_argv": [
+    "tcpdump",
+    "-i",
+    "feth4202",
+    "-n",
+    "-U",
+    "--immediate-mode",
+    "-s",
+    "0",
+    "-w",
+    "/Users/denyskolomiiets/masscan-maclab/mac-evidence-r2/failure-r1/.work/ckpt_wrong_ports.r5f85fc11a289cf193559573a5ba17f55/peer.pcap"
+  ],
+  "tcpdump_captured": 7,
+  "valid": true
+}

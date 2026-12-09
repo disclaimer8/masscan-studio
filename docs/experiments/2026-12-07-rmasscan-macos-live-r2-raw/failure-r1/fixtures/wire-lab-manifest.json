@@ -1,0 +1,939 @@
+{
+  "all_valid": true,
+  "binding": {
+    "adapter_ip": "198.18.0.1",
+    "adapter_mac": "02:ac:00:00:00:01",
+    "blackrock_rounds": 14,
+    "peer_iface": "veth-b",
+    "peer_ips": "198.18.0.2",
+    "rate": "100",
+    "responder_open_ports": "8000,8001,8002,8003,8004,8005,8006,8007",
+    "retries": 0,
+    "router_mac": "02:ac:00:00:00:02",
+    "scanner_iface": "veth-a",
+    "seed": "1",
+    "wait": 3
+  },
+  "cases": [
+    {
+      "effective_echo_file": "c01_one_addr_port_synack.echo",
+      "effective_echo_sha256": "992365faca7b9078cf48b91bb4277898bdfae1326db61bbf8489e6d699469d39",
+      "expected": {
+        "rst": 1,
+        "syn": 1,
+        "synack": 0
+      },
+      "fixture_pcap": "c01_one_addr_port_synack.run1.pcap",
+      "masscan_args": [
+        "198.18.0.2",
+        "-p80",
+        "--source-port",
+        "40000"
+      ],
+      "name": "c01_one_addr_port_synack",
+      "repeat_compare": {
+        "detail": "1 SYN frames identical and in order",
+        "result": "PASS"
+      },
+      "runs": [
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 9,
+            "iface_rxtx_delta_lo": 6,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 9,
+            "pcap_sha256": "e4695eb769b853bda2edb2ad1e65366c75ee0341291e1a924b7a975b3e437d2e",
+            "pcap_size_bytes": 700,
+            "quiesced_before_stop": true,
+            "received_by_filter": 9,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/c01_one_addr_port_synack.run1.pcap"
+            ],
+            "tcpdump_captured": 9,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 1,
+            "rst_from_scanner": 1,
+            "syn_from_scanner": 1,
+            "synack_from_peer": 0
+          },
+          "pcap": "c01_one_addr_port_synack.run1.pcap",
+          "pcap_bytes": 700,
+          "pcap_sha256": "e4695eb769b853bda2edb2ad1e65366c75ee0341291e1a924b7a975b3e437d2e",
+          "valid": true
+        },
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 9,
+            "iface_rxtx_delta_lo": 6,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 9,
+            "pcap_sha256": "db04c8b4d292ab6bd5b329276aebd4646c284a6215c964926ce91a9e46521856",
+            "pcap_size_bytes": 700,
+            "quiesced_before_stop": true,
+            "received_by_filter": 9,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/c01_one_addr_port_synack.run2.pcap"
+            ],
+            "tcpdump_captured": 9,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 1,
+            "rst_from_scanner": 1,
+            "syn_from_scanner": 1,
+            "synack_from_peer": 0
+          },
+          "pcap": "c01_one_addr_port_synack.run2.pcap",
+          "pcap_bytes": 700,
+          "pcap_sha256": "db04c8b4d292ab6bd5b329276aebd4646c284a6215c964926ce91a9e46521856",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "effective_echo_file": "c02_one_addr_port_rst.echo",
+      "effective_echo_sha256": "b6bce90be6253ac7fcebfe6ff1f730c2cc0633606b2248f73cda7ab7dfa38c33",
+      "expected": {
+        "rst": 1,
+        "syn": 1,
+        "synack": 0
+      },
+      "fixture_pcap": "c02_one_addr_port_rst.run1.pcap",
+      "masscan_args": [
+        "198.18.0.2",
+        "-p81",
+        "--source-port",
+        "40000"
+      ],
+      "name": "c02_one_addr_port_rst",
+      "repeat_compare": {
+        "detail": "1 SYN frames identical and in order",
+        "result": "PASS"
+      },
+      "runs": [
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 9,
+            "iface_rxtx_delta_lo": 6,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 9,
+            "pcap_sha256": "11e2fc9f94bd1aee6b414b56eaed120bf576f93f7e4dff5631c136447511bcc9",
+            "pcap_size_bytes": 700,
+            "quiesced_before_stop": true,
+            "received_by_filter": 9,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/c02_one_addr_port_rst.run1.pcap"
+            ],
+            "tcpdump_captured": 9,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 1,
+            "rst_from_scanner": 1,
+            "syn_from_scanner": 1,
+            "synack_from_peer": 0
+          },
+          "pcap": "c02_one_addr_port_rst.run1.pcap",
+          "pcap_bytes": 700,
+          "pcap_sha256": "11e2fc9f94bd1aee6b414b56eaed120bf576f93f7e4dff5631c136447511bcc9",
+          "valid": true
+        },
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 9,
+            "iface_rxtx_delta_lo": 6,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 9,
+            "pcap_sha256": "79009c0f0de256989c058e4ae25b813de096564562ae36d8bc5f82086a5c03f5",
+            "pcap_size_bytes": 700,
+            "quiesced_before_stop": true,
+            "received_by_filter": 9,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/c02_one_addr_port_rst.run2.pcap"
+            ],
+            "tcpdump_captured": 9,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 1,
+            "rst_from_scanner": 1,
+            "syn_from_scanner": 1,
+            "synack_from_peer": 0
+          },
+          "pcap": "c02_one_addr_port_rst.run2.pcap",
+          "pcap_bytes": 700,
+          "pcap_sha256": "79009c0f0de256989c058e4ae25b813de096564562ae36d8bc5f82086a5c03f5",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "effective_echo_file": "c03_multi_ports.echo",
+      "effective_echo_sha256": "384de6db49cc116a9a9fe8c9506d41ebae8bf5327c1d505c2f198312a3d9cc26",
+      "expected": {
+        "rst": 8,
+        "syn": 16,
+        "synack": 8
+      },
+      "fixture_pcap": "c03_multi_ports.run1.pcap",
+      "masscan_args": [
+        "198.18.0.2",
+        "-p8000-8015",
+        "--source-port",
+        "40000"
+      ],
+      "name": "c03_multi_ports",
+      "repeat_compare": {
+        "detail": "16 SYN frames identical and in order",
+        "result": "PASS"
+      },
+      "runs": [
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 54,
+            "iface_rxtx_delta_lo": 51,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 54,
+            "pcap_sha256": "3be060f9626d2ce6176ee17f319bb42e0c6145bf8e190f14bc9b31d4fefde6fc",
+            "pcap_size_bytes": 4032,
+            "quiesced_before_stop": true,
+            "received_by_filter": 54,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/c03_multi_ports.run1.pcap"
+            ],
+            "tcpdump_captured": 54,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 8,
+            "rst_from_scanner": 16,
+            "syn_from_scanner": 16,
+            "synack_from_peer": 8
+          },
+          "pcap": "c03_multi_ports.run1.pcap",
+          "pcap_bytes": 4032,
+          "pcap_sha256": "3be060f9626d2ce6176ee17f319bb42e0c6145bf8e190f14bc9b31d4fefde6fc",
+          "valid": true
+        },
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 54,
+            "iface_rxtx_delta_lo": 51,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 54,
+            "pcap_sha256": "50fb3f33fff16bf0637e175eaae024f16b7d5b8a9d792252d2b4aeea4c3e186d",
+            "pcap_size_bytes": 4032,
+            "quiesced_before_stop": true,
+            "received_by_filter": 54,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/c03_multi_ports.run2.pcap"
+            ],
+            "tcpdump_captured": 54,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 8,
+            "rst_from_scanner": 16,
+            "syn_from_scanner": 16,
+            "synack_from_peer": 8
+          },
+          "pcap": "c03_multi_ports.run2.pcap",
+          "pcap_bytes": 4032,
+          "pcap_sha256": "50fb3f33fff16bf0637e175eaae024f16b7d5b8a9d792252d2b4aeea4c3e186d",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "effective_echo_file": "c04_exclude.echo",
+      "effective_echo_sha256": "a1afdbf12d41152d1367087c6c30bd351aaa62f60cc75f31a4d9b985e16de986",
+      "expected": {
+        "rst": 4,
+        "syn": 4,
+        "synack": 0
+      },
+      "fixture_pcap": "c04_exclude.run1.pcap",
+      "masscan_args": [
+        "198.18.0.0/30",
+        "-p80,81,443,82",
+        "--source-port",
+        "40000",
+        "--exclude",
+        "198.18.0.0-198.18.0.1,198.18.0.3"
+      ],
+      "name": "c04_exclude",
+      "repeat_compare": {
+        "detail": "4 SYN frames identical and in order",
+        "result": "PASS"
+      },
+      "runs": [
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 18,
+            "iface_rxtx_delta_lo": 15,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 18,
+            "pcap_sha256": "0ac7b5e785c1b5d369cc09fd3e3e4961ff37b37aa59e1e8e46fd28c7b000baac",
+            "pcap_size_bytes": 1360,
+            "quiesced_before_stop": true,
+            "received_by_filter": 18,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/c04_exclude.run1.pcap"
+            ],
+            "tcpdump_captured": 18,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 4,
+            "rst_from_scanner": 4,
+            "syn_from_scanner": 4,
+            "synack_from_peer": 0
+          },
+          "pcap": "c04_exclude.run1.pcap",
+          "pcap_bytes": 1360,
+          "pcap_sha256": "0ac7b5e785c1b5d369cc09fd3e3e4961ff37b37aa59e1e8e46fd28c7b000baac",
+          "valid": true
+        },
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 18,
+            "iface_rxtx_delta_lo": 15,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 18,
+            "pcap_sha256": "1ee30ace71623a7f8e40a26b2616718359c471fab74c591f399a631a202e708d",
+            "pcap_size_bytes": 1360,
+            "quiesced_before_stop": true,
+            "received_by_filter": 18,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/c04_exclude.run2.pcap"
+            ],
+            "tcpdump_captured": 18,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 4,
+            "rst_from_scanner": 4,
+            "syn_from_scanner": 4,
+            "synack_from_peer": 0
+          },
+          "pcap": "c04_exclude.run2.pcap",
+          "pcap_bytes": 1360,
+          "pcap_sha256": "1ee30ace71623a7f8e40a26b2616718359c471fab74c591f399a631a202e708d",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "effective_echo_file": "c05_srcport_single.echo",
+      "effective_echo_sha256": "bc534d4165a5880f7b8c20471c19973a1455e0c98eaf8d6c6eef0356a55e01fe",
+      "expected": {
+        "rst": 4,
+        "syn": 4,
+        "synack": 0
+      },
+      "fixture_pcap": "c05_srcport_single.run1.pcap",
+      "masscan_args": [
+        "198.18.0.2",
+        "-p80,81,443,82",
+        "--source-port",
+        "50123"
+      ],
+      "name": "c05_srcport_single",
+      "repeat_compare": {
+        "detail": "4 SYN frames identical and in order",
+        "result": "PASS"
+      },
+      "runs": [
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 18,
+            "iface_rxtx_delta_lo": 15,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 18,
+            "pcap_sha256": "bff0e96594cf0b9b53dc25dca0cb2adbdde51aa7734e7b15f207c224cb1a12bd",
+            "pcap_size_bytes": 1360,
+            "quiesced_before_stop": true,
+            "received_by_filter": 18,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/c05_srcport_single.run1.pcap"
+            ],
+            "tcpdump_captured": 18,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 4,
+            "rst_from_scanner": 4,
+            "syn_from_scanner": 4,
+            "synack_from_peer": 0
+          },
+          "pcap": "c05_srcport_single.run1.pcap",
+          "pcap_bytes": 1360,
+          "pcap_sha256": "bff0e96594cf0b9b53dc25dca0cb2adbdde51aa7734e7b15f207c224cb1a12bd",
+          "valid": true
+        },
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 18,
+            "iface_rxtx_delta_lo": 15,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 18,
+            "pcap_sha256": "937ec024bc2016fc79723d7d61863ded13b02540c8cdcbedee97d1218867050f",
+            "pcap_size_bytes": 1360,
+            "quiesced_before_stop": true,
+            "received_by_filter": 18,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/c05_srcport_single.run2.pcap"
+            ],
+            "tcpdump_captured": 18,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 4,
+            "rst_from_scanner": 4,
+            "syn_from_scanner": 4,
+            "synack_from_peer": 0
+          },
+          "pcap": "c05_srcport_single.run2.pcap",
+          "pcap_bytes": 1360,
+          "pcap_sha256": "937ec024bc2016fc79723d7d61863ded13b02540c8cdcbedee97d1218867050f",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "effective_echo_file": "c06_srcport_range.echo",
+      "effective_echo_sha256": "b6cdf152f68f1f1fdb6ff236d03ced8f868ddf3b38c21c3a46746db774190ecb",
+      "expected": {
+        "rst": 4,
+        "syn": 4,
+        "synack": 0
+      },
+      "fixture_pcap": "c06_srcport_range.run1.pcap",
+      "masscan_args": [
+        "198.18.0.2",
+        "-p80,81,443,82",
+        "--source-port",
+        "50000-50015"
+      ],
+      "name": "c06_srcport_range",
+      "repeat_compare": {
+        "detail": "4 SYN frames identical and in order",
+        "result": "PASS"
+      },
+      "runs": [
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 18,
+            "iface_rxtx_delta_lo": 15,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 18,
+            "pcap_sha256": "d837adfdb467b772a6646e279ff1d84378cd6aba169a699f66244afe455482c3",
+            "pcap_size_bytes": 1360,
+            "quiesced_before_stop": true,
+            "received_by_filter": 18,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/c06_srcport_range.run1.pcap"
+            ],
+            "tcpdump_captured": 18,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 4,
+            "rst_from_scanner": 4,
+            "syn_from_scanner": 4,
+            "synack_from_peer": 0
+          },
+          "pcap": "c06_srcport_range.run1.pcap",
+          "pcap_bytes": 1360,
+          "pcap_sha256": "d837adfdb467b772a6646e279ff1d84378cd6aba169a699f66244afe455482c3",
+          "valid": true
+        },
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 18,
+            "iface_rxtx_delta_lo": 15,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 18,
+            "pcap_sha256": "d2de9cd15d0e2c3076a3b548ecf809dfc90a205a147229844a543042509e6a0f",
+            "pcap_size_bytes": 1360,
+            "quiesced_before_stop": true,
+            "received_by_filter": 18,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/c06_srcport_range.run2.pcap"
+            ],
+            "tcpdump_captured": 18,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 4,
+            "rst_from_scanner": 4,
+            "syn_from_scanner": 4,
+            "synack_from_peer": 0
+          },
+          "pcap": "c06_srcport_range.run2.pcap",
+          "pcap_bytes": 1360,
+          "pcap_sha256": "d2de9cd15d0e2c3076a3b548ecf809dfc90a205a147229844a543042509e6a0f",
+          "valid": true
+        }
+      ]
+    },
+    {
+      "effective_echo_file": "x01_foreign_replies.echo",
+      "effective_echo_sha256": "8922b44ea7ade25841c0bf56f390e0d07c77311edf2ac586a3916dbab4ba135c",
+      "expected": {
+        "rst": 4,
+        "syn": 4,
+        "synack": 0
+      },
+      "fixture_pcap": "x01_foreign_replies.run1.pcap",
+      "masscan_args": [
+        "198.18.0.2",
+        "-p80,81,443,8099",
+        "--source-port",
+        "40000"
+      ],
+      "name": "x01_foreign_replies",
+      "repeat_compare": {
+        "detail": "4 SYN frames identical and in order",
+        "result": "PASS"
+      },
+      "runs": [
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 18,
+            "iface_rxtx_delta_lo": 15,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 18,
+            "pcap_sha256": "480b421d2fbff2a890cbdbf86024c7776bdf5d84216755e74df4ede25e4b4d0b",
+            "pcap_size_bytes": 1360,
+            "quiesced_before_stop": true,
+            "received_by_filter": 18,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/x01_foreign_replies.run1.pcap"
+            ],
+            "tcpdump_captured": 18,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 4,
+            "rst_from_scanner": 4,
+            "syn_from_scanner": 4,
+            "synack_from_peer": 0
+          },
+          "pcap": "x01_foreign_replies.run1.pcap",
+          "pcap_bytes": 1360,
+          "pcap_sha256": "480b421d2fbff2a890cbdbf86024c7776bdf5d84216755e74df4ede25e4b4d0b",
+          "valid": true
+        },
+        {
+          "capture": {
+            "end_marker_frames": 3,
+            "iface_rxtx_delta_hi": 18,
+            "iface_rxtx_delta_lo": 15,
+            "interface_drop_delta": 0,
+            "interface_drops": null,
+            "invalid_reasons": [],
+            "kernel_drops": 0,
+            "pcap_frames": 18,
+            "pcap_sha256": "e6f0dee2e4d7772786b56cb381557f8bd88fd937a23258f19b79ae8cf6a17ccc",
+            "pcap_size_bytes": 1360,
+            "quiesced_before_stop": true,
+            "received_by_filter": 18,
+            "start_marker_frames": 3,
+            "tcpdump_argv": [
+              "tcpdump",
+              "-i",
+              "veth-b",
+              "-n",
+              "-U",
+              "--immediate-mode",
+              "-s",
+              "0",
+              "-B",
+              "262144",
+              "--time-stamp-precision=nano",
+              "-Z",
+              "root",
+              "-w",
+              "$HOME/t4-fixtures-r3e19dde0aa902bd977650d32977d9606/out/x01_foreign_replies.run2.pcap"
+            ],
+            "tcpdump_captured": 18,
+            "valid": true
+          },
+          "counts_match_expected": true,
+          "observed": {
+            "marker": 6,
+            "other": 0,
+            "rst_from_peer": 4,
+            "rst_from_scanner": 4,
+            "syn_from_scanner": 4,
+            "synack_from_peer": 0
+          },
+          "pcap": "x01_foreign_replies.run2.pcap",
+          "pcap_bytes": 1360,
+          "pcap_sha256": "e6f0dee2e4d7772786b56cb381557f8bd88fd937a23258f19b79ae8cf6a17ccc",
+          "valid": true
+        }
+      ]
+    }
+  ],
+  "commands": [
+    "ip netns add wl-scan-RUNID; ip netns add wl-peer-RUNID",
+    "ip -n wl-scan-RUNID link add veth-a type veth peer name veth-b netns wl-peer-RUNID",
+    "ip -n $NS route show default (empty); ip -n $NS route get 8.8.8.8 (fails)  # seal assertions, both namespaces",
+    "ip netns exec $NS_B rmasscan-lab capture responder --ports 8000,8001,8002,8003,8004,8005,8006,8007 --ready READY",
+    "ip netns exec $NS_A timeout 60 ORACLE 198.18.0.2 -p80 --source-port 40000 --interface veth-a --adapter-ip 198.18.0.1 --adapter-mac 02:ac:00:00:00:01 --router-mac 02:ac:00:00:00:02 --seed 1 --rate 100 --blackrock-rounds 14 --retries 0 --wait 3 -oL CASE.scan.txt   # case c01_one_addr_port_synack, 2 runs",
+    "ip netns exec $NS_A timeout 60 ORACLE 198.18.0.2 -p81 --source-port 40000 --interface veth-a --adapter-ip 198.18.0.1 --adapter-mac 02:ac:00:00:00:01 --router-mac 02:ac:00:00:00:02 --seed 1 --rate 100 --blackrock-rounds 14 --retries 0 --wait 3 -oL CASE.scan.txt   # case c02_one_addr_port_rst, 2 runs",
+    "ip netns exec $NS_A timeout 60 ORACLE 198.18.0.2 -p8000-8015 --source-port 40000 --interface veth-a --adapter-ip 198.18.0.1 --adapter-mac 02:ac:00:00:00:01 --router-mac 02:ac:00:00:00:02 --seed 1 --rate 100 --blackrock-rounds 14 --retries 0 --wait 3 -oL CASE.scan.txt   # case c03_multi_ports, 2 runs",
+    "ip netns exec $NS_A timeout 60 ORACLE 198.18.0.0/30 -p80,81,443,82 --source-port 40000 --exclude 198.18.0.0-198.18.0.1,198.18.0.3 --interface veth-a --adapter-ip 198.18.0.1 --adapter-mac 02:ac:00:00:00:01 --router-mac 02:ac:00:00:00:02 --seed 1 --rate 100 --blackrock-rounds 14 --retries 0 --wait 3 -oL CASE.scan.txt   # case c04_exclude, 2 runs",
+    "ip netns exec $NS_A timeout 60 ORACLE 198.18.0.2 -p80,81,443,82 --source-port 50123 --interface veth-a --adapter-ip 198.18.0.1 --adapter-mac 02:ac:00:00:00:01 --router-mac 02:ac:00:00:00:02 --seed 1 --rate 100 --blackrock-rounds 14 --retries 0 --wait 3 -oL CASE.scan.txt   # case c05_srcport_single, 2 runs",
+    "ip netns exec $NS_A timeout 60 ORACLE 198.18.0.2 -p80,81,443,82 --source-port 50000-50015 --interface veth-a --adapter-ip 198.18.0.1 --adapter-mac 02:ac:00:00:00:01 --router-mac 02:ac:00:00:00:02 --seed 1 --rate 100 --blackrock-rounds 14 --retries 0 --wait 3 -oL CASE.scan.txt   # case c06_srcport_range, 2 runs",
+    "ip netns exec $NS_A timeout 60 ORACLE 198.18.0.2 -p80,81,443,8099 --source-port 40000 --interface veth-a --adapter-ip 198.18.0.1 --adapter-mac 02:ac:00:00:00:01 --router-mac 02:ac:00:00:00:02 --seed 1 --rate 100 --blackrock-rounds 14 --retries 0 --wait 3 -oL CASE.scan.txt   # case x01_foreign_replies, 2 runs"
+  ],
+  "comparison_rule": "rmasscan-lab verify-wire: byte exact ordered SYN stream; incomplete capture is INVALID",
+  "created_utc": "2026-12-07T11:56:21Z",
+  "harness": {
+    "lab-process-group.sh": "c33ee0b70706b44d7cf342e0fe1aecc858e12af56a2384a5707531025628e78a",
+    "rmasscan-lab": "ba0208f2ddd735a8a3036ff019152d188564e1d3953b540998d53a01b8776a10",
+    "wire-lab.sh": "a250d9bbaeea63ef2fa4a627cbec3accf67b98bf8189ba114eba5d82b1930f12"
+  },
+  "host": {
+    "arch": "x86_64",
+    "iproute2": "ip utility, iproute2-6.19.0, libbpf 1.6.3",
+    "kernel": "7.0.0-38-generic",
+    "os_pretty": "Ubuntu 26.04.1 LTS",
+    "tool": "rmasscan-lab Rust"
+  },
+  "isolation": {
+    "bridge": false,
+    "default_route": false,
+    "host_link_list_unchanged": true,
+    "ip_forward": 0,
+    "ipv6": "disabled",
+    "nat": false,
+    "peer_links": [
+      "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00",
+      "2: veth-b@if2: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT group default qlen 1000\\    link/ether 02:ac:00:00:00:02 brd ff:ff:ff:ff:ff:ff link-netns wl-scan-RUNID"
+    ],
+    "peer_route_get_8_8_8_8": "RTNETLINK answers: Network is unreachable",
+    "peer_routes": [
+      "198.18.0.0/30 dev veth-b proto kernel scope link src 198.18.0.2"
+    ],
+    "scanner_links": [
+      "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00",
+      "2: veth-a@if2: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT group default qlen 1000\\    link/ether 02:ac:00:00:00:01 brd ff:ff:ff:ff:ff:ff link-netns wl-peer-RUNID"
+    ],
+    "scanner_route_get_8_8_8_8": "RTNETLINK answers: Network is unreachable",
+    "scanner_routes": [],
+    "uplink": false,
+    "verified_by": "Rust capture isolation: live namespace links, routes, forwarding, IPv6 and host link baseline; plus wire-lab lifecycle assertions",
+    "veth_created_inside_scanner_ns_peer_moved_to_peer_ns": true
+  },
+  "masscan_conf": {
+    "exists": false,
+    "masked_in_lab": false,
+    "path": "/etc/masscan/masscan.conf"
+  },
+  "namespaces": {
+    "peer": "wl-peer-RUNID",
+    "scanner": "wl-scan-RUNID"
+  },
+  "oracle": {
+    "git_commit": "8e6b3b0c07a81e8ea61d557c06134a21a6881614",
+    "git_tree_clean": true,
+    "path": "$HOME/rmasscan-oracle/masscan/bin/masscan",
+    "sha256": "8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e",
+    "variant": "original pinned binary (NOT the --offline-patched copy)",
+    "version_line": "unavailable: "
+  },
+  "purpose": "Independent pinned C oracle SYN bytes on isolated veth; Rust engine must match byte for byte.",
+  "schema": "rmasscan-wire-manifest/1"
+}

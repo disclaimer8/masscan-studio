@@ -1,0 +1,33 @@
+{
+  "argv": [
+    "--iface",
+    "feth4201",
+    "--no-consume",
+    "--observe-ms",
+    "1500",
+    "--ports",
+    "80,81",
+    "--rate",
+    "1",
+    "--result-capacity",
+    "2",
+    "--router-mac",
+    "02:ac:00:00:00:02",
+    "--seed",
+    "1",
+    "--source-port",
+    "40000",
+    "--src-ip",
+    "198.18.0.1",
+    "--src-mac",
+    "02:ac:00:00:00:01",
+    "--stop-after-ms",
+    "4500",
+    "--targets",
+    "198.18.0.2",
+    "--wait",
+    "10"
+  ],
+  "exe": "rmasscan/target/release/examples/wire_scan",
+  "invocation_nonce": "rff801a177d750c2f244e00b105556abc"
+}

@@ -1,0 +1,32 @@
+{
+  "argv": [
+    "--attempt-id",
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "--iface",
+    "feth4201",
+    "--ports",
+    "8000-8015",
+    "--rate",
+    "100",
+    "--resume-checkpoint",
+    "/Users/denyskolomiiets/masscan-maclab/mac-evidence-r2/failure-r1/.work/ckpt_truncated.rc62e8758594eda477bbb345863274199/checkpoint-used.bin",
+    "--router-mac",
+    "02:ac:00:00:00:02",
+    "--scan-id",
+    "11111111111111111111111111111111",
+    "--seed",
+    "1",
+    "--source-port",
+    "40000",
+    "--src-ip",
+    "198.18.0.1",
+    "--src-mac",
+    "02:ac:00:00:00:01",
+    "--targets",
+    "198.18.0.2",
+    "--wait",
+    "3"
+  ],
+  "exe": "rmasscan/target/release/examples/wire_scan",
+  "invocation_nonce": "rc62e8758594eda477bbb345863274199"
+}

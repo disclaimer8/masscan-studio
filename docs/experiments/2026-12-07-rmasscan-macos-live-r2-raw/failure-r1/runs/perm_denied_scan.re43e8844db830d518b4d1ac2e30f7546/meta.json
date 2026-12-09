@@ -1,0 +1,14 @@
+{
+  "capture_started_utc": 1796814091.39286,
+  "capture_stopped_utc": 1796814091.585606,
+  "euid": 501,
+  "exe_sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+  "guest_exit": 5,
+  "guest_finished_utc": 1796814091.557346,
+  "guest_started_utc": 1796814091.393287,
+  "invocation_nonce": "re43e8844db830d518b4d1ac2e30f7546",
+  "kind": "perm_denied",
+  "rst_rlc": "1\n200",
+  "syncookie": "1",
+  "tag": "perm_denied_scan"
+}

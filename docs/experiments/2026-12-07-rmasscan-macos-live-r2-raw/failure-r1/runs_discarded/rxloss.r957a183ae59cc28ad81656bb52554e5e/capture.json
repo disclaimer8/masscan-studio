@@ -1,0 +1,101 @@
+{
+  "capture_schema": 1,
+  "peer": {
+    "cmd": [
+      "tcpdump",
+      "-i",
+      "feth4202",
+      "-n",
+      "-U",
+      "--immediate-mode",
+      "-s",
+      "0",
+      "-w",
+      "/Users/denyskolomiiets/masscan-maclab/mac-evidence-r2/failure-r1/.work/rxloss.r957a183ae59cc28ad81656bb52554e5e/peer.pcap"
+    ],
+    "exited": true,
+    "filter": "(none: every frame on the peer interface)",
+    "iface": "feth4202",
+    "interface_drop_delta": 0,
+    "listening": true,
+    "pcap": {
+      "frames": 125859,
+      "sha256": "c7c5d7fbcc6b71247575141bc064e8422d4020046ca9cb5858e4d5a1780ef425",
+      "size": 9171075
+    },
+    "tcpdump": {
+      "captured": 125859,
+      "dropped_if": null,
+      "dropped_kernel": 4552,
+      "received": 130411
+    },
+    "witness": {
+      "end_marker_frames": 3,
+      "iface_rxtx_delta_hi": 130411,
+      "iface_rxtx_delta_lo": 130408,
+      "interface_drop_delta": 0,
+      "interface_drops": null,
+      "invalid_reasons": [
+        "tcpdump completeness: captured=Some(125859) received_by_filter=Some(130411) kernel_drops=Some(4552) interface_drops=None pcap_frames=125859 window=[130408,130411]"
+      ],
+      "kernel_drops": 4552,
+      "pcap_frames": 125859,
+      "pcap_sha256": "c7c5d7fbcc6b71247575141bc064e8422d4020046ca9cb5858e4d5a1780ef425",
+      "pcap_size_bytes": 9171075,
+      "quiesced_before_stop": true,
+      "received_by_filter": 130411,
+      "start_marker_frames": 3,
+      "tcpdump_argv": [
+        "tcpdump",
+        "-i",
+        "feth4202",
+        "-n",
+        "-U",
+        "--immediate-mode",
+        "-s",
+        "0",
+        "-w",
+        "/Users/denyskolomiiets/masscan-maclab/mac-evidence-r2/failure-r1/.work/rxloss.r957a183ae59cc28ad81656bb52554e5e/peer.pcap"
+      ],
+      "tcpdump_captured": 125859,
+      "valid": false
+    }
+  },
+  "quiet": {
+    "reached": true
+  },
+  "status_post_raw_run_allowed": true,
+  "uplink": {
+    "cmd": [
+      "/usr/sbin/tcpdump",
+      "-p",
+      "-i",
+      "en0",
+      "-n",
+      "-U",
+      "--immediate-mode",
+      "-s",
+      "0",
+      "-w",
+      "/Users/denyskolomiiets/masscan-maclab/mac-evidence-r2/failure-r1/.work/rxloss.r957a183ae59cc28ad81656bb52554e5e/uplink.pcap",
+      "net 198.18.0.0/30 or (arp and (host 198.18.0.1 or host 198.18.0.2)) or ether host 02:ac:00:00:00:01 or ether host 02:ac:00:00:00:02 or ether proto 0x88b5"
+    ],
+    "exit_code": 0,
+    "exited": true,
+    "filter": "net 198.18.0.0/30 or (arp and (host 198.18.0.1 or host 198.18.0.2)) or ether host 02:ac:00:00:00:01 or ether host 02:ac:00:00:00:02 or ether proto 0x88b5",
+    "iface": "en0",
+    "interface_drop_delta": 0,
+    "listening": true,
+    "pcap": {
+      "frames": 0,
+      "sha256": "84d574a2ce7d10abbbd59cd7c94ccb9e96ac3f5cada39fc68d15f396801ebb6a",
+      "size": 24
+    },
+    "tcpdump": {
+      "captured": 0,
+      "dropped_if": null,
+      "dropped_kernel": 0,
+      "received": 219
+    }
+  }
+}

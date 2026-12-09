@@ -1,0 +1,1 @@
+NOT RUN: adapter I/O error: write: Network is down (os error 50)

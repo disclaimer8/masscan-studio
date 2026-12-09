@@ -1,0 +1,29 @@
+{
+  "end_marker_frames": 3,
+  "iface_rxtx_delta_hi": 389,
+  "iface_rxtx_delta_lo": 386,
+  "interface_drop_delta": 0,
+  "interface_drops": null,
+  "invalid_reasons": [],
+  "kernel_drops": 0,
+  "pcap_frames": 389,
+  "pcap_sha256": "bbd34917be716461ad2a5e26339ce88d6727aba1f91b3cc3bb69cad5b87345ae",
+  "pcap_size_bytes": 28177,
+  "quiesced_before_stop": true,
+  "received_by_filter": 389,
+  "start_marker_frames": 3,
+  "tcpdump_argv": [
+    "tcpdump",
+    "-i",
+    "feth4202",
+    "-n",
+    "-U",
+    "--immediate-mode",
+    "-s",
+    "0",
+    "-w",
+    "/Users/denyskolomiiets/masscan-maclab/mac-evidence-r2/failure-r1/.work/linkloss.r20a7617d946cd998e063a7db0a4b19eb/peer.pcap"
+  ],
+  "tcpdump_captured": 389,
+  "valid": true
+}

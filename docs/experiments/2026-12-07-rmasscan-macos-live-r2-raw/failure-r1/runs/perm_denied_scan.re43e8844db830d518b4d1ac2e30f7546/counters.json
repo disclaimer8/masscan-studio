@@ -1,0 +1,24 @@
+{
+  "after": {
+    "feth4201": {
+      "ipkts": 3193,
+      "opkts": 525
+    },
+    "feth4202": {
+      "ipkts": 525,
+      "opkts": 3193
+    }
+  },
+  "after_utc": 1796814091.585606,
+  "before": {
+    "feth4201": {
+      "ipkts": 3193,
+      "opkts": 525
+    },
+    "feth4202": {
+      "ipkts": 525,
+      "opkts": 3193
+    }
+  },
+  "before_utc": 1796814091.39286
+}

@@ -1,0 +1,13 @@
+{
+  "source_dir": "out",
+  "case": "t10_tls4",
+  "step": "oracle-list",
+  "run_verdict": "PASS",
+  "overall": "INVALID",
+  "verdict_sha256": "a8cde425d84c2ae7e3d6f32e1e3ce691bfc3f30802e4f394da1138d388a736fe",
+  "files": {
+    "argv.json": "29bc880dddb36b2b94abbcbdd6357ef54f2989964b77fe8a6f459ababffcfba3",
+    "output.txt": "4c63477c0b905ff699b25e5d17fb9478e13de5fc7dd7c72deca93940e60bb388",
+    "peer.pcap": "6efd5193e0c9fc3ef4382d5bd2c3c1f3af1a69c01c0f43764ef587ab599b61af"
+  }
+}

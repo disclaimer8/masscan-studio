@@ -1,0 +1,29 @@
+{
+  "end_marker_frames": 3,
+  "iface_rxtx_delta_hi": 11,
+  "iface_rxtx_delta_lo": 8,
+  "interface_drop_delta": 0,
+  "interface_drops": null,
+  "invalid_reasons": [],
+  "kernel_drops": 0,
+  "pcap_frames": 11,
+  "pcap_sha256": "d7a190dcb4f9ba4e4243d7c5499ba41a6806dc2b9c709abc6f1eac9cdb8c017d",
+  "pcap_size_bytes": 925,
+  "quiesced_before_stop": true,
+  "received_by_filter": 11,
+  "start_marker_frames": 3,
+  "tcpdump_argv": [
+    "tcpdump",
+    "-i",
+    "feth4202",
+    "-n",
+    "-U",
+    "--immediate-mode",
+    "-s",
+    "0",
+    "-w",
+    "/Users/denyskolomiiets/masscan-maclab/mac-evidence-r2/failure-r1/.work/stop_fullqueue.rff801a177d750c2f244e00b105556abc/peer.pcap"
+  ],
+  "tcpdump_captured": 11,
+  "valid": true
+}

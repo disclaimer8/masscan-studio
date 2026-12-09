@@ -1,0 +1,31 @@
+{
+  "argv": [
+    "198.18.0.2",
+    "-p2222,8080,8443",
+    "--banners",
+    "--connection-timeout",
+    "8",
+    "--adapter",
+    "feth4201",
+    "--adapter-ip",
+    "198.18.0.1",
+    "--adapter-mac",
+    "02-ac-00-00-00-01",
+    "--router-ip",
+    "198.18.0.2",
+    "--router-mac",
+    "02-ac-00-00-00-02",
+    "-oL",
+    "$OUT/.work/mb01_banners.r2d9278d5fb101ac938013f8c9317ed72/run/output.txt",
+    "--seed",
+    "1",
+    "--rate",
+    "100",
+    "--wait",
+    "14",
+    "--source-port",
+    "40000-40015",
+    "--retries",
+    "0"
+  ]
+}

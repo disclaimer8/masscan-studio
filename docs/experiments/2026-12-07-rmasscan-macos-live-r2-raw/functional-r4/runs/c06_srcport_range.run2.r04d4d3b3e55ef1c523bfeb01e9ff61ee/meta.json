@@ -1,0 +1,14 @@
+{
+  "capture_started_utc": 1796803587.954557,
+  "capture_stopped_utc": 1796803594.165113,
+  "euid": 501,
+  "exe_sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+  "guest_exit": 0,
+  "guest_finished_utc": 1796803591.713288,
+  "guest_started_utc": 1796803588.540557,
+  "invocation_nonce": "r04d4d3b3e55ef1c523bfeb01e9ff61ee",
+  "kind": "case",
+  "rst_rlc": "1\n200",
+  "syncookie": "1",
+  "tag": "c06_srcport_range.run2"
+}

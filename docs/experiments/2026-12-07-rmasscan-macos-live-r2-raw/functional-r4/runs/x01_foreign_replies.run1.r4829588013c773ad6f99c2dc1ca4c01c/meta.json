@@ -1,0 +1,14 @@
+{
+  "capture_started_utc": 1796803595.582901,
+  "capture_stopped_utc": 1796803602.11009,
+  "euid": 501,
+  "exe_sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+  "guest_exit": 0,
+  "guest_finished_utc": 1796803599.936562,
+  "guest_started_utc": 1796803596.666119,
+  "invocation_nonce": "r4829588013c773ad6f99c2dc1ca4c01c",
+  "kind": "foreign",
+  "rst_rlc": "1\n200",
+  "syncookie": "1",
+  "tag": "x01_foreign_replies.run1"
+}

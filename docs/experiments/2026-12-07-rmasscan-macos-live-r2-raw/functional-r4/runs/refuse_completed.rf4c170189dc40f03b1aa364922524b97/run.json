@@ -1,0 +1,40 @@
+{
+  "error": "AlreadyCompleted",
+  "identity": {
+    "binary_path": "/Users/denyskolomiiets/masscan-studio-native/rmasscan/target/release/examples/wire_scan",
+    "binary_sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+    "elevated": null,
+    "npcap_abi": "wpcap.dll dynamic load by full path; own ffi declarations v1; x86_64",
+    "os": {
+      "arch": "aarch64",
+      "family": "macos",
+      "version": "27.2.1 (26B131)"
+    },
+    "raw_io_abi": "/dev/bpf* ioctl via libc; own declarations v1; aarch64",
+    "restricted_token": null,
+    "source_commit": "39611316886ca1158104dcfdc4209e4ad99c71ba"
+  },
+  "invocation_nonce": "rf4c170189dc40f03b1aa364922524b97",
+  "job": {
+    "blackrock_rounds": 14,
+    "exclude": null,
+    "iface": "feth4201",
+    "job_digest": "3748b31820df5c8a84aa6761eaff66eaf0f7b1744d802c6d0a3b423bd393006d",
+    "ports": "8000-8015",
+    "rate": 100,
+    "retries": 0,
+    "router_mac": "02:ac:00:00:00:02",
+    "seed": 1,
+    "shard": "1/1",
+    "source_port": "40000",
+    "src_ip": "198.18.0.1",
+    "src_mac": "02:ac:00:00:00:01",
+    "targets": "198.18.0.2",
+    "wait": 3
+  },
+  "message": "rejected before the adapter was opened",
+  "opened_adapter": false,
+  "stage": "resume-preflight",
+  "status": "error",
+  "tx_sent": 0
+}

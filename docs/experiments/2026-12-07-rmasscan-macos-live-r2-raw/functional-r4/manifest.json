@@ -1,0 +1,55 @@
+{
+  "binding": {
+    "iface": "feth4201",
+    "peer_ip": "198.18.0.2",
+    "rate": 100,
+    "router_mac": "02:ac:00:00:00:02",
+    "seed": 1,
+    "src_ip": "198.18.0.1",
+    "src_mac": "02:ac:00:00:00:01",
+    "wait": 3
+  },
+  "code_commit": "39611316886ca1158104dcfdc4209e4ad99c71ba",
+  "created_utc": 1796803500.879311,
+  "euid": 501,
+  "exe": {
+    "build": "cargo build --locked --release -p rmasscan-net --example wire_scan with RMASSCAN_SOURCE_COMMIT=code_commit",
+    "path": "rmasscan/target/release/examples/wire_scan",
+    "sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+    "size": 1061472
+  },
+  "listeners": {
+    "note": "80 and 443 are closed on the Mac stand: a non-root peer cannot bind them",
+    "open": [
+      8000,
+      8001,
+      8002,
+      8003,
+      8004,
+      8005,
+      8006,
+      8007
+    ],
+    "silent": [],
+    "silent_unavailable": "darwin-syncookies"
+  },
+  "macos_capture_schema": 1,
+  "orchestrator": {
+    "binary_name": "rmasscan-lab",
+    "binary_sha256": "338c33bbd3eb70a74b90715a29a132f5e8779541739f1671690c1cb3e9ebf153",
+    "build_commit": "39611316886ca1158104dcfdc4209e4ad99c71ba",
+    "errors": [],
+    "git_commit": "819b99215cc54fc1e2f357fd0a8e28e7da916120",
+    "git_dirty": false
+  },
+  "plan": "functional",
+  "schema": 1,
+  "stand": {
+    "gateway": "192.168.1.1",
+    "peer_if": "feth4202",
+    "run_id": "m1",
+    "scanner_if": "feth4201",
+    "uplink": "en0"
+  },
+  "suite": "functional-r4"
+}

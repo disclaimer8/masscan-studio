@@ -1,0 +1,62 @@
+{
+  "banners_stand": "macos",
+  "case": {
+    "argv": [
+      "198.18.0.2",
+      "-p2222,8080,8443",
+      "--banners",
+      "--connection-timeout",
+      "8",
+      "--adapter",
+      "feth4201",
+      "--adapter-ip",
+      "198.18.0.1",
+      "--adapter-mac",
+      "02-ac-00-00-00-01",
+      "--router-ip",
+      "198.18.0.2",
+      "--router-mac",
+      "02-ac-00-00-00-02",
+      "-oL",
+      "output.txt",
+      "--seed",
+      "1",
+      "--rate",
+      "100",
+      "--wait",
+      "14",
+      "--source-port",
+      "40000-40015",
+      "--retries",
+      "0"
+    ],
+    "listeners": "2222=22,8080=80,8443=443",
+    "note": "a non-root process cannot bind a reserved port on 198.18.0.2: HTTP on 8080, SSH on 2222, C's hello table sends the same there (tests/golden/tcp-banners/hellos.out)",
+    "tag": "mb01_banners"
+  },
+  "created_utc": 1796813241.816185,
+  "lab": {
+    "sha256": "338c33bbd3eb70a74b90715a29a132f5e8779541739f1671690c1cb3e9ebf153",
+    "size": 7322144
+  },
+  "peer_capture": {
+    "published": "not (ether src 02:ac:00:00:00:02 and udp port 5353)",
+    "witness": "capture dump on feth4202, every frame, into the private work directory"
+  },
+  "rmasscan": {
+    "sha256": "479fb4a78d95bd6c6d4d84170df8f5a1f41c910303f3c7dee5e8e9e836964c9f",
+    "size": 2617776
+  },
+  "run_id": "m1",
+  "schema": 1,
+  "stand": {
+    "peer_if": "feth4202",
+    "peer_ip": "198.18.0.2",
+    "peer_mac": "02:ac:00:00:00:02",
+    "scanner_if": "feth4201",
+    "scanner_ip": "198.18.0.1",
+    "scanner_mac": "02:ac:00:00:00:01"
+  },
+  "suite": "macos-suite --plan banners",
+  "uplink_filter": "net 198.18.0.0/30 or (arp and (host 198.18.0.1 or host 198.18.0.2)) or ether host 02:ac:00:00:00:01 or ether host 02:ac:00:00:00:02 or ether proto 0x88b5"
+}

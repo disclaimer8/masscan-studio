@@ -1,0 +1,14 @@
+{
+  "capture_started_utc": 1796816640.359564,
+  "capture_stopped_utc": 1796816643.245697,
+  "euid": 501,
+  "exe_sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+  "guest_exit": 4,
+  "guest_finished_utc": 1796816641.101785,
+  "guest_started_utc": 1796816640.961103,
+  "invocation_nonce": "rdcc73e3913b07c754aeea92a81ce2e30",
+  "kind": "ckpt_refuse",
+  "rst_rlc": "1\n200",
+  "syncookie": "1",
+  "tag": "ckpt_corrupt_next_index"
+}

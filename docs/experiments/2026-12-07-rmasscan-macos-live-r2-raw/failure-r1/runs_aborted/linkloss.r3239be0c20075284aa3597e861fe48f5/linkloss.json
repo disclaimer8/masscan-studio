@@ -1,0 +1,11 @@
+{
+  "events": [
+    {
+      "iface": "feth4202",
+      "link": "down",
+      "scanner_active": true,
+      "scanner_if": "feth4201",
+      "t": 1796817081.310078
+    }
+  ]
+}

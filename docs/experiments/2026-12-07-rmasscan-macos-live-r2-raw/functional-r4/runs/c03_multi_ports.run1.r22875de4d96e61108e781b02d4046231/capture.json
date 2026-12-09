@@ -1,0 +1,99 @@
+{
+  "capture_schema": 1,
+  "peer": {
+    "cmd": [
+      "tcpdump",
+      "-i",
+      "feth4202",
+      "-n",
+      "-U",
+      "--immediate-mode",
+      "-s",
+      "0",
+      "-w",
+      "/Users/denyskolomiiets/masscan-maclab/mac-evidence-r2/functional-r4/.work/c03_multi_ports.run1.r22875de4d96e61108e781b02d4046231/peer.pcap"
+    ],
+    "exited": true,
+    "filter": "(none: every frame on the peer interface)",
+    "iface": "feth4202",
+    "interface_drop_delta": 0,
+    "listening": true,
+    "pcap": {
+      "frames": 53,
+      "sha256": "81128147040be737bc8d256848e4ad981eb9a200eda57dc55fbf34a0cbc10f97",
+      "size": 4017
+    },
+    "tcpdump": {
+      "captured": 53,
+      "dropped_if": null,
+      "dropped_kernel": 0,
+      "received": 53
+    },
+    "witness": {
+      "end_marker_frames": 3,
+      "iface_rxtx_delta_hi": 53,
+      "iface_rxtx_delta_lo": 50,
+      "interface_drop_delta": 0,
+      "interface_drops": null,
+      "invalid_reasons": [],
+      "kernel_drops": 0,
+      "pcap_frames": 53,
+      "pcap_sha256": "81128147040be737bc8d256848e4ad981eb9a200eda57dc55fbf34a0cbc10f97",
+      "pcap_size_bytes": 4017,
+      "quiesced_before_stop": true,
+      "received_by_filter": 53,
+      "start_marker_frames": 3,
+      "tcpdump_argv": [
+        "tcpdump",
+        "-i",
+        "feth4202",
+        "-n",
+        "-U",
+        "--immediate-mode",
+        "-s",
+        "0",
+        "-w",
+        "/Users/denyskolomiiets/masscan-maclab/mac-evidence-r2/functional-r4/.work/c03_multi_ports.run1.r22875de4d96e61108e781b02d4046231/peer.pcap"
+      ],
+      "tcpdump_captured": 53,
+      "valid": true
+    }
+  },
+  "quiet": {
+    "reached": true
+  },
+  "status_post_raw_run_allowed": true,
+  "uplink": {
+    "cmd": [
+      "/usr/sbin/tcpdump",
+      "-p",
+      "-i",
+      "en0",
+      "-n",
+      "-U",
+      "--immediate-mode",
+      "-s",
+      "0",
+      "-w",
+      "/Users/denyskolomiiets/masscan-maclab/mac-evidence-r2/functional-r4/.work/c03_multi_ports.run1.r22875de4d96e61108e781b02d4046231/uplink.pcap",
+      "net 198.18.0.0/30 or (arp and (host 198.18.0.1 or host 198.18.0.2)) or ether host 02:ac:00:00:00:01 or ether host 02:ac:00:00:00:02 or ether proto 0x88b5"
+    ],
+    "exit_code": 0,
+    "exited": true,
+    "filter": "net 198.18.0.0/30 or (arp and (host 198.18.0.1 or host 198.18.0.2)) or ether host 02:ac:00:00:00:01 or ether host 02:ac:00:00:00:02 or ether proto 0x88b5",
+    "iface": "en0",
+    "interface_drop_delta": 0,
+    "listening": true,
+    "pcap": {
+      "frames": 0,
+      "sha256": "84d574a2ce7d10abbbd59cd7c94ccb9e96ac3f5cada39fc68d15f396801ebb6a",
+      "size": 24
+    },
+    "tcpdump": {
+      "captured": 0,
+      "dropped_if": null,
+      "dropped_kernel": 0,
+      "received": 1049
+    }
+  }
+}

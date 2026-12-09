@@ -1,0 +1,14 @@
+{
+  "capture_started_utc": 1796803623.029741,
+  "capture_stopped_utc": 1796803628.991473,
+  "euid": 501,
+  "exe_sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+  "guest_exit": 0,
+  "guest_finished_utc": 1796803626.859681,
+  "guest_started_utc": 1796803623.602567,
+  "invocation_nonce": "ra90a510ef055007bf75066fa89283b4e",
+  "kind": "resume",
+  "rst_rlc": "1\n200",
+  "syncookie": "1",
+  "tag": "resume_N0"
+}

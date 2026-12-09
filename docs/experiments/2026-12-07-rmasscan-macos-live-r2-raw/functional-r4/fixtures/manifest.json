@@ -1,0 +1,279 @@
+{
+  "all_valid": true,
+  "binding": {
+    "blackrock_rounds": 14,
+    "rate": "100",
+    "responder_open_ports": "8000,8001,8002,8003,8004,8005,8006,8007",
+    "retries": 0,
+    "router_mac": "02:ac:00:00:00:02",
+    "seed": "1",
+    "src_ip": "198.18.0.1",
+    "src_mac": "02:ac:00:00:00:01",
+    "wait": 3
+  },
+  "created_utc": 1796644889.757675,
+  "fixtures": {
+    "c01_one_addr_port_synack.run1": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 1,
+        "syn": 1,
+        "synack": 0
+      },
+      "file": "fixtures/c01_one_addr_port_synack.run1.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 1,
+        "rst_from_scanner": 1,
+        "syn_from_scanner": 1,
+        "synack_from_peer": 0
+      },
+      "sha256": "e4695eb769b853bda2edb2ad1e65366c75ee0341291e1a924b7a975b3e437d2e"
+    },
+    "c01_one_addr_port_synack.run2": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 1,
+        "syn": 1,
+        "synack": 0
+      },
+      "file": "fixtures/c01_one_addr_port_synack.run2.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 1,
+        "rst_from_scanner": 1,
+        "syn_from_scanner": 1,
+        "synack_from_peer": 0
+      },
+      "sha256": "db04c8b4d292ab6bd5b329276aebd4646c284a6215c964926ce91a9e46521856"
+    },
+    "c02_one_addr_port_rst.run1": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 1,
+        "syn": 1,
+        "synack": 0
+      },
+      "file": "fixtures/c02_one_addr_port_rst.run1.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 1,
+        "rst_from_scanner": 1,
+        "syn_from_scanner": 1,
+        "synack_from_peer": 0
+      },
+      "sha256": "11e2fc9f94bd1aee6b414b56eaed120bf576f93f7e4dff5631c136447511bcc9"
+    },
+    "c02_one_addr_port_rst.run2": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 1,
+        "syn": 1,
+        "synack": 0
+      },
+      "file": "fixtures/c02_one_addr_port_rst.run2.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 1,
+        "rst_from_scanner": 1,
+        "syn_from_scanner": 1,
+        "synack_from_peer": 0
+      },
+      "sha256": "79009c0f0de256989c058e4ae25b813de096564562ae36d8bc5f82086a5c03f5"
+    },
+    "c03_multi_ports.run1": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 8,
+        "syn": 16,
+        "synack": 8
+      },
+      "file": "fixtures/c03_multi_ports.run1.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 8,
+        "rst_from_scanner": 16,
+        "syn_from_scanner": 16,
+        "synack_from_peer": 8
+      },
+      "sha256": "3be060f9626d2ce6176ee17f319bb42e0c6145bf8e190f14bc9b31d4fefde6fc"
+    },
+    "c03_multi_ports.run2": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 8,
+        "syn": 16,
+        "synack": 8
+      },
+      "file": "fixtures/c03_multi_ports.run2.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 8,
+        "rst_from_scanner": 16,
+        "syn_from_scanner": 16,
+        "synack_from_peer": 8
+      },
+      "sha256": "50fb3f33fff16bf0637e175eaae024f16b7d5b8a9d792252d2b4aeea4c3e186d"
+    },
+    "c04_exclude.run1": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 4,
+        "syn": 4,
+        "synack": 0
+      },
+      "file": "fixtures/c04_exclude.run1.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 4,
+        "rst_from_scanner": 4,
+        "syn_from_scanner": 4,
+        "synack_from_peer": 0
+      },
+      "sha256": "0ac7b5e785c1b5d369cc09fd3e3e4961ff37b37aa59e1e8e46fd28c7b000baac"
+    },
+    "c04_exclude.run2": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 4,
+        "syn": 4,
+        "synack": 0
+      },
+      "file": "fixtures/c04_exclude.run2.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 4,
+        "rst_from_scanner": 4,
+        "syn_from_scanner": 4,
+        "synack_from_peer": 0
+      },
+      "sha256": "1ee30ace71623a7f8e40a26b2616718359c471fab74c591f399a631a202e708d"
+    },
+    "c05_srcport_single.run1": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 4,
+        "syn": 4,
+        "synack": 0
+      },
+      "file": "fixtures/c05_srcport_single.run1.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 4,
+        "rst_from_scanner": 4,
+        "syn_from_scanner": 4,
+        "synack_from_peer": 0
+      },
+      "sha256": "bff0e96594cf0b9b53dc25dca0cb2adbdde51aa7734e7b15f207c224cb1a12bd"
+    },
+    "c05_srcport_single.run2": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 4,
+        "syn": 4,
+        "synack": 0
+      },
+      "file": "fixtures/c05_srcport_single.run2.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 4,
+        "rst_from_scanner": 4,
+        "syn_from_scanner": 4,
+        "synack_from_peer": 0
+      },
+      "sha256": "937ec024bc2016fc79723d7d61863ded13b02540c8cdcbedee97d1218867050f"
+    },
+    "c06_srcport_range.run1": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 4,
+        "syn": 4,
+        "synack": 0
+      },
+      "file": "fixtures/c06_srcport_range.run1.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 4,
+        "rst_from_scanner": 4,
+        "syn_from_scanner": 4,
+        "synack_from_peer": 0
+      },
+      "sha256": "d837adfdb467b772a6646e279ff1d84378cd6aba169a699f66244afe455482c3"
+    },
+    "c06_srcport_range.run2": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 4,
+        "syn": 4,
+        "synack": 0
+      },
+      "file": "fixtures/c06_srcport_range.run2.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 4,
+        "rst_from_scanner": 4,
+        "syn_from_scanner": 4,
+        "synack_from_peer": 0
+      },
+      "sha256": "d2de9cd15d0e2c3076a3b548ecf809dfc90a205a147229844a543042509e6a0f"
+    },
+    "x01_foreign_replies.run1": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 4,
+        "syn": 4,
+        "synack": 0
+      },
+      "file": "fixtures/x01_foreign_replies.run1.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 4,
+        "rst_from_scanner": 4,
+        "syn_from_scanner": 4,
+        "synack_from_peer": 0
+      },
+      "sha256": "480b421d2fbff2a890cbdbf86024c7776bdf5d84216755e74df4ede25e4b4d0b"
+    },
+    "x01_foreign_replies.run2": {
+      "capture_valid": true,
+      "expected": {
+        "rst": 4,
+        "syn": 4,
+        "synack": 0
+      },
+      "file": "fixtures/x01_foreign_replies.run2.pcap",
+      "observed": {
+        "marker": 6,
+        "other": 0,
+        "rst_from_peer": 4,
+        "rst_from_scanner": 4,
+        "syn_from_scanner": 4,
+        "synack_from_peer": 0
+      },
+      "sha256": "e6f0dee2e4d7772786b56cb381557f8bd88fd937a23258f19b79ae8cf6a17ccc"
+    }
+  },
+  "oracle": {
+    "git_commit": "8e6b3b0c07a81e8ea61d557c06134a21a6881614",
+    "git_tree_clean": true,
+    "host": "minipc",
+    "pinned_revision": "8e6b3b0c07a81e8ea61d557c06134a21a6881614",
+    "sha256": "8afc8ec81f2e051389116908b01a4482b42e020bc48254585b7dcca4b25e2a3e",
+    "variant": "original pinned binary (NOT the --offline-patched copy)",
+    "version_line": "unavailable: "
+  },
+  "schema": 1
+}

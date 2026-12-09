@@ -1,0 +1,14 @@
+{
+  "blocked": 0,
+  "errors": 0,
+  "ethertype": 34997,
+  "frames_target": null,
+  "guard_refused": 0,
+  "iface": "feth4202",
+  "payload_marker": "RMSP",
+  "pps_avg": 9998.976212323198,
+  "pps_target": 10000,
+  "sent": 56350,
+  "t_first": 1796814586.622747,
+  "t_last": 1796814592.258324
+}

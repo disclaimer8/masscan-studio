@@ -1,0 +1,39 @@
+{
+  "end_marker_frames": 3,
+  "iface_rxtx_delta_hi": 6,
+  "iface_rxtx_delta_lo": 3,
+  "interface_drop_delta": 0,
+  "interface_drops": null,
+  "invalid_reasons": [],
+  "kernel_drops": 0,
+  "pcap_frames": 6,
+  "pcap_sha256": "687bb82a0ab288458fe88bca7ebaf4691e3a6ae5b5f97aff55431d960488eb5c",
+  "pcap_size_bytes": 480,
+  "privacy_filter": {
+    "frames_dropped": 0,
+    "frames_kept": 6,
+    "published": "not (ether src 02:ac:00:00:00:02 and udp port 5353)"
+  },
+  "quiesced_before_stop": true,
+  "received_by_filter": 6,
+  "start_marker_frames": 3,
+  "tcpdump_argv": [
+    "tcpdump",
+    "-i",
+    "feth4202",
+    "-n",
+    "-U",
+    "--immediate-mode",
+    "-s",
+    "0",
+    "-w",
+    "$OUT/.work/m07_user_iflist.rc181f661225947cae2b554a8ee0a09e2/peer.unfiltered"
+  ],
+  "tcpdump_captured": 6,
+  "unfiltered": {
+    "kept": "private work directory only, deleted after publishing",
+    "pcap_frames": 6,
+    "pcap_sha256": "687bb82a0ab288458fe88bca7ebaf4691e3a6ae5b5f97aff55431d960488eb5c"
+  },
+  "valid": true
+}

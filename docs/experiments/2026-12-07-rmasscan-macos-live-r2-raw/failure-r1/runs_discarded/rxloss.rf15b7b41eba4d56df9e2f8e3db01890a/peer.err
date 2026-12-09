@@ -1,0 +1,4 @@
+tcpdump: listening on feth4202, link-type EN10MB (Ethernet), snapshot length 524288 bytes
+131434 packets captured
+132105 packets received by filter
+671 packets dropped by kernel

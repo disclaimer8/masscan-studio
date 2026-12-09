@@ -1,0 +1,14 @@
+{
+  "capture_started_utc": 1796803533.691175,
+  "capture_stopped_utc": 1796803539.966657,
+  "euid": 501,
+  "exe_sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+  "guest_exit": 0,
+  "guest_finished_utc": 1796803537.5203,
+  "guest_started_utc": 1796803534.270687,
+  "invocation_nonce": "r22875de4d96e61108e781b02d4046231",
+  "kind": "case",
+  "rst_rlc": "1\n200",
+  "syncookie": "1",
+  "tag": "c03_multi_ports.run1"
+}

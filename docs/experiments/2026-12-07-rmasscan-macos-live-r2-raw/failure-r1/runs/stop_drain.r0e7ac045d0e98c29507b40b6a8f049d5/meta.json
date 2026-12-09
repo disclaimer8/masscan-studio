@@ -1,0 +1,14 @@
+{
+  "capture_started_utc": 1796814567.998933,
+  "capture_stopped_utc": 1796814574.176534,
+  "euid": 501,
+  "exe_sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+  "guest_exit": 0,
+  "guest_finished_utc": 1796814571.265464,
+  "guest_started_utc": 1796814568.577959,
+  "invocation_nonce": "r0e7ac045d0e98c29507b40b6a8f049d5",
+  "kind": "stop",
+  "rst_rlc": "1\n200",
+  "syncookie": "1",
+  "tag": "stop_drain"
+}

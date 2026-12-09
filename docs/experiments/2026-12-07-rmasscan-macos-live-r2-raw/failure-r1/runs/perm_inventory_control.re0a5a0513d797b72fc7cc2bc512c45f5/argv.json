@@ -1,0 +1,7 @@
+{
+  "argv": [
+    "--inventory"
+  ],
+  "exe": "rmasscan/target/release/examples/wire_scan",
+  "invocation_nonce": "re0a5a0513d797b72fc7cc2bc512c45f5"
+}

@@ -1,0 +1,14 @@
+{
+  "capture_started_utc": 1796814595.963869,
+  "capture_stopped_utc": 1796814602.396726,
+  "euid": 501,
+  "exe_sha256": "ea8e9e64d62403d3a964d5967768f2ebff80abb37f4c9bc8252d362effeb9e8d",
+  "guest_exit": 3,
+  "guest_finished_utc": 1796814599.219791,
+  "guest_started_utc": 1796814596.535729,
+  "invocation_nonce": "r9004c5e3ed411718af82c7c3cc62d67a",
+  "kind": "overflow_queue",
+  "rst_rlc": "1\n200",
+  "syncookie": "1",
+  "tag": "overflow_queue"
+}

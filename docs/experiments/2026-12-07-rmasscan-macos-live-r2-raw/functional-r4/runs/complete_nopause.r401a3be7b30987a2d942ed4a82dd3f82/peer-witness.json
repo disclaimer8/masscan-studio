@@ -1,0 +1,29 @@
+{
+  "end_marker_frames": 3,
+  "iface_rxtx_delta_hi": 55,
+  "iface_rxtx_delta_lo": 52,
+  "interface_drop_delta": 0,
+  "interface_drops": null,
+  "invalid_reasons": [],
+  "kernel_drops": 0,
+  "pcap_frames": 55,
+  "pcap_sha256": "837a6fc923efa315125b1050b7a11a8c0dd105060c132c79ced1402cb20bb82b",
+  "pcap_size_bytes": 4157,
+  "quiesced_before_stop": true,
+  "received_by_filter": 55,
+  "start_marker_frames": 3,
+  "tcpdump_argv": [
+    "tcpdump",
+    "-i",
+    "feth4202",
+    "-n",
+    "-U",
+    "--immediate-mode",
+    "-s",
+    "0",
+    "-w",
+    "/Users/denyskolomiiets/masscan-maclab/mac-evidence-r2/functional-r4/.work/complete_nopause.r401a3be7b30987a2d942ed4a82dd3f82/peer.pcap"
+  ],
+  "tcpdump_captured": 55,
+  "valid": true
+}

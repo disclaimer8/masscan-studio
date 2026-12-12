@@ -8,7 +8,7 @@ license.workspace = true
 tempfile = "=3.27.0"
 serde.workspace = true
 serde_json.workspace = true
-roxmltree = "=0.21.2"
+roxmltree = "=0.21.3"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 command-group = { version = "=5.0.1", default-features = false }
 

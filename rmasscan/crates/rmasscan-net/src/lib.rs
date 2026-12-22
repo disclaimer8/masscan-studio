@@ -109,6 +109,15 @@ pub mod localtime;
 #[allow(unsafe_code)]
 pub mod interrupt;
 
+/// Действующий uid процесса; 0 там, где uid нет (Windows).
+#[must_use]
+pub fn effective_uid() -> u32 {
+    #[cfg(unix)]
+    return unix_sys::euid();
+    #[cfg(not(unix))]
+    0
+}
+
 pub use discover::{
     DetectError, Detected, DetectedV6, Iface, Interfaces, NextHop, NextHop6, Overrides, Route,
     RouteTable, RouteV6, Targets, Targets6, detect, detect_mixed, detect_offline, detect_v6,

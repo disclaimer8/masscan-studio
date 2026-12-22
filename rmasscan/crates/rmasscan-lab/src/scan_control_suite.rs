@@ -348,6 +348,15 @@ fn step(
         let file = cwd.join(from);
         if file.is_file() {
             io(fs::copy(&file, sd.join(to)), to)?;
+            // `paused.conf` is 0600 and the scanner runs as root; the evidence is read by the user.
+            #[cfg(unix)]
+            io(
+                fs::set_permissions(
+                    sd.join(to),
+                    std::os::unix::fs::PermissionsExt::from_mode(0o644),
+                ),
+                to,
+            )?;
         }
     }
     if let Some(mut p) = t.responder.take() {

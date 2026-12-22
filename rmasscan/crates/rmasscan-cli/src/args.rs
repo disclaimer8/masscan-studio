@@ -2110,6 +2110,8 @@ impl Cli {
     fn resolve_uncached(&self) -> Result<FullConf, String> {
         let mut full = FullConf::default();
         let mut loader = |p: &Path| std::fs::read_to_string(p).map_err(|e| e.to_string());
+        let mut resume_loader =
+            |p: &Path| crate::resume_file::read(p, rmasscan_net::effective_uid());
         // Сегмент `s` это ключи между `s`-м и `s+1`-м файлом: ключ входит в сегмент, левее которого лежит ровно
         // `s` файлов.
         for seg in 0..=self.markers.len() {
@@ -2135,7 +2137,12 @@ impl Cli {
             if let Some(mk) = self.markers.get(seg) {
                 full.output.touched.clear();
                 full.port_default = self.port_default_at(mk.pos);
-                apply_conf_key(mk.kind, &mk.path, &mut full, &mut loader, 0, None)?;
+                let load: &mut dyn FnMut(&Path) -> Result<String, String> = if mk.kind == "resume" {
+                    &mut resume_loader
+                } else {
+                    &mut loader
+                };
+                apply_conf_key(mk.kind, &mk.path, &mut full, load, 0, None)?;
                 if full.banner1.is_some() && full.banner1_pos.is_none() {
                     full.banner1_pos = Some(mk.pos);
                 }
@@ -3407,6 +3414,20 @@ adapter-port = 41234\n# TARGET SELECTION (IP, PORTS, EXCLUDES)\nports = 80\nrang
             .to_config()
             .unwrap();
         assert_eq!(left.max_rate, 250.0);
+    }
+
+    /// Файл `--resume`, в который мог писать другой пользователь, не читается; на `-c` это правило не действует.
+    #[cfg(unix)]
+    #[test]
+    fn resume_refuses_a_file_that_other_users_can_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::scratch::Scratch::new();
+        let file = dir.write("paused.conf", RESUME_FILE.as_bytes());
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o666)).unwrap();
+        let f = file.to_str().unwrap();
+        let e = parse(&["--resume", f]).unwrap().to_config().unwrap_err();
+        assert!(e.contains("other users can write"), "{e}");
+        assert!(parse(&["-c", f]).unwrap().to_config().is_ok());
     }
 
     /// `--resume` принудительно включает `output-append` (main-conf.c:2926-2928); явные опции вывода правее

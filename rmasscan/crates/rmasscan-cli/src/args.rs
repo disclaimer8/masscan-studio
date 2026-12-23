@@ -2109,9 +2109,13 @@ impl Cli {
 
     fn resolve_uncached(&self) -> Result<FullConf, String> {
         let mut full = FullConf::default();
-        let mut loader = |p: &Path| std::fs::read_to_string(p).map_err(|e| e.to_string());
-        let mut resume_loader =
-            |p: &Path| crate::resume_file::read(p, rmasscan_net::effective_uid());
+        let mut loader = |p: &Path, resume: bool| {
+            if resume {
+                crate::resume_file::read(p, rmasscan_net::effective_uid())
+            } else {
+                std::fs::read_to_string(p).map_err(|e| e.to_string())
+            }
+        };
         // Сегмент `s` это ключи между `s`-м и `s+1`-м файлом: ключ входит в сегмент, левее которого лежит ровно
         // `s` файлов.
         for seg in 0..=self.markers.len() {
@@ -2137,12 +2141,7 @@ impl Cli {
             if let Some(mk) = self.markers.get(seg) {
                 full.output.touched.clear();
                 full.port_default = self.port_default_at(mk.pos);
-                let load: &mut dyn FnMut(&Path) -> Result<String, String> = if mk.kind == "resume" {
-                    &mut resume_loader
-                } else {
-                    &mut loader
-                };
-                apply_conf_key(mk.kind, &mk.path, &mut full, load, 0, None)?;
+                apply_conf_key(mk.kind, &mk.path, &mut full, &mut loader, 0, None)?;
                 if full.banner1.is_some() && full.banner1_pos.is_none() {
                     full.banner1_pos = Some(mk.pos);
                 }
@@ -3428,6 +3427,20 @@ adapter-port = 41234\n# TARGET SELECTION (IP, PORTS, EXCLUDES)\nports = 80\nrang
         let e = parse(&["--resume", f]).unwrap().to_config().unwrap_err();
         assert!(e.contains("other users can write"), "{e}");
         assert!(parse(&["-c", f]).unwrap().to_config().is_ok());
+        // Тот же файл, названный ключом `resume` внутри файла `-c`.
+        let outer = dir.write("outer.conf", format!("resume = {f}\n").as_bytes());
+        let e = parse(&["-c", outer.to_str().unwrap()])
+            .unwrap()
+            .to_config()
+            .unwrap_err();
+        assert!(e.contains("other users can write"), "{e}");
+        // И файл, который подключает сам файл возобновления.
+        let safe = dir.write("safe.conf", format!("conf = {f}\n").as_bytes());
+        let e = parse(&["--resume", safe.to_str().unwrap()])
+            .unwrap()
+            .to_config()
+            .unwrap_err();
+        assert!(e.contains("other users can write"), "{e}");
     }
 
     /// `--resume` принудительно включает `output-append` (main-conf.c:2926-2928); явные опции вывода правее

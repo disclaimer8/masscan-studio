@@ -109,6 +109,10 @@ pub mod localtime;
 #[allow(unsafe_code)]
 pub mod interrupt;
 
+// Расширенный ACL открытого файла macOS: проверка `paused.conf` в CLI.
+#[allow(unsafe_code)]
+pub mod file_acl;
+
 /// Действующий uid процесса; 0 там, где uid нет (Windows).
 #[must_use]
 pub fn effective_uid() -> u32 {

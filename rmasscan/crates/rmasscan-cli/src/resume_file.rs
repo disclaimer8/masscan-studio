@@ -18,8 +18,9 @@ pub fn write(path: &Path, content: &str, nonce: u64) -> Result<(), String> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
-    let written = file
-        .write_all(content.as_bytes())
+    // Проверка до записи: наследованный ACL позволил бы другому пользователю уже держать файл открытым.
+    let written = refuse_acl(&file)
+        .and_then(|()| file.write_all(content.as_bytes()))
         .and_then(|()| file.sync_all());
     drop(file);
     written
@@ -31,13 +32,23 @@ pub fn write(path: &Path, content: &str, nonce: u64) -> Result<(), String> {
 }
 
 /// Читает файл `--resume`. На Unix отказывает, если его мог подготовить другой пользователь: владелец не `euid` и не
-/// root, либо писать могут группа или остальные. Проверяется уже открытый файл, поэтому подмена имени не помогает.
+/// root, либо писать могут группа или остальные, либо (macOS) у файла есть ACL. Проверяется уже открытый файл, поэтому подмена имени не помогает.
 pub fn read(path: &Path, euid: u32) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
     check_trusted(&file, euid)?;
     let mut text = String::new();
     file.read_to_string(&mut text).map_err(|e| e.to_string())?;
     Ok(text)
+}
+
+fn refuse_acl(file: &File) -> std::io::Result<()> {
+    if rmasscan_net::file_acl::has_acl(file)? {
+        return Err(std::io::Error::other(
+            "refusing a resume file with an access control list; it can let other users write \
+             (check the file and its directory with ls -le)",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -56,7 +67,7 @@ fn check_trusted(file: &File, euid: u32) -> Result<(), String> {
             m.mode() & 0o7777
         ));
     }
-    Ok(())
+    refuse_acl(file).map_err(|e| e.to_string())
 }
 
 #[cfg(not(unix))]
@@ -113,6 +124,32 @@ mod tests {
             .filter(|n| n.to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// Каталог может передать новому файлу ACL, которого не видно в битах режима.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_macos_acl_is_refused_on_write_and_on_read() {
+        let chmod = |acl: &str, p: &Path| {
+            let s = std::process::Command::new("/bin/chmod")
+                .args(["+a", acl])
+                .arg(p)
+                .status();
+            assert!(s.unwrap().success());
+        };
+        let dir = Scratch::new();
+        let conf = dir.write("paused.conf", b"seed = 1\n");
+        let me = uid_of(&conf);
+        assert!(read(&conf, me).is_ok());
+        chmod("everyone allow write", &conf);
+        assert!(read(&conf, me).unwrap_err().contains("access control list"));
+
+        chmod("everyone allow write,file_inherit", dir.dir());
+        let fresh = dir.path("fresh.conf");
+        let e = write(&fresh, "seed = 1\n", 7).unwrap_err();
+        assert!(e.contains("access control list"), "{e}");
+        assert!(!fresh.exists());
+        assert!(!dir.path("fresh.conf.0000000000000007.tmp").exists());
     }
 
     #[test]

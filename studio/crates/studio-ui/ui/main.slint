@@ -43,9 +43,13 @@ component ActionButton inherits Rectangle {
             return reject;
         }
     }
-    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { focus.focus(); root.clicked(); } }
+    // Pointer and assistive technology share one path; a disabled control ignores both.
+    function press() { if root.enabled { focus.focus(); root.clicked(); } }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.press(); } }
     accessible-role: button;
     accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.press(); }
 }
 
 component MenuAction inherits Rectangle {
@@ -58,9 +62,12 @@ component MenuAction inherits Rectangle {
     background: hit.has-hover || focus.has-focus ? Theme.hover : transparent;
     Text { x: 10px; width: parent.width - 20px; height: parent.height; text: root.text; color: Theme.text; font-size: 12px; vertical-alignment: center; }
     focus := FocusScope { enabled: root.enabled; key-pressed(event) => { if event.text == "\n" || event.text == " " { root.clicked(); return accept; } return reject; } }
-    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    function press() { if root.enabled { root.clicked(); } }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.press(); } }
     accessible-role: button;
     accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.press(); }
 }
 
 component Cell inherits Rectangle {
@@ -236,6 +243,11 @@ export component MainWindow inherits Window {
     callback select-visible();
     callback clear-selection();
     callback copy-selection() -> string;
+    function sort-by(column: int) {
+        root.sort-descending = root.sort-column == column ? !root.sort-descending : false;
+        root.sort-column = column;
+        root.order(column, root.sort-descending);
+    }
     public function focus-results() { table-focus.focus(); }
     out property <length> results-viewport-height: list.visible-height;
     out property <length> results-scroll-y: list.content-y;
@@ -306,8 +318,12 @@ export component MainWindow inherits Window {
                     }
                     if root.filter-query != "" : Rectangle {
                         x: parent.width - 30px; width: 30px; height: parent.height;
-                        Text { text: "×"; color: Theme.muted; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
-                        TouchArea { mouse-cursor: pointer; clicked => { root.filter(""); search.focus(); } }
+                        function clear() { root.filter(""); search.focus(); }
+                        accessible-role: button;
+                        accessible-label: "Clear filter text";
+                        accessible-action-default => { self.clear(); }
+                        Text { accessible-role: none; text: "×"; color: Theme.muted; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { mouse-cursor: pointer; clicked => { parent.clear(); } }
                     }
                 }
                 ActionButton { text: root.inspector-open ? "Hide details" : "Details"; enabled: root.inspector-open || root.active-row >= 0; clicked => { if root.inspector-open { root.inspector-open = false; } else { root.activate(root.active-row); } } }
@@ -346,14 +362,18 @@ export component MainWindow inherits Window {
                         background: header-hit.has-hover ? Theme.hover : transparent;
                         Text {
                             x: 10px; width: parent.width - 20px; height: parent.height;
+                            accessible-role: none; // The header button carries the label.
                             text: heading + (root.sort-column == index ? (root.sort-descending ? "  ↓" : "  ↑") : "");
                             color: root.sort-column == index ? Theme.accent : Theme.muted;
                             font-size: 11px; font-weight: 600; horizontal-alignment: index == 2 ? right : left; vertical-alignment: center;
                         }
                         header-hit := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.sort-descending = root.sort-column == index ? !root.sort-descending : false; root.sort-column = index; root.order(index, root.sort-descending); }
+                            clicked => { root.sort-by(index); }
                         }
+                        accessible-role: button;
+                        accessible-label: heading + (root.sort-column == index ? (root.sort-descending ? ", sorted descending" : ", sorted ascending") : ", not sorted");
+                        accessible-action-default => { root.sort-by(index); }
                     }
                 }
             }
@@ -393,6 +413,8 @@ export component MainWindow inherits Window {
             list := ListView {
                 x: 16px; width: parent.width - 32px; height: parent.height;
                 content-width: root.data-width;
+                accessible-label: "Results";
+                accessible-item-count: root.rows.length;
                 for item[index] in root.rows : Rectangle {
                     width: root.data-width; height: 30px;
                     background: item.chosen ? Theme.selected : row-hit.has-hover ? Theme.hover : mod(index,2) == 1 ? Theme.stripe : Theme.canvas;
@@ -425,6 +447,11 @@ export component MainWindow inherits Window {
                     }
                     accessible-role: list-item;
                     accessible-label: item.ip + " " + item.hostname + " " + item.port;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: item.chosen;
+                    accessible-item-index: index;
+                    // Same as a plain click: select this row only.
+                    accessible-action-default => { table-focus.focus(); root.choose(index, false, false); }
                 }
             }
             if root.rows.length == 0 : VerticalLayout {
@@ -479,7 +506,7 @@ export component MainWindow inherits Window {
                 padding-left: 20px; padding-right: 20px; padding-top: 8px; padding-bottom: 8px;
                 Text { text: root.event-label; color: Theme.muted; font-size: 11px; }
                 Rectangle { horizontal-stretch: 1; }
-                Text { text: "About Slint"; color: Theme.muted; font-size: 11px; TouchArea { mouse-cursor: pointer; clicked => { about.show(); } } }
+                Text { text: "About Slint"; color: Theme.muted; font-size: 11px; accessible-role: button; accessible-action-default => { about.show(); } TouchArea { mouse-cursor: pointer; clicked => { about.show(); } } }
             }
         }
     }

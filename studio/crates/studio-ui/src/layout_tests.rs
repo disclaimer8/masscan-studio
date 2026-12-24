@@ -65,3 +65,122 @@ fn header_controls_fit_minimum_width_in_idle_and_authorizing_states() {
         }
     }
 }
+
+fn by_label(ui: &MainWindow, label: &str) -> ElementHandle {
+    // A button's inner Text repeats its label; take the element that has the role.
+    ElementHandle::find_by_accessible_label(ui, label)
+        .find(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Button))
+        .expect(label)
+}
+
+#[test]
+fn accessible_button_action_follows_the_enabled_state() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = MainWindow::new().unwrap();
+    let locks = Rc::new(Cell::new(0));
+    let count = locks.clone();
+    ui.on_lock_session(move || count.set(count.get() + 1));
+    let names = Rc::new(Cell::new(0));
+    let count = names.clone();
+    ui.on_resolve_names(move || count.set(count.get() + 1));
+    ui.set_authorization_available(true);
+    ui.show().unwrap();
+
+    let authorize = by_label(&ui, "Authorize");
+    assert_eq!(authorize.accessible_enabled(), Some(true));
+    authorize.invoke_accessible_default_action();
+    assert_eq!(locks.get(), 1);
+
+    let resolve = by_label(&ui, "Names");
+    assert_eq!(resolve.accessible_enabled(), Some(false));
+    resolve.invoke_accessible_default_action();
+    assert_eq!(names.get(), 0, "a disabled button ran its action");
+    ui.set_inspection_available(true);
+    assert_eq!(resolve.accessible_enabled(), Some(true));
+    resolve.invoke_accessible_default_action();
+    assert_eq!(names.get(), 1);
+
+    // The action also opens an in-app view, exactly as a click does.
+    by_label(&ui, "New scan").invoke_accessible_default_action();
+    assert!(ui.get_settings_open());
+}
+
+fn result_table() -> (MainWindow, Rc<Rows>) {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = MainWindow::new().unwrap();
+    let rows = Rc::new(Rows::default());
+    *rows.table.borrow_mut() = Table::new(5);
+    ui.set_rows(ModelRc::from(rows.clone()));
+    table_controls::connect(&ui, rows.clone());
+    rows.changed();
+    rows.summary(&ui);
+    ui.show().unwrap();
+    (ui, rows)
+}
+
+#[test]
+fn accessible_menu_action_follows_the_enabled_state() {
+    let (ui, _rows) = result_table();
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let log = actions.clone();
+    ui.on_row_action(move |row, kind| log.borrow_mut().push(format!("{kind} {}", row.ip)));
+    ui.invoke_choose(1, false, false);
+    by_label(&ui, "Actions…").invoke_accessible_default_action();
+    let dns = by_label(&ui, "Refresh hostname");
+    assert_eq!(dns.accessible_enabled(), Some(false));
+    dns.invoke_accessible_default_action();
+    assert!(actions.borrow().is_empty(), "a disabled menu item ran");
+    ui.set_inspection_available(true);
+    assert_eq!(dns.accessible_enabled(), Some(true));
+    dns.invoke_accessible_default_action();
+    assert_eq!(*actions.borrow(), [format!("dns {}", ui.get_details().ip)]);
+}
+
+#[test]
+fn accessible_sort_headers_announce_direction_and_sort() {
+    let (ui, rows) = result_table();
+    by_label(&ui, "Port, not sorted").invoke_accessible_default_action();
+    assert_eq!((ui.get_sort_column(), ui.get_sort_descending()), (2, false));
+    assert_eq!(rows.table.borrow().row(0).unwrap().port, 22);
+    by_label(&ui, "Port, sorted ascending").invoke_accessible_default_action();
+    assert_eq!(rows.table.borrow().row(0).unwrap().port, 8080);
+    by_label(&ui, "Port, sorted descending");
+    by_label(&ui, "IP address, not sorted");
+}
+
+#[test]
+fn accessible_rows_expose_and_change_selection() {
+    let (ui, rows) = result_table();
+    let row = |index: usize| {
+        let label = {
+            let table = rows.table.borrow();
+            let cells = &table.row(index).unwrap().cells;
+            format!("{} {} {}", cells[0], cells[1], cells[2])
+        };
+        ElementHandle::find_by_accessible_label(&ui, &label)
+            .next()
+            .expect("row")
+    };
+    assert_eq!(row(2).accessible_item_selectable(), Some(true));
+    assert_eq!(row(2).accessible_item_index(), Some(2));
+    assert_eq!(row(2).accessible_item_selected(), Some(false));
+    row(2).invoke_accessible_default_action();
+    assert_eq!(row(2).accessible_item_selected(), Some(true));
+    row(3).invoke_accessible_default_action();
+    assert_eq!(row(2).accessible_item_selected(), Some(false));
+    assert_eq!(ui.get_selection_count(), 1);
+    assert_eq!(ui.get_active_row(), 3);
+}
+
+#[test]
+fn accessible_clear_filter_button_clears_the_text() {
+    let (ui, _rows) = result_table();
+    ui.invoke_filter("https".into());
+    by_label(&ui, "Clear filter text").invoke_accessible_default_action();
+    assert_eq!(ui.get_filter_query(), "");
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&ui, "Results")
+            .find_map(|e| e.accessible_item_count()),
+        Some(5)
+    );
+}

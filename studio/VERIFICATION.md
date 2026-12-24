@@ -1,5 +1,27 @@
 # Studio integration evidence
 
+## 2026-12-24 — first 100,000-row measurement of the product window (software OpenGL)
+
+`studio-ui --bench`, release build at `91dffe0d`, in a shared 4-CPU Linux x86_64 container
+under Xvfb with llvmpipe (Mesa 25.2.8), window 1160x740. Other builds were running (load
+average 6–9). Two consecutive runs, each with the complete workload and the stream on time:
+
+| Run | Phase | p50 | p95 | max |
+| --- | --- | --- | --- | --- |
+| 1 | idle, 100 filters | 33.0 ms | 43.5 ms | 48.5 ms |
+| 1 | 1,000 events/s, 100 filters | 39.2 ms | 61.8 ms | 71.1 ms |
+| 2 | idle, 100 filters | 36.2 ms | 47.5 ms | 57.7 ms |
+| 2 | 1,000 events/s, 100 filters | 36.4 ms | 51.1 ms | 87.4 ms |
+
+Resident memory of the UI process in both runs: about 144 MiB with an empty window, 237 MiB
+after loading 100,000 rows, 296–298 MiB after the stream (130,000 rows), and 275 MiB after each
+of five clear/load cycles, without growth.
+
+Time ends at an event-loop acknowledgement queued after the frame was submitted, not at physical
+presentation. The controller, database and runner were not part of the process. This is not
+acceptance of the 100 ms / 512 MiB goals. NOT RUN: any desktop with a GPU, macOS, Windows,
+Wayland. A VoiceOver, Orca or Narrator pass over the accessible actions: NOT RUN.
+
 ## 2026-11-10 — native platform profiles and release packages
 
 IPC v5 adds native LinuxPhysical and WindowsPhysical profiles alongside

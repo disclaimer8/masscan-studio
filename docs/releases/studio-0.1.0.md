@@ -19,20 +19,30 @@ IPv6, UDP, host names, VPN tunnels and several adapters at once are not availabl
 
 This build is **not signed**. Windows can warn about an unknown publisher; compare the file with `SHA256SUMS.txt` before you run it.
 
-## Linux x86-64
+## Ubuntu 24.04 and 26.04 (x86-64)
 
-Built for Ubuntu 24.04 with X11 (GLIBC 2.39 or newer). Extract the archive, install the runtime packages from the attached list, then start `studio-ui`:
+Download the `.deb` file and install it from its directory. `apt` adds everything Studio needs, and Masscan Studio appears in the application menu:
+
+```sh
+sudo apt install ./masscan-studio_0.1.0_amd64.deb
+```
+
+To remove it, run `sudo apt remove masscan-studio`. Scan history stays in `~/.local/share/masscan-studio`. If you installed the scanner helper from Studio, its copy stays in `/usr/local/libexec/masscan-studio`.
+
+## Other Linux x86-64
+
+The archive needs X11 and GLIBC 2.39 or newer. Extract it, install the runtime libraries (the attached list has the Ubuntu names), then start `studio-ui`:
 
 ```sh
 sudo apt-get update
 xargs -a ubuntu-24.04-x11-packages.txt sudo apt-get install -y --no-install-recommends
 ```
 
-Real scans also need `pkexec`, `polkitd`, `binutils` and a desktop authentication agent.
+Real scans also need `pkexec`, `polkitd`, `binutils` and a desktop authentication agent. The `.deb` installs the first three.
 
 ## What has been checked
 
-- The packages were built by GitHub Actions. On both systems the extracted package started and passed three Simulation checks: a full scan, pause and resume, and stop.
+- The packages were built by GitHub Actions. On both systems the extracted package started and passed three Simulation checks: a full scan, pause and resume, and stop. The `.deb` was installed, started and removed on clean Ubuntu 24.04 and 26.04.
 - Real scans with these exact packages have **not** been checked on physical network adapters under Windows or Linux. That is why this is a pre-release.
 - There is no macOS package in this release.
 

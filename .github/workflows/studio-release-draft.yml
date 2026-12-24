@@ -53,11 +53,13 @@ jobs:
             grep -Fx "$COMMIT" "in/$os/source-commit.txt"
           done
           (cd in/linux && sha256sum -c studio-linux-x86_64.tar.gz.sha256)
+          (cd in/linux && sha256sum -c "masscan-studio_${VERSION}_amd64.deb.sha256")
           (cd in/windows && sha256sum -c studio-windows-x86_64.zip.sha256)
       - name: Release files
         run: |
           mkdir out
           cp in/linux/studio-linux-x86_64.tar.gz "out/masscan-studio-$VERSION-linux-x86_64.tar.gz"
+          cp "in/linux/masscan-studio_${VERSION}_amd64.deb" out/
           cp in/windows/studio-windows-x86_64.zip "out/masscan-studio-$VERSION-windows-x86_64.zip"
           git show "$COMMIT:studio/scripts/ubuntu-24.04-x11-packages.txt" > out/ubuntu-24.04-x11-packages.txt
           (cd out && sha256sum -- * > ../SHA256SUMS.txt)

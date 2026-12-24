@@ -50,7 +50,7 @@ licence files below, so it rejects packages built before they were added.
 | --- | --- | --- |
 | macOS | `Masscan Studio.app` with launcher, UI, runner and inspector; SQLite linked statically | Ad-hoc signed for local acceptance; not notarized |
 | Windows | UI, runner, inspector, external `sqlite3.dll`, standalone `studio-tools.exe` | Unsigned directory bundle; release builds compile the tools with the release profile |
-| Linux | UI, runner and inspector | Unsigned directory bundle; runtime system libraries remain prerequisites |
+| Linux | UI, runner and inspector | Unsigned directory bundle; runtime system libraries remain prerequisites. The release script also makes a `.deb` |
 
 The Windows build requires `SQLITE3_LIB_DIR` pointing to the verified external
 SQLite DLL/import library. See `scripts/windows-sqlite.ps1`. Building on one host
@@ -126,6 +126,14 @@ checker and `rmasscan-lab privacy-scan`, checks evidence logs for home-path
 prefixes, creates an archive with numeric neutral ownership, then extracts
 and verifies that archive again. Artifacts are exported only after every gate
 passes. The `Studio Linux release` workflow runs this same command.
+
+The same run wraps the verified files in `masscan-studio_<version>_amd64.deb`
+(`scripts/package-deb.sh`). It installs to `/usr/lib/masscan-studio` with the files
+unchanged, and adds the `masscan-studio` command, a menu entry and an icon. CI
+installs, launches and removes it on clean Ubuntu 24.04 and 26.04 containers with
+`scripts/verify-deb.sh`. The package is unsigned and has no apt repository, so it does
+not update itself. Removing it keeps the scan history and any scanner helper copies in
+`/usr/local/libexec/masscan-studio`.
 
 To inspect an existing Linux package using GNU binutils:
 

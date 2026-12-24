@@ -114,7 +114,8 @@ pub trait Interfaces {
 
     fn list(&self) -> Result<Vec<Iface>, NetError>;
     /// Unicast-адреса IPv6 интерфейса в порядке ОС без адресов, которыми ещё или уже нельзя пользоваться (Linux
-    /// `IFA_F_TENTATIVE`/`IFA_F_DADFAILED`, Windows `IpDadStateTentative`/`IpDadStateDuplicate`); link-local без
+    /// `IFA_F_TENTATIVE`/`IFA_F_DADFAILED`, Windows `IpDadStateTentative`/`IpDadStateDuplicate`, macOS
+    /// `IN6_IFF_TENTATIVE`/`IN6_IFF_DUPLICATED`), deprecated в конце; link-local без
     /// встроенного KAME scope (macOS). Зовёт только обнаружение IPv6: путь IPv4 и `--iflist` его не вызывают. По
     /// умолчанию адресов нет.
     fn ipv6_addrs(&self, iface: &Iface) -> Result<Vec<Ipv6Addr>, NetError> {

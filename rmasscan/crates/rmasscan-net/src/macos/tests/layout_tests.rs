@@ -204,3 +204,26 @@ fn ioctl_ptr_refuses_an_argument_whose_size_differs_from_the_request() {
         Err(libc::EBADF)
     );
 }
+
+#[test]
+fn in6_ifreq_matches_libc() {
+    use crate::macos::addr6::{In6Ifreq, SIOCGIFAFLAG_IN6};
+    assert_eq!(size_of::<In6Ifreq>(), size_of::<libc::in6_ifreq>());
+    assert_eq!(align_of::<In6Ifreq>(), align_of::<libc::in6_ifreq>());
+    assert_eq!(
+        offset_of!(In6Ifreq, name),
+        offset_of!(libc::in6_ifreq, ifr_name)
+    );
+    assert_eq!(
+        offset_of!(In6Ifreq, ifru),
+        offset_of!(libc::in6_ifreq, ifr_ifru)
+    );
+    assert_eq!(
+        SIOCGIFAFLAG_IN6,
+        ioc(IN | OUT, b'i', 73, size_of::<libc::in6_ifreq>())
+    );
+    // `In6Ifreq::for_addr` пишет эти байты сам.
+    assert_eq!(libc::AF_INET6, 30);
+    assert_eq!(size_of::<libc::sockaddr_in6>(), 28);
+    assert_eq!(offset_of!(libc::sockaddr_in6, sin6_addr), 8);
+}

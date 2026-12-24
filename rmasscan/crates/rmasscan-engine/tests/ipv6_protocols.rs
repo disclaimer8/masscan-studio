@@ -6,11 +6,14 @@ mod common;
 use common::*;
 use rmasscan_core::config::{Operation, ScanConfig, validate};
 use rmasscan_core::massip::MassIp;
+use rmasscan_core::ndp::encode_neighbor_solicitation;
 use rmasscan_core::packet::LinkType;
 use rmasscan_core::probe::{AdapterBinding, NicBinding, ReadyPlan};
 use rmasscan_core::receive::{PortStatus, Reply, ReplyIpv6};
 use rmasscan_core::targets::parse_ports;
-use rmasscan_engine::fake::{FakeAdapter, ManualClock, reply_to_sctp6, reply_to_udp6};
+use rmasscan_engine::fake::{
+    FakeAdapter, ManualClock, reply_to_echo6, reply_to_sctp6, reply_to_udp6,
+};
 use rmasscan_engine::{Outcome, Reason};
 
 const NET: u128 = 0x2001_0db8_0009_0000_0000_0000_0000_0000;
@@ -129,4 +132,35 @@ fn sctp6_scan_reports_init_ack_open_and_abort_closed() {
             reply(1, PortStatus::Closed, 132, 9, 40000),
         ]
     );
+}
+
+/// ICMPv6 Echo: ответ с нашим `[id|seq]` это `open`, протокол 1, порт 0; повтор и чужой `[id|seq]` записи не дают. NS о
+/// нашем адресе посреди скана получает NA: разбор Echo не отнимает ICMPv6 у ответчика соседей.
+#[test]
+fn echo6_scan_reports_hosts_and_still_answers_neighbor_solicitations() {
+    let p = plan6("I:0");
+    let (replies, frames, outcome) = run(&p, |f| {
+        if f[54] != 128 {
+            return vec![];
+        }
+        let mut out = match last_octet(f) {
+            3 => return vec![],
+            2 => vec![reply_to_echo6(f, 1).unwrap()],
+            _ => vec![reply_to_echo6(f, 0).unwrap(); 2],
+        };
+        if last_octet(f) == 0 {
+            let router = 0xfe80_0000_0000_0000_0000_0000_0000_0001;
+            out.push(encode_neighbor_solicitation([0x02, 0xaa, 0, 0, 0, 6], router, ME).to_vec());
+        }
+        out
+    });
+    let (probes, other): (Vec<_>, Vec<_>) = frames.into_iter().partition(|f| f[54] == 128);
+    assert_eq!(probes, reference_frames(&p, 4));
+    assert_eq!(other.len(), 1);
+    assert_eq!(
+        (other[0][54], &other[0][62..78]),
+        (136, &ME.to_be_bytes()[..])
+    );
+    assert_eq!(replies, [0, 1].map(|h| reply(h, PortStatus::Open, 1, 0, 0)));
+    assert_eq!(outcome.progress.duplicates, 2);
 }

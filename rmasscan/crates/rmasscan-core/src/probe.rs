@@ -24,8 +24,8 @@ use crate::config::{EffectiveConfig, Operation};
 use crate::cookie::{syn_cookie_ipv4, syn_cookie_ipv6};
 pub use crate::massip::TargetIp;
 use crate::packet::{
-    ArpTemplate, IcmpEchoTemplate, LinkType, PacketModifiers, Sctp6Template, SctpTemplate,
-    Tcp6SynTemplate, TcpSynTemplate, Udp6Template, UdpTemplate,
+    ArpTemplate, Icmp6EchoTemplate, IcmpEchoTemplate, LinkType, PacketModifiers, Sctp6Template,
+    SctpTemplate, Tcp6SynTemplate, TcpSynTemplate, Udp6Template, UdpTemplate,
 };
 use crate::payloads::PayloadTable;
 use crate::ranges::RangeList;
@@ -93,7 +93,7 @@ pub enum PlanError {
     /// Цель IPv6 вместе с портом, для которого зонда IPv6 нет ([`first_port_without_ipv6_probe`]). Имя варианта осталось
     /// от этапа, когда поверх IPv6 шёл только TCP. Индекс это наименьший такой порт.
     #[error(
-        "IPv6 targets support only TCP, UDP and SCTP ports: port index {0} (I: or --arp) cannot be scanned over IPv6"
+        "IPv6 targets support TCP, UDP and SCTP ports and ICMP Echo (I:0) only: port index {0} cannot be scanned over IPv6"
     )]
     Ipv6PortNotTcp(u32),
     /// IPv6-зонд без адреса источника IPv6 у адаптера (`NicBinding::source_ipv6`): C берёт `src.ipv6`
@@ -230,6 +230,8 @@ struct Builder {
     udp6: Udp6Template,
     /// Шаблон SCTP INIT поверх IPv6 (`S:`).
     sctp6: Sctp6Template,
+    /// Шаблон ICMPv6 Echo (`I:0`, `--ping`).
+    icmp6: Icmp6EchoTemplate,
     /// `src.ipv6` (main.c:188); `None`: IPv6-зонд отказывает ([`PlanError::NoSourceIpv6`]).
     source_ipv6: Option<u128>,
     /// `router_mac_ipv6` задан; иначе IPv6-зонд отказывает ([`PlanError::NoNextHopMacIpv6`]), `tmpl6` нулевой и
@@ -309,6 +311,7 @@ impl Builder {
             tmpl6: Tcp6SynTemplate::new_with_options(mac, hop6, link, mods),
             udp6: Udp6Template::new(mac, hop6, link, mods.ttl),
             sctp6: Sctp6Template::new(mac, hop6, link, mods.ttl),
+            icmp6: Icmp6EchoTemplate::new(mac, hop6, link, mods.ttl),
             source_ipv6: nic.source_ipv6,
             has_next_hop_mac_ipv6: nic.next_hop_mac_ipv6.is_some(),
             icmp,
@@ -445,7 +448,11 @@ impl Builder {
                 self.sctp6
                     .build_init((ip_them, port_them16), (ip_me, port_me), seqno, frame)
             }
-            _ => return Err(PlanError::Ipv6PortNotTcp(port_them)),
+            // Cookie в `[id|seq]` не зависит от порта источника, как у IPv4.
+            PortProto::IcmpEcho => self.icmp6.build_echo(ip_them, ip_me, self.entropy, frame),
+            PortProto::IcmpOther(_) | PortProto::Arp | PortProto::Oproto(_) => {
+                return Err(PlanError::Ipv6PortNotTcp(port_them));
+            }
         }
         p.target = TargetIp::V6(ip_them);
         p.index = i;
@@ -587,8 +594,8 @@ pub fn is_arp_scan_ports(ports: &RangeList) -> bool {
     ports.is_contains(TEMPL_ARP)
 }
 
-/// Последний индекс порта, для которого есть зонд IPv6 ([`Builder::fill_v6`]): TCP, `U:` и `S:`.
-const LAST_IPV6_PORT_INDEX: u32 = TEMPL_ICMP_ECHO - 1;
+/// Последний индекс порта, для которого есть зонд IPv6 ([`Builder::fill_v6`]): TCP, `U:`, `S:` и `I:0`.
+const LAST_IPV6_PORT_INDEX: u32 = TEMPL_ICMP_ECHO;
 
 /// Наименьший индекс порта, который нельзя сканировать поверх IPv6, или `None`, если можно весь список. Общая проверка
 /// плана CLI ([`PlanError::Ipv6PortNotTcp`]) и самой CLI: отказ идёт до первого кадра.
@@ -2440,22 +2447,35 @@ mod tests {
         assert_eq!(&p.frame[..6], &MAPPED);
     }
 
-    /// Порт без зонда IPv6 (`I:` и ARP `I:2`) вместе с целью IPv6 это отказ плана CLI до первого кадра.
+    /// Порт без зонда IPv6 вместе с целью IPv6 это отказ плана CLI до первого кадра: ARP `I:2`. Остальные `I:n` и `O:n`
+    /// план отклоняет и по IPv4 ([`check_cli_ports`]).
     #[test]
     fn cli_plan_refuses_ports_without_an_ipv6_probe() {
-        for (ports, idx) in [("80,I:0", TEMPL_ICMP_ECHO), ("I:2", TEMPL_ARP)] {
-            let e = eff_v46("2001:db8::1,198.18.0.1", ports);
+        assert_eq!(
+            ReadyPlan::new_cli(eff_v46("2001:db8::1,198.18.0.1", "I:2"), nics(1)).unwrap_err(),
+            PlanError::Ipv6PortNotTcp(TEMPL_ARP)
+        );
+        // Без целей IPv6 те же порты допустимы, как раньше; TCP, UDP, SCTP и Echo идут и по IPv6.
+        assert!(ReadyPlan::new_cli(eff_v46("198.18.0.1", "I:2"), nics(1)).is_ok());
+        assert!(
+            ReadyPlan::new_cli(
+                eff_v46("2001:db8::1,198.18.0.1", "80,U:53,S:9,I:0"),
+                nics(1)
+            )
+            .is_ok()
+        );
+        for (ports, idx) in [
+            ("I:0-1", TEMPL_ICMP_ECHO + 1),
+            ("80,O:47", TEMPL_OPROTO_FIRST + 47),
+        ] {
+            let eff = eff_v46("2001:db8::1", ports);
             assert_eq!(
-                ReadyPlan::new_cli(e, nics(1)).unwrap_err(),
-                PlanError::Ipv6PortNotTcp(idx),
+                first_port_without_ipv6_probe(eff.massip().ports()),
+                Some(idx),
                 "{ports}"
             );
+            assert!(ReadyPlan::new_cli(eff, nics(1)).is_err(), "{ports}");
         }
-        // Без целей IPv6 те же порты допустимы, как раньше; TCP, UDP и SCTP идут и по IPv6.
-        assert!(ReadyPlan::new_cli(eff_v46("198.18.0.1", "80,I:0"), nics(1)).is_ok());
-        assert!(
-            ReadyPlan::new_cli(eff_v46("2001:db8::1,198.18.0.1", "80,U:53,S:9"), nics(1)).is_ok()
-        );
     }
 
     /// План CLI с адаптером векторов C (`ipv6_c_vectors`): `fill_v6` обязан дать их кадры.
@@ -2501,6 +2521,26 @@ mod tests {
             let p = plan.probe_v6(0, 0, c::THEM, index).unwrap();
             assert_eq!((p.seqno, p.port_them, p.port_index), (seqno, port, index));
             assert_eq!(p.frame, unhex(hex), "port {port}");
+        }
+    }
+
+    /// ICMPv6 Echo: `[id|seq]` это cookie без порта источника, а `seqno` потока остаётся cookie с ним, как в C.
+    #[test]
+    fn icmp6_frames_match_c_bytes() {
+        use crate::ipv6_c_vectors as c;
+        let plan = vector_plan("I:0", "2001:db8::1");
+        assert_eq!(c::C_ICMP6_FRAMES.len(), 2);
+        for &(them, seqno, echo, hex) in c::C_ICMP6_FRAMES {
+            let p = plan.probe_v6(0, 0, them, TEMPL_ICMP_ECHO).unwrap();
+            assert_eq!(
+                (p.seqno, p.port_them, p.port_index),
+                (seqno, 0, TEMPL_ICMP_ECHO)
+            );
+            assert_eq!(p.frame, unhex(hex));
+            assert_eq!(
+                crate::cookie::icmp6_echo_cookie(them, c::ME, c::ENTROPY),
+                echo
+            );
         }
     }
 

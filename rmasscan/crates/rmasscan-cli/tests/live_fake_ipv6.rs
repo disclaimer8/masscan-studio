@@ -27,7 +27,8 @@ use rmasscan_core::probe::{AdapterBinding, NicBinding, TargetIp, for_each_probe_
 use rmasscan_core::throttle::Clock;
 use rmasscan_engine::AdapterPair;
 use rmasscan_engine::fake::{
-    FakeAdapter, ManualClock, reply_to_sctp6, reply_to_syn, reply_to_syn6, reply_to_udp6,
+    FakeAdapter, ManualClock, reply_to_echo6, reply_to_sctp6, reply_to_syn, reply_to_syn6,
+    reply_to_udp6,
 };
 use rmasscan_net::arp_resolve::ArpPolicy;
 use rmasscan_net::{Iface, Interfaces, NetError, Route, RouteTable, RouteV6};
@@ -273,6 +274,11 @@ fn respond(
             let (ip, port) = syn6_dst(f);
             let chunk = if open6.contains(&(ip, port)) { 2 } else { 6 };
             reply_to_sctp6(f, chunk).into_iter().collect()
+        }
+        // Echo отвечает каждый адрес из `open6`, порт там не важен.
+        Some([0x86, 0xdd]) if f[20] == 58 && f[54] == 128 => {
+            let up = open6.iter().any(|(ip, _)| *ip == syn6_dst(f).0);
+            reply_to_echo6(f, 0).filter(|_| up).into_iter().collect()
         }
         // Только SYN: на RST без состояния (Р8) хост не отвечает.
         Some([0x08, 0x00]) if is_syn4(f) => {
@@ -1384,4 +1390,43 @@ fn live_ipv6_sctp_scan_writes_open_and_closed_records() {
             format!("open sctp 9 2001:db8:9::1 {UNIX_TIME}"),
         ]
     );
+}
+
+/// `--ping` поверх IPv6: 110-байтовые Echo Request, запись `icmp` с портом 0 в stdout и через `-oB`.
+#[test]
+fn live_ipv6_ping_scan_writes_records_that_readscan_reads() {
+    let mut b = FakeBackend::new();
+    b.open6 = vec![(v6("2001:db8:9::2"), 0)];
+    let (frames, out, list, _) = scan_and_readscan(&b, "ping6", &["--ping"]);
+    assert_eq!(frames.len(), 2);
+    assert!(
+        frames
+            .iter()
+            .all(|f| (f.len(), f[20], f[54]) == (110, 58, 128))
+    );
+    assert_eq!(out, ["Discovered open port 0/icmp on 2001:db8:9::2"]);
+    assert_eq!(list, [format!("open icmp 0 2001:db8:9::2 {UNIX_TIME}")]);
+}
+
+/// Все виды зондов в одном скане обоих семейств и все текстовые форматы: записи IPv6 несут свой протокол и адрес.
+#[test]
+fn every_text_format_carries_the_non_tcp_ipv6_records() {
+    let mut b = FakeBackend::new();
+    b.open6 = vec![
+        (v6("2001:db8:9::1"), 80),
+        (v6("2001:db8:9::1"), 53),
+        (v6("2001:db8:9::1"), 9),
+    ];
+    let scan = ["2001:db8:9::1", "-p80,U:53,S:9,I:0", "--wait", "10"];
+    for flag in ["-oL", "-oG", "-oJ", "-oX", "-oU"] {
+        let (r, out, _) = cli(&b, &with(&scan, &[flag, "-"]));
+        r.unwrap();
+        for proto in ["tcp", "udp", "sctp", "icmp"] {
+            // `-oU` не пишет SCTP и ICMP отдельным именем: форма строки та же, что у IPv4.
+            if flag != "-oU" {
+                assert!(out.contains(proto), "{flag} {proto}: {out}");
+            }
+        }
+        assert!(out.matches("2001:db8:9::1").count() >= 4, "{flag}: {out}");
+    }
 }

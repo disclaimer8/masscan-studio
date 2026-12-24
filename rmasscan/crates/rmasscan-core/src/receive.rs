@@ -42,7 +42,7 @@ use crate::checksum::{
     checksum_ipv4, checksum_ipv6, fold, ip_header_checksum, sctp_crc32c, udp_ipv4_checksum_ok,
     word_sum,
 };
-use crate::cookie::{icmp_echo_cookie, syn_cookie_ipv4, syn_cookie_ipv6};
+use crate::cookie::{icmp_echo_cookie, icmp6_echo_cookie, syn_cookie_ipv4, syn_cookie_ipv6};
 use crate::ndp::answer_neighbor_solicitation_vlan;
 use crate::packet::LinkType;
 use crate::probe::ReadyPlan;
@@ -54,6 +54,8 @@ pub const MAX_FRAME_LEN: usize = 1514;
 
 /// Номера IP-протоколов, которые разбирает приёмник (`PROTO_TCP` общий с `tcp_frame.rs`).
 const PROTO_ICMP: u8 = 1;
+/// Next Header ICMPv6; в записи такой ответ идёт как [`PROTO_ICMP`].
+const NEXT_ICMPV6: u8 = 58;
 pub(crate) const PROTO_TCP: u8 = 6;
 const PROTO_UDP: u8 = 17;
 const PROTO_SCTP: u8 = 132;
@@ -571,13 +573,14 @@ fn in_sorted_ranges6(list: &crate::ranges6::Range6List, value: u128) -> bool {
 }
 
 /// Ответы поверх IPv6 (`receive_thread`, main.c:830-1065 с `preprocess_frame`, proto-preprocess.c:215-312): SYN-ACK и
-/// RST TCP, UDP ([`parse_udp6_reply`]), INIT ACK и ABORT SCTP ([`parse_sctp6_reply`]).
+/// RST TCP, UDP ([`parse_udp6_reply`]), INIT ACK и ABORT SCTP ([`parse_sctp6_reply`]), Echo Reply ICMPv6
+/// ([`parse_icmp6_echo_reply`]).
 ///
 /// Порядок и правила TCP как у [`parse_ipv4_tcp`], с отличиями IPv6:
 /// - заголовок 40 байт, версия 6, `payload_length` обязан поместиться (:227-228) и обрезает кадр (:229-230,
 ///   Ethernet-трейлер отбрасывается); IPv6 не имеет суммы заголовка;
 /// - цепочка расширений: Next Header 0 (Hop-by-Hop) пропускается и читается заново
-///   (:285-309; длина по RFC 8200, не по :306, см. ниже); TCP (6), UDP (17) и SCTP (132) разбираются; остальное (Fragment 44,
+///   (:285-309; длина по RFC 8200, не по :306, см. ниже); TCP (6), UDP (17), SCTP (132) и ICMPv6 (58) разбираются; остальное (Fragment 44,
 ///   Routing 43, ...) это `None`, в C `return 0` (:292-296);
 /// - адрес назначения сверяется с `source_ipv6` адаптера `nic[0]` целиком (`is_my_ip`, stack-src.c:13-14); без
 ///   `source_ipv6` ни один кадр не свой;
@@ -604,6 +607,7 @@ fn parse_ipv6(
         PROTO_TCP => parse_ipv6_segment(seg, addrs, plan, policy),
         PROTO_UDP => parse_udp6_reply(seg, addrs, plan, policy),
         PROTO_SCTP => parse_sctp6_reply(seg, addrs, plan, policy),
+        NEXT_ICMPV6 => parse_icmp6_echo_reply(seg, addrs, plan, policy),
         _ => Ok(None),
     }
 }
@@ -816,6 +820,39 @@ fn parse_sctp6_reply(
         0,
         hop_limit,
         PROTO_SCTP,
+    )))
+}
+
+/// Echo Reply ICMPv6 (тип 129, код 0; `handle_icmp`, proto-icmp.c:184-221, ветка main.c:917-924 общая с IPv4). Правило
+/// то же, что у [`parse_icmp_echo_reply`]: `I:0` в наборе плана, `[id|seq]` это [`icmp6_echo_cookie`], сумма с
+/// псевдозаголовком IPv6 верна. Запись как у C: протокол 1 (icmp), порт 0, `open`.
+///
+/// Остальные сообщения ICMPv6 не ответ скана: NDP (RS, RA, NS, NA, Redirect) обслуживает ответчик соседей, а
+/// Destination Unreachable в C записи не даёт (см. [`parse_udp6_reply`]).
+fn parse_icmp6_echo_reply(
+    msg: &[u8],
+    (ip_them, ip_me, hop_limit): (u128, u128, u8),
+    plan: &ReadyPlan,
+    policy: ChecksumPolicy,
+) -> Result<Option<Reply>, ParseError> {
+    if msg.first() != Some(&129) || !is_our_reply6(plan, (ip_them, TEMPL_ICMP_ECHO), ip_me) {
+        return Ok(None);
+    }
+    let id_seq = be32_at(msg, 4).ok_or(ParseError::Truncated("icmp header"))?;
+    if msg[1] != 0 || id_seq != icmp6_echo_cookie(ip_them, ip_me, plan.effective().seed()) {
+        return Ok(None);
+    }
+    let sum = checksum_ipv6(ip_them, ip_me, NEXT_ICMPV6, msg);
+    if policy == ChecksumPolicy::Verify && be16_at(msg, 2) != Some(sum) {
+        return Err(ParseError::BadIcmpChecksum);
+    }
+    Ok(Some(ipv6_reply(
+        (ip_them, 0),
+        (ip_me, 0),
+        PortStatus::Open,
+        0,
+        hop_limit,
+        PROTO_ICMP,
     )))
 }
 
@@ -1721,6 +1758,63 @@ mod tests_ipv6 {
         assert_eq!(
             rx(&packet(THEM, ME, 132, &[0; 11])),
             Err(ParseError::Truncated("sctp header"))
+        );
+    }
+
+    /// `handle_icmp` настоящего C на Echo Reply (129) с cookie в `[id|seq]` сообщает `open`, протокол 1, порт 0 (харнес
+    /// `ipv6_c_vectors`).
+    #[test]
+    fn receive_v6_echo_reply_needs_the_cookie_and_the_checksum() {
+        let plan = plan_ports("I:0");
+        let rx = |p: &[u8]| parse_reply(p, LinkType::Raw, &plan);
+        let msg = |src: u128, dst: u128, kind: u8, code: u8, id_seq: u32| {
+            let mut m = vec![kind, code, 0, 0];
+            m.extend(id_seq.to_be_bytes());
+            m.extend(b"abc");
+            let sum = rfc8200_checksum_of(58, src, dst, &m);
+            m[2..4].copy_from_slice(&sum.to_be_bytes());
+            m
+        };
+        let cookie = icmp6_echo_cookie(THEM, ME, SEED);
+        let good = msg(THEM, ME, 129, 0, cookie);
+        let r = rx(&packet(THEM, ME, 58, &good)).unwrap().unwrap();
+        assert_eq!(
+            (r.status, r.ip_proto, r.remote_port, r.local_port, r.ttl),
+            (PortStatus::Open, 1, 0, 0, 59)
+        );
+        assert_eq!(r.ip6.map(|a| (a.remote, a.local)), Some((THEM, ME)));
+        // Чужие адреса, `[id|seq]`, наш же запрос (128), ненулевой код, NDP короче 8 байт и пустое сообщение.
+        let far = THEM + 0x1_0000;
+        for (src, dst, m) in [
+            (
+                far,
+                ME,
+                msg(far, ME, 129, 0, icmp6_echo_cookie(far, ME, SEED)),
+            ),
+            (THEM, ME + 1, msg(THEM, ME + 1, 129, 0, cookie)),
+            (THEM, ME, msg(THEM, ME, 129, 0, cookie ^ 1)),
+            (THEM, ME, msg(THEM, ME, 128, 0, cookie)),
+            (THEM, ME, msg(THEM, ME, 129, 1, cookie)),
+            (THEM, ME, vec![134, 0, 0]),
+            (THEM, ME, vec![]),
+        ] {
+            assert_eq!(rx(&packet(src, dst, 58, &m)), Ok(None));
+        }
+        let mut bad = good.clone();
+        bad[9] ^= 1;
+        assert_eq!(
+            rx(&packet(THEM, ME, 58, &bad)),
+            Err(ParseError::BadIcmpChecksum)
+        );
+        assert_eq!(
+            rx(&packet(THEM, ME, 58, &good[..7])),
+            Err(ParseError::Truncated("icmp header"))
+        );
+        // Без `I:0` в плане ответ на чужой ping это не запись.
+        let tcp = plan_ports("80");
+        assert_eq!(
+            parse_reply(&packet(THEM, ME, 58, &good), LinkType::Raw, &tcp),
+            Ok(None)
         );
     }
 

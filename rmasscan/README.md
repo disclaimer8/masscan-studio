@@ -62,10 +62,11 @@ sudo target/release/rmasscan 198.51.100.0/24 -pU:53 --rawudp     # ещё и с�
 # только баннеры нужных приложений из файла -oB; сертификаты PEM в stdout
 target/release/rmasscan --readscan udp.bin --banner-types dns-ver --banner-types snmp -oL dns-snmp.txt
 target/release/rmasscan --readscan tls.bin --output-format certs --output-filename certs.json
-# IPv6 (TCP SYN, UDP и SCTP): цель в скобках или CIDR; интерфейс, адрес источника и следующий хоп определяются по таблице маршрутов, MAC хопа разрешает NDP
+# IPv6 (TCP SYN, UDP, SCTP и ICMPv6 Echo): цель в скобках или CIDR; интерфейс, адрес источника и следующий хоп определяются по таблице маршрутов, MAC хопа разрешает NDP
 sudo target/release/rmasscan '[2001:db8::1]' -p80,443
 sudo target/release/rmasscan 2001:db8::/120 -p80 -oJ scan6.json
 sudo target/release/rmasscan 2001:db8::/120 -pU:53,161
+sudo target/release/rmasscan 2001:db8::/120 --ping
 # смешанный скан IPv4 и IPv6 одним запуском (оба семейства обязаны идти одним интерфейсом); IPv6 занимает нижние индексы перестановки
 sudo target/release/rmasscan 198.51.100.0/24 2001:db8::/120 -p80
 # MAC роутера IPv6 задан явно, NDP пропускается (--router-ipv6 как в C синоним того же MAC, а не адреса)
@@ -84,7 +85,7 @@ cargo run -p rmasscan-cli -- --offline --packet-trace '[2001:db8::1]' -p80 --see
   --adapter-ip fd00::1 --adapter-mac 00-11-22-33-44-55 --source-port 40000
 ```
 
-Без флага операции rmasscan сканирует по IPv4 и IPv6: TCP SYN, UDP и SCTP INIT по обоим семействам, а по IPv4 с префиксами и флагами протоколов (раздел «Команды») ещё ICMP Echo и ARP (блок «IPv6» в «Отличиях от masscan»). Порядок: значения по умолчанию (seed, порт источника) →
+Без флага операции rmasscan сканирует по IPv4 и IPv6: TCP SYN, UDP, SCTP INIT и ICMP Echo (ICMPv6 Echo) по обоим семействам, а по IPv4 ещё ARP, с префиксами и флагами протоколов (раздел «Команды», блок «IPv6» в «Отличиях от masscan»). Порядок: значения по умолчанию (seed, порт источника) →
 проверка конфигурации → обнаружение (только чтение таблицы маршрутов и интерфейсов, без привилегий) → строки `[+]` →
 ARP (IPv4) и NDP (IPv6) к следующему хопу (ARP пропускается при заданном MAC роутера IPv4, NDP при заданном MAC роутера IPv6; `--router-mac` задаёт оба, как в C) → открытие адаптера → скан. Привилегии нужны только для
 открытия адаптера: Linux root или `CAP_NET_RAW`, macOS root или доступ к `/dev/bpf*`, Windows Administrator и
@@ -663,12 +664,13 @@ Ctrl-C выходит сразу с кодом 1, `paused.conf` к этому м
     складывается с числом адресов IPv4 с обнулением (`:176`), а умножение на порты теряет перенос (`:177`). Проверено:
     `masscan --echo ::/0 10.0.0.1 -p80` и `--echo 2001:db8::/2 -p1-4` выходят с кодом 0, rmasscan с кодом 1 (`requested is
     128 bits`); `::/0 -p80` и `2001:db8::/48 -p443` отказывают у обоих.
-  - Порты `I:`, `O:` и `--arp` вместе с целью IPv6 живой скан и `--packet-trace` отклоняют до первого кадра
-    (`IPv6 targets support only TCP, UDP and SCTP ports…`, код 1); `-sL`, `--echo` и `--offline` без трассы их принимают.
+  - Порты `I:1` и выше, `O:` и `--arp` вместе с целью IPv6 живой скан и `--packet-trace` отклоняют до первого кадра
+    (`IPv6 targets support TCP, UDP and SCTP ports and ICMP Echo (I:0) only…`, код 1); `-sL`, `--echo` и `--offline` без трассы их принимают.
   - Кадры зондов не TCP побайтно равны C (`template_set_target_ipv6`, эталоны сборки C в тестах). Отличие одно: сумма
     UDP, равная 0, уходит как `0xFFFF`, а C шлёт 0, и получатель обязан такую датаграмму отбросить (RFC 8200 §8.1). На
     приёме датаграмма IPv6 с нулевой суммой отбрасывается, C принимает её. Закрытый порт UDP по IPv6 записи не даёт,
-    как у C: ICMPv6 Port Unreachable (тип 1, код 4) `handle_icmp` не разбирает (`proto-icmp.c:157`).
+    как у C: ICMPv6 Port Unreachable (тип 1, код 4) `handle_icmp` не разбирает (`proto-icmp.c:157`). Ответ на ICMPv6
+    Echo это запись `icmp` с портом 0, как по IPv4.
   - `--ttl` задаёт и hop limit кадров IPv6; у C он там всегда 255: `template_set_ttl` правит только шаблон IPv4
     (`templ-pkt.c:1473–1488`). `--badsum` портит и TCP-сумму кадра IPv6, а опции `--tcp-*` попадают в него; `--badsum`
     у C ничего не делает (`main-conf.c:2758`).
@@ -986,7 +988,7 @@ Linux шлёт пачками до 64 кадров одним `sendmmsg` (`TxMod
 только в бинарнике вне `cfg(test)`), бинарник в тестах запускается только с `--iflist`, `--offline`, `-sL`,
 `--echo` или `--help`. Живые прогоны автоопределения выполняются только на запечатанных лабораторных стендах вне
 CI; raw-сокеты в лабораторных тестах `rmasscan-net` (нужны CAP_NET_RAW и замкнутый стенд) тоже вне CI. Скан
-идёт по IPv4 (TCP SYN, UDP, ICMP Echo, SCTP INIT, ARP) и IPv6 (TCP SYN, UDP и SCTP), до 8 адаптеров с одним следующим хопом на адаптер и семейство; баннеры UDP (4a) и TCP (4b, TLS/X.509 4c, SMB/SPNEGO/NTLMSSP 4d); туннели не поддержаны, VLAN поддержан для IPv4 (см. выше).
+идёт по IPv4 (TCP SYN, UDP, ICMP Echo, SCTP INIT, ARP) и IPv6 (TCP SYN, UDP, SCTP INIT и ICMPv6 Echo), до 8 адаптеров с одним следующим хопом на адаптер и семейство; баннеры UDP (4a) и TCP (4b, TLS/X.509 4c, SMB/SPNEGO/NTLMSSP 4d); туннели не поддержаны, VLAN поддержан для IPv4 (см. выше).
 
 Живой скан из CLI поддержан и принят только на запечатанных лабораторных стендах (Linux netns и veth, Windows VM с Npcap
 в режиме Admin-only, пара `feth` на Mac); на физических NIC он не проверялся (NOT RUN). Вживую не проверены шлюз маршрута
@@ -1019,7 +1021,7 @@ masscan `8e6b3b0`). **Windows IPv6 не снимался (NOT RUN):** на lab-N
 (NOT RUN). Тесты Studio этого этапа идут только в CI PR (`studio/` не менялся). Живой Linux-стенд не упражнял
 ответ NA на NS пира (пир ни разу не спрашивал), нарушения RFC 4861 во входящих кадрах, заголовки расширения, возобновление
 заданий IPv6, записи типов 10 и 11 с чужим `ip_proto` и цели link-local: это покрыто офлайн-тестами и сверкой с кодом C.
-**Сканы UDP и SCTP по IPv6 вживую не снимались (NOT RUN)**: кадры сверены с эталонами C, приём, вывод и
+**Сканы UDP, SCTP и ICMPv6 Echo по IPv6 вживую не снимались (NOT RUN)**: кадры сверены с эталонами C, приём, вывод и
 `--readscan` проверены на фиктивном адаптере.
 
 Баннеры UDP (подэтап 4a: `--banners`, `--rawudp`, записи баннеров во всех форматах и в `--readscan`) проверены офлайн:

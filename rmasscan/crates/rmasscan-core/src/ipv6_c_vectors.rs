@@ -338,3 +338,27 @@ pub(crate) const C_SCTP6_FRAMES: &[(u16, u32, &str)] = &[
         ),
     ),
 ];
+
+/// ICMPv6 Echo Request: `(цель, seqno потока, cookie в [id|seq], кадр)`. seqno в кадр не входит (templ-pkt.c:839-852).
+pub(crate) const C_ICMP6_FRAMES: &[(u128, u32, u32, &str)] = &[
+    (
+        THEM,
+        0x9b21236b,
+        0xd4135bdb,
+        concat!(
+            "aabbccddee0202112233445586dd6000000000383afffd00000000000000000000000000000220010db8000000000000",
+            "000000000001800039ded4135bdb08090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526272829",
+            "2a2b2c2d2e2f3031323334353637",
+        ),
+    ),
+    (
+        0x2001_0db8_0000_00ff_ffff_ffff_ffff_fffe,
+        0x8878f5ba,
+        0x7778ef6d,
+        concat!(
+            "aabbccddee0202112233445586dd6000000000383afffd00000000000000000000000000000220010db8000000ffffff",
+            "fffffffffffe800001ea7778ef6d08090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526272829",
+            "2a2b2c2d2e2f3031323334353637",
+        ),
+    ),
+];

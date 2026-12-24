@@ -94,7 +94,7 @@ fn is_hello_refusal(msg: &str) -> bool {
         || msg == "[FAILED] could not read hello file"
 }
 
-/// Порт, для которого зонда IPv6 нет (`I:`, `O:`, `--arp`), вместе с целью IPv6: живой скан и `--offline
+/// Порт, для которого зонда IPv6 нет (`I:1` и выше, `O:`, `--arp`), вместе с целью IPv6: живой скан и `--offline
 /// --packet-trace` отказывают до обнаружения адаптера и до кадра. `-sL`, `--echo`/`--echo-all`, `--iflist`, `--readscan`
 /// и `--offline` без трассировки ничего не строят и принимают любые порты. План CLI повторяет эту проверку
 /// (`PlanError::Ipv6PortNotTcp`).
@@ -112,9 +112,9 @@ fn refuse_ports_without_ipv6_probe(
     }
     if rmasscan_core::probe::first_port_without_ipv6_probe(cfg.targets.ports()).is_some() {
         return Err(
-            "IPv6 targets support only TCP, UDP and SCTP ports: I:, O: and --arp ports cannot be \
-             scanned over IPv6 (they are accepted with IPv6 targets only for -sL, --echo and \
-             --offline without --packet-trace)"
+            "IPv6 targets support TCP, UDP and SCTP ports and ICMP Echo (I:0) only: I:1 and above, O: \
+             and --arp cannot be scanned over IPv6 (they are accepted with IPv6 targets only for \
+             -sL, --echo and --offline without --packet-trace)"
                 .into(),
         );
     }
@@ -2862,48 +2862,51 @@ mod tests {
             trace("-pS:2905"),
             "UNK  [fd00::5:0:0:0:1]:40000 > [2001:db8::1]:2905    [7]\n"
         );
+        // Type and code stand in the port fields.
+        assert_eq!(
+            trace("-pI:0"),
+            "ICMP [fd00::5:0:0:0:1]:128 > [2001:db8::1]:0       \n"
+        );
     }
 
-    /// A port without an IPv6 probe gets its own message on live and `--packet-trace`; UDP and SCTP pass the check.
+    /// A port without an IPv6 probe gets its own message on live and `--packet-trace`; UDP, SCTP and ICMP Echo pass
+    /// the check.
     #[test]
     fn ports_without_an_ipv6_probe_are_refused_with_a_specific_message() {
-        let e = ipv6_refusal(&["rmasscan", "2001:db8::10", "-p80,U:53,S:9", "--seed", "1"]);
-        assert!(
-            e.starts_with("[-] FAIL: could not determine default interface"),
-            "{e}"
-        );
-        for ports in ["-pI:0", "-p80,I:0", "-pO:47"] {
+        for ports in ["-p80,U:53,S:9,I:0", "--ping"] {
             let e = ipv6_refusal(&["rmasscan", "2001:db8::10", ports, "--seed", "1"]);
             assert!(
-                e.contains("IPv6 targets support only TCP, UDP and SCTP ports"),
+                e.starts_with("[-] FAIL: could not determine default interface"),
+                "{ports}: {e}"
+            );
+        }
+        for ports in ["-pI:1", "-p80,I:0-1", "-pO:47"] {
+            let e = ipv6_refusal(&["rmasscan", "2001:db8::10", ports, "--seed", "1"]);
+            assert!(
+                e.contains("IPv6 targets support TCP, UDP and SCTP ports and ICMP Echo"),
                 "{ports}: {e}"
             );
             let mut a = trace_args(&[ports]);
             a[3] = "2001:db8::10";
             let e = ipv6_refusal(&a);
             assert!(
-                e.contains("IPv6 targets support only TCP, UDP and SCTP ports"),
+                e.contains("IPv6 targets support TCP, UDP and SCTP ports and ICMP Echo"),
                 "{ports}: {e}"
             );
         }
         let e = ipv6_refusal(&["rmasscan", "2001:db8::10", "--arp", "--seed", "1"]);
         assert!(
-            e.contains("IPv6 targets support only TCP, UDP and SCTP ports"),
-            "{e}"
-        );
-        let e = ipv6_refusal(&["rmasscan", "2001:db8::10", "--ping", "--seed", "1"]);
-        assert!(
-            e.contains("IPv6 targets support only TCP, UDP and SCTP ports"),
+            e.contains("IPv6 targets support TCP, UDP and SCTP ports and ICMP Echo"),
             "{e}"
         );
         // -sL and --echo keep working with such ports (they transmit nothing)
-        assert!(run_args(&["rmasscan", "-sL", "2001:db8::10", "-pU:53", "--seed", "1"]).is_ok());
+        assert!(run_args(&["rmasscan", "-sL", "2001:db8::10", "-pO:47", "--seed", "1"]).is_ok());
         assert!(
             run_args(&[
                 "rmasscan",
                 "--echo",
                 "2001:db8::10",
-                "-pU:53",
+                "-pO:47",
                 "--seed",
                 "1"
             ])

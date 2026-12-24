@@ -651,6 +651,22 @@ pub fn reply_to_sctp6(probe: &[u8], chunk_type: u8) -> Option<Vec<u8>> {
     Some(reply_frame6(probe, 132, &s))
 }
 
+/// [`reply_to_echo`] для зонда ICMPv6 Echo Request: Echo Reply (129) с телом запроса, `[id|seq]` ^ `id_seq_xor`. `None`,
+/// если вход не Ethernet/IPv6/Echo Request.
+pub fn reply_to_echo6(req: &[u8], id_seq_xor: u32) -> Option<Vec<u8>> {
+    let mut m = probe_segment6(req, 58, 8)?.to_vec();
+    if m[0] != 128 {
+        return None;
+    }
+    m[0] = 129;
+    m[2..4].fill(0);
+    let id_seq = u32::from_be_bytes([m[4], m[5], m[6], m[7]]) ^ id_seq_xor;
+    m[4..8].copy_from_slice(&id_seq.to_be_bytes());
+    let c = reply_sum6(req, 58, &m);
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+    Some(reply_frame6(req, 58, &m))
+}
+
 /// Строит Echo Reply (type 0, Ethernet/IPv4/ICMP, верные суммы) на наш Echo Request: адреса и MAC меняются
 /// местами, `[id|seq]` и паттерн копируются (как делает настоящий хост). `id_seq_xor` портит cookie
 /// (0 оставляет верный). `None`, если вход не Ethernet/IPv4/ICMP Echo Request.

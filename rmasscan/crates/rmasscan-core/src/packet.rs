@@ -7,7 +7,7 @@ use crate::checksum::{
     checksum_ipv6, fold, ip_header_checksum, sctp_crc32c, tcp_ipv4_partial, udp_ipv4_checksum,
     word_sum,
 };
-use crate::cookie::icmp_echo_cookie;
+use crate::cookie::{icmp_echo_cookie, icmp6_echo_cookie};
 use crate::payloads::PayloadEntry;
 use crate::targets::TEMPL_ICMP_ECHO;
 
@@ -814,6 +814,44 @@ impl Sctp6Template {
         sctp[16..20].copy_from_slice(&seqno.to_be_bytes());
         let crc = sctp_crc32c(&out[o..]);
         header::<12>(out, o)[8..12].copy_from_slice(&crc.to_be_bytes());
+    }
+}
+
+/// Шаблон ICMPv6 Echo Request (`tmpl->ipv6` у `Proto_ICMP_ping`): 110 байт Ethernet, тело то же, что по IPv4. Hop limit
+/// и теги как у [`Udp6Template`].
+#[derive(Clone, Debug)]
+pub struct Icmp6EchoTemplate {
+    packet: Vec<u8>,
+    offset_ip: usize,
+    offset_icmp: usize,
+}
+
+impl Icmp6EchoTemplate {
+    /// `_template_init_ipv6` поверх шаблона ICMP (templ-pkt.c:1110-1202): Next Header 58, тип 8 становится 128
+    /// (:1190-1195).
+    pub fn new(source_mac: [u8; 6], router_mac_ipv6: [u8; 6], link: LinkType, ttl: u8) -> Self {
+        let mut segment = DEFAULT_ICMP_PING_TEMPLATE[34..].to_vec();
+        segment[0] = 128;
+        let (packet, offset_ip, offset_icmp) =
+            ipv6_template(source_mac, router_mac_ipv6, link, 58, ttl, &segment);
+        Self {
+            packet,
+            offset_ip,
+            offset_icmp,
+        }
+    }
+
+    /// `template_set_target_ipv6`, ветка `Proto_ICMP_ping`, templ-pkt.c:839-852: `[id|seq]` это [`icmp6_echo_cookie`],
+    /// сумма с псевдозаголовком IPv6 (RFC 4443 §2.3).
+    pub fn build_echo(&self, ip_them: u128, ip_me: u128, entropy: u64, out: &mut Vec<u8>) {
+        out.clear();
+        out.extend_from_slice(&self.packet);
+        write_ipv6_header(out, self.offset_ip, ip_me, ip_them);
+        let o = self.offset_icmp;
+        let cookie = icmp6_echo_cookie(ip_them, ip_me, entropy);
+        header::<8>(out, o)[4..8].copy_from_slice(&cookie.to_be_bytes());
+        let csum = checksum_ipv6(ip_me, ip_them, 58, &out[o..]);
+        header::<8>(out, o)[2..4].copy_from_slice(&csum.to_be_bytes());
     }
 }
 
@@ -1702,6 +1740,24 @@ mod tests {
         };
         let eth = build(LinkType::Ethernet);
         assert_eq!((eth.len(), eth[20], eth[21]), (86, 132, 64));
+        let null = build(LinkType::Null);
+        assert_eq!(&null[..4], &AF_INET6.to_ne_bytes());
+        assert_eq!(&null[4..], &eth[14..]);
+        assert_eq!(build(LinkType::Raw), eth[14..]);
+    }
+
+    /// Шаблон ICMPv6 Echo: `--ttl` становится hop limit, Null и Raw это тот же кадр без Ethernet.
+    #[test]
+    fn icmp6_ttl_and_links() {
+        use crate::ipv6_c_vectors::{ENTROPY, ME, ROUTER_MAC, SOURCE_MAC, THEM};
+        let build = |link| {
+            let mut f = Vec::new();
+            Icmp6EchoTemplate::new(SOURCE_MAC, ROUTER_MAC, link, 64)
+                .build_echo(THEM, ME, ENTROPY, &mut f);
+            f
+        };
+        let eth = build(LinkType::Ethernet);
+        assert_eq!((eth.len(), eth[20], eth[21], eth[54]), (110, 58, 64, 128));
         let null = build(LinkType::Null);
         assert_eq!(&null[..4], &AF_INET6.to_ne_bytes());
         assert_eq!(&null[4..], &eth[14..]);

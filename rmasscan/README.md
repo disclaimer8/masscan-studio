@@ -1046,7 +1046,10 @@ rmasscan — один (окно `banners`, кейс `t06_noreset`).
 hops без `RTNH_F_DEAD`) и объекты nexthop `RTA_NH_ID` (включая группы `NHA_GROUP` через `RTM_GETNEXTHOP`, ядра 5.3+);
 на macOS к основному `RTM_GET 0.0.0.0`/`::` добавляются маршруты по умолчанию из `sysctl(NET_RT_DUMP2)`, включая
 привязанные к интерфейсу (`RTF_IFSCOPE`), так что при активном VPN на `utun` скан LAN на `en0` находит шлюз `en0`
-без `--router-ip` (покрыто юнит-тестами и read-only тестом на macOS; живые окна на реальных multipath/VPN-стендах NOT RUN).
+без `--router-ip` (покрыто юнит-тестами и read-only тестом на macOS; живые VPN-стенды и физические NIC NOT RUN). На живом
+ядре Linux объекты и группы nexthop, мёртвый первый хоп и веса 1:10 проверены в netns:
+`../docs/experiments/2026-12-24-rmasscan-nexthop-live-r1-acceptance.md`. Диапазон, крайние адреса которого хэш ядра
+разводит по разным хопам, отказывает (`SplitRoutes`): интерфейс и шлюз тогда задают явно.
 
 ## Статус
 

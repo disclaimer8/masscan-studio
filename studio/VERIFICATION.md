@@ -13,7 +13,11 @@ average 6–9). Two consecutive runs, each with the complete workload and the st
 | 2 | idle, 100 filters | 36.2 ms | 47.5 ms | 57.7 ms |
 | 2 | 1,000 events/s, 100 filters | 36.4 ms | 51.1 ms | 87.4 ms |
 
-Resident memory of the UI process in both runs: about 144 MiB with an empty window, 237 MiB
+A later separate run of the same code, with a compile and tests running beside it, was slower: idle
+p50/p95/max 54.2/80.6/87.7 ms, stream 44.4/73.4/104.1 ms, and 299 MiB after the stream. The spread
+between runs is therefore larger than the table shows, and single frames can exceed 100 ms.
+
+Resident memory of the UI process in the two table runs: about 144 MiB with an empty window, 237 MiB
 after loading 100,000 rows, 296–298 MiB after the stream (130,000 rows), and 275 MiB after each
 of five clear/load cycles, without growth.
 

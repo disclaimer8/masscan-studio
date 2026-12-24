@@ -196,6 +196,8 @@ export component MainWindow inherits Window {
     in-out property <string> job-exclusions;
     in-out property <string> job-adapter;
     in-out property <string> job-rate: "100";
+    in-out property <string> job-wait: "3";
+    in-out property <string> job-retries: "0";
     in-out property <string> job-seed;
     in-out property <bool> job-valid: false;
     in property <bool> job-checking: false;
@@ -630,10 +632,16 @@ export component MainWindow inherits Window {
                 }
                 ComboBox { model: [root.mac-feth-open ? "Mac feth · isolated stand (macOS)" : "Mac feth · not enabled on this OS", "Simulation · no network packets", root.mac-network-open ? "Mac network · local test only" : "Mac network · scanning disabled", root.mac-network-open ? "Mac network · Wi-Fi / Ethernet" : "Mac network · unavailable on this OS", root.linux-network-open ? "Linux network · Ethernet / Wi-Fi" : "Linux network · unavailable on this OS", root.windows-network-open ? "Windows network · Npcap" : "Windows network · unavailable on this OS"]; current-index <=> root.backend-index; selected(value) => { root.settings-edited(); } }
                 JobField { label: "Targets"; hint: "IPv4 addresses, CIDRs or ranges"; value <=> root.job-targets; edited => { root.settings-edited(); } }
+                // Equal preferred widths keep the two rows in the same columns.
                 HorizontalLayout {
                     spacing: 12px;
-                    JobField { label: "TCP ports"; value <=> root.job-ports; edited => { root.settings-edited(); } }
-                    JobField { label: "Rate · packets/s"; value <=> root.job-rate; edited => { root.settings-edited(); } }
+                    JobField { preferred-width: 100px; label: "TCP ports"; value <=> root.job-ports; edited => { root.settings-edited(); } }
+                    JobField { preferred-width: 100px; label: "Rate · packets/s"; value <=> root.job-rate; edited => { root.settings-edited(); } }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    JobField { preferred-width: 100px; label: "Wait · seconds"; value <=> root.job-wait; edited => { root.settings-edited(); } }
+                    JobField { preferred-width: 100px; label: "Retries"; value <=> root.job-retries; edited => { root.settings-edited(); } }
                 }
                 JobField { label: "Exclude · optional"; hint: "IPv4 addresses or ranges"; value <=> root.job-exclusions; edited => { root.settings-edited(); } }
                 Text { text: root.backend-index >= 3 ? "IPv4 / TCP on your network. The runner checks routes and resolves neighbours before scanning. Authorize the session to start." : root.backend-index == 2 ? root.network-profile-hint : root.backend-index == 0 ? (root.mac-feth-open ? "Raw scanning awaits complete isolation preflight and runner authorization." : "Raw scanning is not enabled for this profile on this OS.") : "Engine simulation · no adapter opened"; color: Theme.muted; wrap: word-wrap; }

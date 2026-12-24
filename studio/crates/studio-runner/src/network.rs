@@ -233,12 +233,17 @@ pub fn preflight(
     rmasscan_core::targets::parse_ports(&mut ports, &job.ports).map_err(|e| e.to_string())?;
     ports.sort_and_merge();
     Ok(format!(
-        "Interface {} ({}), source {}; {} effective hosts / {} probes; {} direct, {} routed; exclusions: {:?}. Read-only route check; neighbours and BPF not checked. Physical execution gate: {}.",
+        "Interface {} ({}), source {}; {} effective hosts / {} probes{}; {} direct, {} routed; exclusions: {:?}. Read-only route check; neighbours and BPF not checked. Physical execution gate: {}.",
         routes.interface_name,
         routes.interface_index,
         routes.source_ipv4,
         routes.next_hops.len(),
-        routes.next_hops.len() as u64 * ports.count(),
+        routes.next_hops.len() as u64 * ports.count() * job.probes_per_endpoint(),
+        if job.retries == 0 {
+            ""
+        } else {
+            " including retries"
+        },
         direct,
         routes.next_hops.len() - direct,
         routes.excluded,

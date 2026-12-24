@@ -22,6 +22,7 @@ pub struct NetworkReadiness {
 pub struct RequestedCounts {
     pub targets: u64,
     pub ports: u64,
+    /// Packets including retries, as counted by the probe limit.
     pub probes: u64,
 }
 pub fn requested_counts(job: &Job) -> Result<RequestedCounts, String> {
@@ -42,7 +43,7 @@ pub fn requested_counts(job: &Job) -> Result<RequestedCounts, String> {
     Ok(RequestedCounts {
         targets: targets.count(),
         ports: ports.count(),
-        probes: targets.count() * ports.count(),
+        probes: targets.count() * ports.count() * job.probes_per_endpoint(),
     })
 }
 
@@ -81,7 +82,8 @@ impl NetworkCoverage {
         // original /0 trimmed by user exclusions must remain bounded work.
         let counts = requested_counts(&saved.job)?;
         let requested_targets = counts.targets;
-        let ports = counts.ports;
+        // Every probe count below includes retries, like the admission limit.
+        let probes = counts.ports * saved.job.probes_per_endpoint();
         let candidate_targets = saved.job.network_targets()?.addresses().len() as u64;
         let effective_targets = report.routes.next_hops.len() as u64;
         let eligible_targets = report.destinations.len() as u64;
@@ -98,17 +100,17 @@ impl NetworkCoverage {
                 .count(),
             report,
             requested_targets,
-            requested_probes: requested_targets * ports,
+            requested_probes: requested_targets * probes,
             candidate_targets,
-            candidate_probes: candidate_targets * ports,
+            candidate_probes: candidate_targets * probes,
             effective_targets,
-            effective_probes: effective_targets * ports,
+            effective_probes: effective_targets * probes,
             eligible_targets,
-            eligible_probes: eligible_targets * ports,
+            eligible_probes: eligible_targets * probes,
             unresolved_targets,
-            unresolved_probes: unresolved_targets * ports,
+            unresolved_probes: unresolved_targets * probes,
             excluded_targets,
-            excluded_probes: excluded_targets * ports,
+            excluded_probes: excluded_targets * probes,
         }))
     }
 }

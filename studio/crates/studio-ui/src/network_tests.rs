@@ -492,3 +492,94 @@ fn history_edit_profile_and_repeat_keep_selected_coverage_with_filtered_and_zero
     drop(store);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn wait_and_retries_fill_the_draft_preview_coverage_and_export() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = MainWindow::new().unwrap();
+    ui.set_job_targets("198.18.0.2".into());
+    ui.set_job_seed("42".into());
+    let fresh = draft(&ui).unwrap();
+    assert_eq!(
+        (fresh.wait_secs, fresh.retries),
+        (
+            studio_protocol::DEFAULT_WAIT_SECS,
+            studio_protocol::DEFAULT_RETRIES
+        )
+    );
+    assert_eq!(
+        network_ui::preview(&fresh).unwrap(),
+        "3 endpoints · wait 3 s · exact seed 42"
+    );
+    let mut job = Job::example(Backend::Simulation);
+    job.wait_secs = 12;
+    job.retries = 2;
+    fill_settings(&ui, &job);
+    assert_eq!(
+        (ui.get_job_wait(), ui.get_job_retries()),
+        ("12".into(), "2".into())
+    );
+    assert_eq!(draft(&ui).unwrap(), job);
+    assert_eq!(
+        network_ui::preview(&job).unwrap(),
+        "8 endpoints · retries 2 = 9 probes per endpoint · wait 12 s · exact seed 42"
+    );
+    // Loading older settings restores the defaults instead of keeping the last edit.
+    fill_settings(&ui, &fresh);
+    assert_eq!(draft(&ui).unwrap(), fresh);
+    for (wait, retries, message) in [
+        ("", "0", "Wait must be an integer"),
+        ("3", "many", "Retries must be an integer"),
+    ] {
+        ui.set_job_wait(wait.into());
+        ui.set_job_retries(retries.into());
+        assert_eq!(draft(&ui).unwrap_err(), message);
+    }
+    for (wait, retries) in [("0", "0"), ("61", "0"), ("3", "11")] {
+        ui.set_job_wait(wait.into());
+        ui.set_job_retries(retries.into());
+        let error = network_ui::preview(&draft(&ui).unwrap()).unwrap_err();
+        assert_eq!(error, "Wait must be 1–60 seconds; retries must be 0–10");
+    }
+
+    for (wait_secs, retries, probes) in [(3, 0, 12), (12, 1, 48)] {
+        let (mut job, mut report) = report(false);
+        job.wait_secs = wait_secs;
+        job.retries = retries;
+        report.job_digest = job.original_digest().unwrap();
+        let preview = network_ui::preview(&job).unwrap();
+        assert!(preview.contains(&format!("4 addresses / {probes} probes")));
+        assert!(preview.contains(&format!("Wait {wait_secs} s after the last probe")));
+        let saved = studio_store::SavedScan {
+            scan: [1; 16],
+            attempt: [2; 16],
+            job: job.clone(),
+            status: Status::Completed,
+            checkpoint: None,
+            next_index: None,
+            network_report: Some(report.encode().unwrap()),
+            detail: String::new(),
+            name: None,
+            created_at: None,
+        };
+        let value = NetworkCoverage::from_saved(&saved).unwrap().unwrap();
+        assert_eq!(value.requested_probes, probes);
+        assert_eq!(value.eligible_probes, probes / 4);
+        let exported = network_ui::coverage(&ui, Some(&value))
+            .unwrap()
+            .original_job;
+        let exported = serde_json::to_value(exported).unwrap();
+        if retries == 0 {
+            assert!(exported.get("wait_secs").is_none() && exported.get("retries").is_none());
+        } else {
+            assert_eq!(
+                (&exported["wait_secs"], &exported["retries"]),
+                (&12.into(), &1.into())
+            );
+            assert!(
+                ui.get_coverage_details()
+                    .contains("Wait 12 s · retries 1 = 4 probes per endpoint")
+            );
+        }
+    }
+}

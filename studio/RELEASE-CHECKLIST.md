@@ -1,7 +1,7 @@
 # Path to a usable release
 
 Updated 2026-12-06. This development branch has ordinary IPv4/TCP profiles for
-macOS, Linux and Windows, with IPC v5 and matching packaged helpers. It is not
+macOS, Linux and Windows, with IPC v6 and matching packaged helpers. It is not
 fixture-only. The separate macOS fixture profiles keep their admission checks.
 The engine includes the IPv4 CLI protocol work merged in PR #55. Studio's
 profiles remain TCP-only; UDP, ICMP, SCTP and ARP scanning are not exposed in its UI.

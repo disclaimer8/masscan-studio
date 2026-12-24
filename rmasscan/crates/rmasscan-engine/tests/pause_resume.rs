@@ -9,7 +9,26 @@ use std::time::Duration;
 use common::*;
 use rmasscan_core::receive::PortStatus;
 use rmasscan_engine::fake::{FakeAdapter, ManualClock, TxStep};
-use rmasscan_engine::{Checkpoint, Event, FailReason, Reason};
+use rmasscan_engine::{Checkpoint, CheckpointError, Event, FailReason, Reason, StartError};
+
+/// План [`plan`] с повторами.
+fn plan_with_retries(retries: u32) -> rmasscan_core::probe::ReadyPlan {
+    use rmasscan_core::config::{Operation, ScanConfig, validate};
+    let base = plan(1_000_000.0, 3);
+    let effective = validate(
+        &ScanConfig {
+            targets: base.effective().source_targets().clone(),
+            seed: base.effective().seed(),
+            max_rate: base.effective().max_rate(),
+            wait_secs: base.effective().wait_secs(),
+            retries,
+            ..ScanConfig::default()
+        },
+        Operation::Scan,
+    )
+    .unwrap();
+    rmasscan_core::probe::ReadyPlan::with_retries(effective, base.binding().clone(), None).unwrap()
+}
 
 fn has_checkpoint_event(events: &[Event]) -> bool {
     events
@@ -302,4 +321,32 @@ fn checkpoint_carries_scan_attempt_and_versions() {
     assert_eq!(cp.engine_version, rmasscan_engine::ENGINE_ALGORITHM_VERSION);
     assert_eq!(cp.job_digest, rmasscan_engine::job_digest(&p));
     assert_eq!(Checkpoint::from_bytes(&cp.to_bytes()).unwrap(), cp);
+}
+
+/// `retries > 0`: последовательность идёт до `(retries + 1) * range` (`main.c:273`), поэтому пауза ровно на индексе
+/// `range` это середина скана, а не завершённый скан.
+#[test]
+fn pause_at_and_past_range_with_retries_resumes_the_remaining_passes() {
+    let p = plan_with_retries(1);
+    let end = p.effective_end(0);
+    assert_eq!((p.range(), end), (PROBES, 2 * PROBES));
+    let reference = reference_frames(&p, 4 * PROBES as usize);
+    for index in [PROBES - 1, PROBES, PROBES + 1, end - 1] {
+        // Пауза приходит на границе пачки из двух кадров одного индекса.
+        let a = first_leg(&p, 2 * index as usize, 1, 10);
+        assert_eq!(a.outcome.reason, Reason::Paused, "index={index}");
+        let cp = a.checkpoint.clone().unwrap();
+        assert_eq!(cp.next_index, index);
+        let b = resume_leg(&p, &cp, usize::MAX, 11);
+        assert_eq!(b.outcome.reason, Reason::Completed, "index={index}");
+        let mut joined = a.frames;
+        joined.extend(b.frames);
+        assert_eq!(joined, reference, "index={index}");
+    }
+    let mut done = first_leg(&p, 2, 1, 10).checkpoint.unwrap();
+    done.next_index = end;
+    assert!(matches!(
+        resume_rejected(&p, &done, 11),
+        StartError::Checkpoint(CheckpointError::AlreadyCompleted(n)) if n == end
+    ));
 }

@@ -10,6 +10,11 @@ pub struct ExportJob {
     pub exclusions: String,
     pub seed: String,
     pub rate: u32,
+    /// Present only when they differ from the defaults (3 seconds, no retries).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_secs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<u32>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CoverageCount {

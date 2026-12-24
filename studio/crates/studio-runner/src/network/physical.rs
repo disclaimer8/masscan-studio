@@ -284,9 +284,12 @@ mod tests {
     }
     #[test]
     fn read_only_preflight_needs_no_authorization_or_packet_handles() {
-        let (fake, env, job) = setup();
+        let (fake, env, mut job) = setup();
         let detail = preflight(&env, &job, &|| false).unwrap();
-        assert!(detail.contains("1 effective hosts / 1 probes"));
+        assert!(detail.contains("1 effective hosts / 1 probes;"));
+        job.retries = 2;
+        let detail = preflight(&env, &job, &|| false).unwrap();
+        assert!(detail.contains("1 effective hosts / 9 probes including retries;"));
         assert_eq!(fake.opens.load(Ordering::Relaxed), 0);
         assert!(env.authorize().is_err());
     }

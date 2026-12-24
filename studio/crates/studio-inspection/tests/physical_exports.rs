@@ -10,6 +10,7 @@ fn coverage() -> ExportCoverage {
             exclusions: "10.0.0.3".into(),
             seed: "18446744073709551615".into(),
             rate: 100,
+            ..Default::default()
         },
         requested: CoverageCount {
             targets: 4,

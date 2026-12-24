@@ -122,13 +122,13 @@ fn port_list(ports: &str) -> Result<Vec<u16>, String> {
 }
 /// The peer's listeners: the TCP ports (`--ports`; the kernel answers SYN-ACK there and resets every other port) and,
 /// for the protocols stand, UDP and SCTP:
-/// - `--udp-ports P,.. --udp-ips A,..`: one UDP socket per address and port (a reply leaves from the address the
+/// - `--udp-ports P,.. --udp-ips A,..`: one UDP socket per address (IPv4 or IPv6) and port (a reply leaves from the address the
 ///   datagram went to), each datagram answered once with `protocols_verify::UDP_REPLY`; the kernel sends ICMP 3/3
-///   for every other port. With `--udp-answer banners` (the banners stand) each datagram is answered once with
+///   (ICMPv6 1/4 over IPv6) for every other port. With `--udp-answer banners` (the banners stand) each datagram is answered once with
 ///   `banners_verify::scenario_reply` of the socket's address and port and the datagram's payload instead (the
 ///   probe's identifier copied into the scenario's reply), and not at all when the table has no reply for it;
 /// - `--sctp-iface IF --sctp-open P,..`: every SCTP INIT on the link `IF` answered on the link with
-///   `protocols_verify::sctp_reply` (INIT-ACK on the open ports, ABORT elsewhere). The host kernel must have no SCTP
+///   `protocols_verify::sctp_reply` or, over IPv6, `sctp6_reply` (INIT-ACK on the open ports, ABORT elsewhere). The host kernel must have no SCTP
 ///   (the suite checks it): no SCTP socket is ever opened here, so no module is loaded either;
 /// - `--tcp6-ips A,..` (the IPv6 stand): the `--ports` listeners again on each of these IPv6 addresses;
 /// - `--tcp-answer banners --tcp-ips A,.. --tcp-ports P,..` (the TCP cases of the banners stand; `--ports` may then
@@ -174,7 +174,7 @@ fn responder(a: &BTreeMap<String, String>) -> Result<i32, String> {
     if let Some(udp) = a.get("udp-ports") {
         let answer = udp_answer(a.get("udp-answer").map(String::as_str))?;
         for ip in get(a, "udp-ips")?.split(',') {
-            let ip: std::net::Ipv4Addr = ip.parse().map_err(err)?;
+            let ip: std::net::IpAddr = ip.parse().map_err(err)?;
             for p in port_list(udp)? {
                 let s = std::net::UdpSocket::bind((ip, p)).map_err(err)?;
                 s.set_read_timeout(Some(Duration::from_millis(100)))
@@ -279,13 +279,16 @@ fn supervise(
 }
 /// How a UDP socket of the responder answers a datagram: from the socket's own address and port and the datagram's
 /// payload, the reply's payload, or none.
-type UdpAnswer = fn(std::net::Ipv4Addr, u16, &[u8]) -> Option<Vec<u8>>;
+type UdpAnswer = fn(std::net::IpAddr, u16, &[u8]) -> Option<Vec<u8>>;
 /// The protocols stand's answer: `protocols_verify::UDP_REPLY` to every datagram.
-fn lab_reply(_: std::net::Ipv4Addr, _: u16, _: &[u8]) -> Option<Vec<u8>> {
+fn lab_reply(_: std::net::IpAddr, _: u16, _: &[u8]) -> Option<Vec<u8>> {
     Some(crate::protocols_verify::UDP_REPLY.to_vec())
 }
-/// The banners stand's answer: the scenario reply of the address and port to that probe.
-fn banners_reply(ip: std::net::Ipv4Addr, port: u16, probe: &[u8]) -> Option<Vec<u8>> {
+/// The banners stand's answer: the scenario reply of the address and port to that probe (its table is IPv4 only).
+fn banners_reply(ip: std::net::IpAddr, port: u16, probe: &[u8]) -> Option<Vec<u8>> {
+    let std::net::IpAddr::V4(ip) = ip else {
+        return None;
+    };
     crate::banners_verify::scenario_reply(port, ip, probe)
 }
 /// `--udp-answer`: absent for the protocols stand, `banners` for the banners stand.
@@ -304,13 +307,10 @@ fn udp_answers(
 ) -> Result<(), String> {
     let mut buf = [0u8; 2048];
     let local = s.local_addr().map_err(err)?;
-    let std::net::IpAddr::V4(ip) = local.ip() else {
-        return Err(format!("udp responder on {local}: IPv4 only"));
-    };
     while !lab_io::stop_requested() && !halt.load(Ordering::SeqCst) {
         match s.recv_from(&mut buf) {
             Ok((n, from)) => {
-                if let Some(reply) = answer(ip, local.port(), &buf[..n]) {
+                if let Some(reply) = answer(local.ip(), local.port(), &buf[..n]) {
                     s.send_to(&reply, from).map_err(err)?;
                 }
             }
@@ -509,9 +509,10 @@ fn sctp_answers(
         let n =
             l.rx.recv(&mut buf, Duration::from_millis(100))
                 .map_err(|e| format!("sctp responder: {e:?}"))?;
-        if let Some(reply) =
-            n.and_then(|n| crate::protocols_verify::sctp_reply(&buf[..n], mac, open))
-        {
+        if let Some(reply) = n.and_then(|n| {
+            crate::protocols_verify::sctp_reply(&buf[..n], mac, open)
+                .or_else(|| crate::protocols_verify::sctp6_reply(&buf[..n], mac, open))
+        }) {
             link::send_blocking(&mut *l.tx, &reply, link::SEND_PATIENCE, &stopped)?;
         }
     }
@@ -1865,7 +1866,8 @@ mod tests {
     #[test]
     fn the_banners_answer_is_the_scenario_reply_of_the_sockets_address_and_port() {
         // The answer the banners stand's sockets give, without a socket: the table's reply, by address and port.
-        let peer = std::net::Ipv4Addr::new(198, 18, 0, 2);
+        let peer4 = std::net::Ipv4Addr::new(198, 18, 0, 2);
+        let peer = std::net::IpAddr::V4(peer4);
         let probe = rmasscan_core::payloads::PayloadTable::builtin()
             .get(53)
             .unwrap()
@@ -1873,15 +1875,22 @@ mod tests {
         let reply = banners_reply(peer, 53, &probe).unwrap();
         assert_eq!(
             Some(reply.clone()),
-            crate::banners_verify::scenario_reply(53, peer, &probe)
+            crate::banners_verify::scenario_reply(53, peer4, &probe)
         );
         assert_eq!(&reply[..2], &probe[..2], "the probe's DNS id");
         // Off the table: no reply at all.
         assert_eq!(
-            banners_reply(std::net::Ipv4Addr::LOCALHOST, 53, &probe),
+            banners_reply(std::net::Ipv4Addr::LOCALHOST.into(), 53, &probe),
             None
         );
         assert_eq!(banners_reply(peer, 9, b"x"), None);
+        // The table is IPv4 only: an IPv6 socket gives nothing in this mode, the lab reply without one.
+        let six = std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+        assert_eq!(banners_reply(six, 53, &probe), None);
+        assert_eq!(
+            udp_answer(None).unwrap()(six, 53, b"x"),
+            Some(crate::protocols_verify::UDP_REPLY.to_vec())
+        );
         // The mode is named; another one is refused; none is the protocols stand's reply.
         assert_eq!(
             udp_answer(None).unwrap()(peer, 9, b"x"),

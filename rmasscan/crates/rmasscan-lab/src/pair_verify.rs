@@ -1050,14 +1050,22 @@ fn stray_scan<P: PairPlan>(root: &Path, tags: &[&'static str], t: &Tree) -> Vec<
 
 /// `<KEY>-verify --dir DIR [--out FILE]`: 0 PASS, 1 FAIL, 2 INVALID or NOT RUN.
 pub(crate) fn run<P: PairPlan>(args: &[String]) -> Result<i32, String> {
-    let name = format!("{}-verify", P::KEY);
+    run_as(P::KEY, verify_dir::<P>, args)
+}
+/// [`run`] with the judge of the directory given: a command whose directories hold one of several plans.
+pub(crate) fn run_as(
+    key: &str,
+    verify_dir: fn(&Path) -> Value,
+    args: &[String],
+) -> Result<i32, String> {
+    let name = format!("{key}-verify");
     let o = crate::windows_suite::options_for(&name, args, &["dir", "out"])?;
     if o.contains_key("help") {
         println!("{name} --dir DIR [--out FILE]  (exit 0 PASS, 1 FAIL, 2 INVALID or NOT RUN)");
         return Ok(0);
     }
     let dir = crate::windows_suite::required(&o, "dir")?;
-    let res = verify_dir::<P>(Path::new(&dir));
+    let res = verify_dir(Path::new(&dir));
     if let Some(out) = o.get("out").and_then(|v| v.first()) {
         fs::write(
             out,

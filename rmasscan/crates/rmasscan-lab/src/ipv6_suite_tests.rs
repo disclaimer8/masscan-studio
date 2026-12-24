@@ -68,6 +68,8 @@ struct FakeV6 {
     addr_reads: Cell<usize>,
     /// What `cat` of the veth's IPv6 settings prints.
     sysctls: RefCell<String>,
+    /// `/proc/net/protocols` lists SCTP.
+    sctp: Cell<bool>,
 }
 impl FakeV6 {
     fn new(tags: &[&'static str], rmasscan: &Path, oracle: &Path) -> Self {
@@ -83,6 +85,7 @@ impl FakeV6 {
             tentative_from: Cell::new(None),
             addr_reads: Cell::new(0),
             sysctls: RefCell::new("0\n0\n0\n0\n0\n0\n".into()),
+            sctp: Cell::new(false),
         }
     }
     fn note(&self, argv: &[String], paths: &[&Path]) {
@@ -139,7 +142,10 @@ impl LinuxHost for FakeV6 {
         if argv.iter().any(|a| a == "isolation") {
             fs::write(after(argv, "--out"), ipv6_isolation()).unwrap();
         }
-        let stdout = if argv.get(4).map(String::as_str) == Some(CAT) {
+        let stdout = if argv.get(5).map(String::as_str) == Some(PROTOCOLS) {
+            let sctp = if self.sctp.get() { "SCTPv6 1\n" } else { "" };
+            format!("protocol size\n{sctp}UDPv6 1\n")
+        } else if argv.get(4).map(String::as_str) == Some(CAT) {
             self.sysctls.borrow().clone()
         } else if argv.first().map(String::as_str) == Some(IP) && argv.iter().any(|a| a == "addr") {
             let n = self.addr_reads.get();
@@ -348,7 +354,7 @@ fn the_suite_writes_what_the_verifier_reads_for_every_case() {
     let m = crate::windows_suite::read_json(s.out.join("manifest.json")).unwrap();
     assert_eq!(
         (m["ipv6"].as_str(), m["lab_id"].as_str()),
-        (Some("linux"), Some(LAB_ID))
+        (Some("linux-protocols"), Some(LAB_ID))
     );
     // the seal of every case is `capture isolation --mode ipv6`, before and after
     let seals: Vec<Vec<String>> = s
@@ -376,7 +382,7 @@ fn every_scanner_runs_the_tables_argv_and_the_oracle_its_two_extras_in_its_own_d
         .collect();
     let want_rm: Vec<&StepSpec> = table.iter().filter(|x| x.who == Who::Rmasscan).collect();
     let want_or: Vec<&StepSpec> = table.iter().filter(|x| x.who == Who::Oracle).collect();
-    assert_eq!((rm.len(), or.len()), (5, 5));
+    assert_eq!((rm.len(), or.len()), (10, 10));
     for (a, st) in rm.iter().zip(&want_rm) {
         assert_eq!(
             &a[..4],
@@ -409,13 +415,19 @@ fn the_responder_listens_on_ipv6_too_and_the_stands_ipv6_is_read_before_every_ca
     let s = setup(&iv::planned_tags());
     run_suite(&s).unwrap();
     let resp = s.fake.responders();
-    assert_eq!(resp.len(), 10, "one responder per step");
-    for a in &resp {
+    // each step's responder is its case's: the TCP listeners, plus UDP or SCTP where the case scans it
+    let cases: Vec<CaseSpec> = iv::planned_tags()
+        .iter()
+        .flat_map(|t| vec![iv::case(t).unwrap(); iv::steps(t).unwrap().len()])
+        .collect();
+    assert_eq!(resp.len(), 20, "one responder per step");
+    assert_eq!(cases.len(), resp.len());
+    for (a, c) in resp.iter().zip(&cases) {
         assert_eq!(
             &a[..4],
             &strings(&[IP, "netns", "exec", "wl-peer-41-42"])[..]
         );
-        let mut want = iv::responder_args();
+        let mut want = iv::case_responder_args(c);
         want.push("--ready".into());
         assert_eq!(&a[7..a.len() - 1], &want[..]);
         assert_eq!(
@@ -425,10 +437,13 @@ fn the_responder_listens_on_ipv6_too_and_the_stands_ipv6_is_read_before_every_ca
     }
     // the stand's IPv6: once before anything, then once per case, each a settings read and an address read per side
     let execs = s.fake.execs.borrow();
-    let cats: Vec<&Vec<String>> = execs
+    let (protocols, cats): (Vec<&Vec<String>>, Vec<_>) = execs
         .iter()
         .filter(|a| a.get(4).map(String::as_str) == Some(CAT))
-        .collect();
+        .partition(|a| a[5] == PROTOCOLS);
+    // whether the host kernel has SCTP: read once, in the peer namespace
+    assert_eq!(protocols.len(), 1);
+    assert_eq!(protocols[0][3], "wl-peer-41-42");
     assert_eq!(cats.len(), 2 * (1 + iv::planned_tags().len()));
     for a in &cats {
         assert!(
@@ -487,6 +502,27 @@ fn a_tentative_address_before_a_later_case_is_not_run_and_the_earlier_case_stand
 }
 
 #[test]
+fn a_host_kernel_with_sctp_refuses_the_sctp_case_before_anything_starts() {
+    let s = setup(&iv::planned_tags());
+    s.fake.sctp.set(true);
+    let m = not_run_text(run_suite(&s));
+    assert!(
+        m.contains("v05_sctp6_init_ack_abort: the host kernel has SCTP")
+            && m.contains("nothing was started"),
+        "{m}"
+    );
+    assert!(s.fake.spawned.borrow().is_empty());
+    fs::remove_dir_all(s.root).unwrap();
+    // The other cases do not care, and only an SCTP case reads the list.
+    let s = setup(&["v04_udp6_payloads", "v06_icmp6_echo"]);
+    s.fake.sctp.set(true);
+    assert_eq!(run_suite(&s).unwrap(), 0);
+    let read = |a: &Vec<String>| a.iter().any(|x| x == PROTOCOLS);
+    assert!(!s.fake.execs.borrow().iter().any(read));
+    fs::remove_dir_all(s.root).unwrap();
+}
+
+#[test]
 fn ipv6_settings_that_are_not_the_stands_refuse_the_suite() {
     let s = setup(&iv::planned_tags());
     *s.fake.sysctls.borrow_mut() = "0\n1\n0\n0\n0\n0\n".into();
@@ -537,6 +573,8 @@ fn every_target_must_be_in_the_stands_prefixes() {
         "fd00:198:18::/64",
         "198.18.0.2-198.18.0.5,[fd00:198:18::2]-[fd00:198:18::5]",
         "02-aa-00-00-00-02",
+        "-pU:53,161,500-502",
+        "-pI:0",
     ] {
         assert!(ipv6_outside_the_lab(&strings(&[ok])).is_empty(), "{ok}");
     }
@@ -546,6 +584,10 @@ fn every_target_must_be_in_the_stands_prefixes() {
         "fd00:198:18::/48",
         "fe80::1",
         "fd00::zz",
+        "U:53",
+        "-pU:53::1",
+        "-pfe80::1",
+        "-pX:53",
     ] {
         assert_eq!(ipv6_outside_the_lab(&strings(&[bad])).len(), 1, "{bad}");
     }

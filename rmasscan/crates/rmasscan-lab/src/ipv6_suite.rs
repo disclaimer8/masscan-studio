@@ -8,7 +8,7 @@
 //! The driver is the protocols suite's (`protocols_suite::step`: one restarted responder and one witness per step, the
 //! scanner in its own working directory, the oracle under a masked `/etc/masscan`) on the other Linux suites' stand
 //! machinery (`autodetect_suite::Linux`). Differences: the seal is `capture isolation --mode ipv6`, the responder adds
-//! IPv6 listeners (`ipv6_verify::responder_args`), and before anything starts and again before every case the suite
+//! IPv6 listeners (`ipv6_verify::case_responder_args`), and before anything starts and again before every case the suite
 //! reads the stand's IPv6 ([`ipv6_stack`]: each lab veth's IPv6 settings and addresses with their flags) and refuses
 //! (NOT RUN) while an address is tentative or anything else is not the stand's. Every target is in `198.18.0.0/24` or
 //! `fd00:198:18::/64`.
@@ -20,9 +20,10 @@ use crate::{
     capture::{self, IPV6_PREFIX, IPV6_SYSCTLS},
     ipv6_verify::{self as iv, CaseSpec, Ipv6Stack, SideStack, StepSpec},
     protocols_suite::{
-        CAT, SuiteDef, linux_entry_def, linux_with_def, run_cases, run_def, selected_of, step,
-        write_step_argv,
+        CAT, PROTOCOLS, SuiteDef, linux_entry_def, linux_with_def, run_cases, run_def, selected_of,
+        step, write_step_argv,
     },
+    protocols_verify as pv,
     windows_suite::{SuiteError, read_json},
 };
 use serde_json::json;
@@ -46,15 +47,24 @@ const IPV6_SUITE: SuiteDef = SuiteDef {
 
 /// Every IPv6 address, `a-b` range (bracketed or not) or CIDR block an argv names outside `fd00:198:18::/64` (a
 /// prefix shorter than /64 included), and anything with a `:` that is no IPv6 address. MACs (`02-aa-..`) are not
-/// addresses; IPv4 is [`addresses_outside_the_lab`]'s.
+/// addresses, nor is a port of `-p` with its protocol (`-pU:53,161`); IPv4 is [`addresses_outside_the_lab`]'s.
 pub(crate) fn ipv6_outside_the_lab(argv: &[String]) -> Vec<String> {
     let inside = |s: &str| {
         s.trim_matches(|c| c == '[' || c == ']')
             .parse::<Ipv6Addr>()
             .is_ok_and(|a| a.segments()[..4] == [0xfd00, 0x198, 0x18, 0])
     };
+    let port = |s: &str| {
+        s.split_once(':').is_some_and(|(p, n)| {
+            matches!(p, "T" | "U" | "S" | "I") && n.split('-').all(|n| n.parse::<u16>().is_ok())
+        })
+    };
     let mut bad = Vec::new();
     for arg in argv {
+        let ports = arg.strip_prefix("-p");
+        if ports.is_some_and(|p| p.split(',').filter(|i| i.contains(':')).all(port)) {
+            continue;
+        }
         let value = arg.split_once('=').map_or(arg.as_str(), |(_, v)| v);
         for item in value.split(',').filter(|i| i.contains(':')) {
             let ok = if let Some((a, n)) = item.split_once('/') {
@@ -120,7 +130,7 @@ fn linux_run(
         }
     }
     attested_stand(&out)?;
-    let plan = ("ipv6", json!("linux"), "ipv6-suite linux");
+    let plan = ("ipv6", json!(iv::PLAN_PROTOCOLS), "ipv6-suite linux");
     let suite = ad::linux_driver(
         host,
         lab,
@@ -132,6 +142,7 @@ fn linux_run(
         plan,
         iv::verify_dir,
     )?;
+    refuse_sctp_in_kernel(&suite, &tags)?;
     // The stand's IPv6 before anything starts: a tentative address (DAD still running) or any other state that is not
     // the stand's refuses every case now.
     let stack = ipv6_stack(&suite).map_err(|e| {
@@ -150,6 +161,41 @@ fn linux_run(
         };
         one(&suite, &c, &specs, base, run, t)
     })
+}
+
+/// An SCTP case on a host whose kernel has SCTP (`/proc/net/protocols` read in the peer namespace) is NOT RUN, and so is the
+/// whole selection, before anything starts: the peer kernel would answer every INIT beside the lab responder.
+fn refuse_sctp_in_kernel(l: &Linux, tags: &[&'static str]) -> Result<(), SuiteError> {
+    let Some(tag) = tags
+        .iter()
+        .find(|t| iv::case(t).is_some_and(|c| c.proto() == pv::Proto::Sctp))
+    else {
+        return Ok(());
+    };
+    let o = l
+        .host
+        .exec(
+            &l.ns(&l.ns_b, [CAT.to_owned(), PROTOCOLS.to_owned()]),
+            ad::EXEC_TIMEOUT,
+        )
+        .and_then(|o| {
+            if o.rc == 0 {
+                Ok(o.stdout)
+            } else {
+                Err(format!("exit {}: {}", o.rc, o.stderr.trim()))
+            }
+        })
+        .map_err(|e| {
+            not_run(format!(
+                "{tag}: {PROTOCOLS} could not be read ({e}); nothing was started"
+            ))
+        })?;
+    if pv::lists_sctp(&o) {
+        return Err(not_run(format!(
+            "{tag}: the host kernel has SCTP ({PROTOCOLS} lists it): the peer kernel would answer every INIT with its own ABORT beside the lab responder; unload the sctp module or run on a host without it; nothing was started"
+        )));
+    }
+    Ok(())
 }
 
 /// The stand's IPv6, read in each namespace: the lab veth's [`IPV6_SYSCTLS`] (one `cat` of their `/proc` files) and
@@ -228,7 +274,7 @@ fn one(
     let expect = iv::expect(tag).ok_or_else(|| not_run(format!("{tag} is not a case")))?;
     write_record(&run.join(iv::EXPECT_JSON), &expect)?;
     write_step_argv(run, specs)?;
-    let options = iv::responder_args();
+    let options = iv::case_responder_args(c);
     for s in specs {
         step(l, tag, s, base, run, t, &options)?;
     }

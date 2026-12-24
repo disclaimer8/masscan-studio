@@ -26,7 +26,7 @@ use rmasscan_core::packet::LinkType;
 use rmasscan_core::probe::{AdapterBinding, NicBinding, TargetIp, for_each_probe_nic};
 use rmasscan_core::throttle::Clock;
 use rmasscan_engine::AdapterPair;
-use rmasscan_engine::fake::{FakeAdapter, ManualClock, reply_to_syn, reply_to_syn6};
+use rmasscan_engine::fake::{FakeAdapter, ManualClock, reply_to_syn, reply_to_syn6, reply_to_udp6};
 use rmasscan_net::arp_resolve::ArpPolicy;
 use rmasscan_net::{Iface, Interfaces, NetError, Route, RouteTable, RouteV6};
 use scratch::Scratch;
@@ -258,6 +258,14 @@ fn respond(
                 0x04
             };
             reply_to_syn6(f, flags).into_iter().collect()
+        }
+        // Датаграмма на открытый порт получает ответ, на закрытый молчание.
+        Some([0x86, 0xdd]) if f[20] == 17 => {
+            let (ip, port) = syn6_dst(f);
+            if !open6.contains(&(ip, port)) {
+                return vec![];
+            }
+            reply_to_udp6(f, b"pong").into_iter().collect()
         }
         // Только SYN: на RST без состояния (Р8) хост не отвечает.
         Some([0x08, 0x00]) if is_syn4(f) => {
@@ -1290,4 +1298,59 @@ fn ipv6_only_scan_answers_arp_for_a_given_ipv4_adapter_ip() {
 
 fn with<'a>(base: &[&'a str], extra: &[&'a str]) -> Vec<&'a str> {
     base.iter().chain(extra).copied().collect()
+}
+
+/// Живой скан не TCP поверх IPv6 на фиктивной сети: порты и флаги `flags` против `2001:db8:9::1-2`, вывод `-oB` в файл и
+/// чтение его `--readscan` в `-oL`. Возвращает кадры адаптера скана, строки `Discovered`, строки `-oL` и лог.
+fn scan_and_readscan(
+    b: &FakeBackend,
+    name: &str,
+    flags: &[&str],
+) -> (Vec<Vec<u8>>, Vec<String>, Vec<String>, String) {
+    let file = std::env::temp_dir().join(format!("rmasscan-{name}-{}.bin", std::process::id()));
+    let path = file.to_str().unwrap();
+    let args = with(
+        &["2001:db8:9::1-2001:db8:9::2", "--wait", "10", "-oB", path],
+        flags,
+    );
+    let (r, _, log) = cli(b, &args);
+    r.unwrap();
+    let interactive = with(&["2001:db8:9::1-2001:db8:9::2", "--wait", "10"], flags);
+    let (r, out, _) = cli(b, &interactive);
+    r.unwrap();
+    let discovered = sorted(&out);
+    let (r, list, _) = cli(b, &["--readscan", path, "-oL", "-"]);
+    let _ = std::fs::remove_file(&file);
+    r.unwrap();
+    let frames = b.opened.lock().unwrap()[1].adapter.sent_frames();
+    (frames, discovered, sorted(&list), log)
+}
+
+fn sorted(text: &str) -> Vec<String> {
+    let mut v: Vec<String> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
+        .collect();
+    v.sort();
+    v
+}
+
+/// UDP поверх IPv6: NDP, зонды 17 на разрешённый MAC, запись `udp` с адресом IPv6 в stdout и через `-oB`.
+#[test]
+fn live_ipv6_udp_scan_writes_records_that_readscan_reads() {
+    let mut b = FakeBackend::new();
+    b.open6 = vec![(v6("2001:db8:9::1"), 53)];
+    let (frames, out, list, log) = scan_and_readscan(&b, "udp6", &["-pU:53"]);
+    assert_eq!(frames.len(), 2);
+    for f in &frames {
+        assert_eq!((&f[..6], f[20]), (&GW6_MAC[..], 17));
+    }
+    assert_eq!(out, ["Discovered open port 53/udp on 2001:db8:9::1"]);
+    assert_eq!(list, [format!("open udp 53 2001:db8:9::1 {UNIX_TIME}")]);
+    assert!(
+        log.contains("finished: Completed, sent 2, replies 1, open 1"),
+        "{log}"
+    );
 }

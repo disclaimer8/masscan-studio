@@ -1,0 +1,105 @@
+//! Сканы не TCP поверх IPv6 через engine на фиктивном адаптере и `ManualClock` (AGPL-3.0). Только офлайн: ни один кадр
+//! не уходит в сеть. Адреса документационные (`2001:db8::/32`).
+
+mod common;
+
+use common::*;
+use rmasscan_core::config::{Operation, ScanConfig, validate};
+use rmasscan_core::massip::MassIp;
+use rmasscan_core::packet::LinkType;
+use rmasscan_core::probe::{AdapterBinding, NicBinding, ReadyPlan};
+use rmasscan_core::receive::{PortStatus, Reply, ReplyIpv6};
+use rmasscan_core::targets::parse_ports;
+use rmasscan_engine::fake::{FakeAdapter, ManualClock, reply_to_udp6};
+use rmasscan_engine::{Outcome, Reason};
+
+const NET: u128 = 0x2001_0db8_0009_0000_0000_0000_0000_0000;
+const ME: u128 = 0x2001_0db8_0001_0000_0000_0000_0000_0005;
+
+/// План CLI `ports` на четыре адреса `2001:db8:9::/126` с одним портом источника.
+fn plan6(ports: &str) -> ReadyPlan {
+    let mut m = MassIp::new();
+    m.add_target_string("2001:db8:9::/126").unwrap();
+    parse_ports(m.ports_mut(), ports).unwrap();
+    let cfg = ScanConfig {
+        targets: m,
+        seed: SEED,
+        max_rate: 100_000.0,
+        wait_secs: 1,
+        ..ScanConfig::default()
+    };
+    ReadyPlan::new_cli(
+        validate(&cfg, Operation::Scan).unwrap(),
+        vec![NicBinding {
+            source_ipv6: Some(ME),
+            next_hop_mac_ipv6: Some([0x02, 0xaa, 0, 0, 0, 6]),
+            ..NicBinding::from(AdapterBinding {
+                interface_id: "fake0".into(),
+                link_type: LinkType::Ethernet,
+                source_ipv4: 0,
+                source_mac: [0, 0x11, 0x22, 0x33, 0x44, 0x55],
+                next_hop_mac: [0; 6],
+                source_ports: (40000, 40000),
+            })
+        }],
+    )
+    .unwrap()
+}
+
+/// Скан плана с ответчиком: ответы по адресу и порту, кадры зондов и итог.
+fn run(
+    plan: &ReadyPlan,
+    responder: impl FnMut(&[u8]) -> Vec<Vec<u8>> + Send + 'static,
+) -> (Vec<Reply>, Vec<Vec<u8>>, Outcome) {
+    let clock = ManualClock::new();
+    let fake = FakeAdapter::new().with_clock(clock.clone());
+    fake.set_responder(responder);
+    let h = start_manual(plan, &fake, &clock, no_stall_opts());
+    let events = drain_to_finished(&h);
+    let outcome = h.join().unwrap();
+    assert_eq!(outcome.reason, Reason::Completed);
+    let mut replies = all_replies(&events);
+    replies.sort_by_key(|r| (r.ip6.map(|a| a.remote), r.remote_port));
+    (replies, fake.sent_frames(), outcome)
+}
+
+fn last_octet(f: &[u8]) -> u8 {
+    f[53]
+}
+
+fn reply(host: u8, status: PortStatus, ip_proto: u8, port: u16, local_port: u16) -> Reply {
+    Reply {
+        remote_ip: 0,
+        remote_port: port,
+        local_ip: 0,
+        local_port,
+        status,
+        tcp_flags: 0,
+        ttl: 64,
+        ip_proto,
+        mac: None,
+        ip6: Some(ReplyIpv6 {
+            remote: NET + u128::from(host),
+            local: ME,
+        }),
+    }
+}
+
+/// UDP: каждая цель и порт получает ровно свой зонд, ответившие цели дают `open`, протокол 17; повтор датаграммы
+/// отсекает дедупликация, молчащие цели записи не дают.
+#[test]
+fn udp6_scan_reports_open_once_per_answering_target() {
+    let p = plan6("U:53,U:59999");
+    let (replies, frames, outcome) = run(&p, |f| {
+        if last_octet(f) == 3 {
+            return vec![];
+        }
+        vec![reply_to_udp6(f, b"pong").unwrap(); 2]
+    });
+    assert_eq!(frames, reference_frames(&p, 8));
+    let want: Vec<Reply> = (0..3)
+        .flat_map(|h| [53, 59999].map(|port| reply(h, PortStatus::Open, 17, port, 40000)))
+        .collect();
+    assert_eq!(replies, want);
+    assert_eq!(outcome.progress.duplicates, 6);
+}

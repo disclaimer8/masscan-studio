@@ -25,7 +25,7 @@ use crate::cookie::{syn_cookie_ipv4, syn_cookie_ipv6};
 pub use crate::massip::TargetIp;
 use crate::packet::{
     ArpTemplate, IcmpEchoTemplate, LinkType, PacketModifiers, SctpTemplate, Tcp6SynTemplate,
-    TcpSynTemplate, UdpTemplate,
+    TcpSynTemplate, Udp6Template, UdpTemplate,
 };
 use crate::payloads::PayloadTable;
 use crate::ranges::RangeList;
@@ -34,7 +34,7 @@ use crate::scan::{
     transmit_scan_flow_v46,
 };
 use crate::targets::{
-    PortProto, TEMPL_ARP, TEMPL_ICMP_ECHO, TEMPL_OPROTO_FIRST, TEMPL_OPROTO_LAST,
+    PortProto, TEMPL_ARP, TEMPL_ICMP_ECHO, TEMPL_OPROTO_FIRST, TEMPL_OPROTO_LAST, TEMPL_SCTP,
 };
 
 /// Раунды BlackRock, которые принимает runtime v1 (masscan по умолчанию).
@@ -90,10 +90,10 @@ pub enum PlanError {
         "IPv6 targets are not supported by this plan (the Studio plan is TCP over IPv4); use the CLI plan"
     )]
     Ipv6TargetsNotSupported,
-    /// R3: цель IPv6 вместе с портом не TCP (`U:`, `S:`, `I:`, ARP). C шлёт их и по IPv6; здесь отложено, поэтому
-    /// отказ до первого кадра. Индекс это наименьший такой порт.
+    /// Цель IPv6 вместе с портом, для которого зонда IPv6 нет ([`first_port_without_ipv6_probe`]). Имя варианта осталось
+    /// от этапа, когда поверх IPv6 шёл только TCP. Индекс это наименьший такой порт.
     #[error(
-        "IPv6 targets support only TCP ports: port index {0} (U:, S:, I: or --arp) cannot be scanned over IPv6"
+        "IPv6 targets support only TCP and UDP ports: port index {0} (S:, I: or --arp) cannot be scanned over IPv6"
     )]
     Ipv6PortNotTcp(u32),
     /// IPv6-зонд без адреса источника IPv6 у адаптера (`NicBinding::source_ipv6`): C берёт `src.ipv6`
@@ -226,6 +226,8 @@ struct Builder {
     tmpl: TcpSynTemplate,
     /// Шаблон TCP SYN поверх IPv6 (78 байт, templ-pkt.c:1110-1202), `router_mac_ipv6` это `next_hop_mac_ipv6` адаптера (без него зонд отказывает).
     tmpl6: Tcp6SynTemplate,
+    /// Шаблон UDP поверх IPv6 (`U:`), та же таблица нагрузок, что у IPv4.
+    udp6: Udp6Template,
     /// `src.ipv6` (main.c:188); `None`: IPv6-зонд отказывает ([`PlanError::NoSourceIpv6`]).
     source_ipv6: Option<u128>,
     /// `router_mac_ipv6` задан; иначе IPv6-зонд отказывает ([`PlanError::NoNextHopMacIpv6`]), `tmpl6` нулевой и
@@ -297,14 +299,13 @@ impl Builder {
             sctp.set_vlan(vlan);
             arp.set_vlan(vlan);
         }
+        let mac = binding.source_mac;
+        let hop6 = nic.next_hop_mac_ipv6.unwrap_or([0; 6]);
+        let link = binding.link_type;
         Ok(Builder {
             tmpl,
-            tmpl6: Tcp6SynTemplate::new_with_options(
-                binding.source_mac,
-                nic.next_hop_mac_ipv6.unwrap_or([0; 6]),
-                binding.link_type,
-                mods,
-            ),
+            tmpl6: Tcp6SynTemplate::new_with_options(mac, hop6, link, mods),
+            udp6: Udp6Template::new(mac, hop6, link, mods.ttl),
             source_ipv6: nic.source_ipv6,
             has_next_hop_mac_ipv6: nic.next_hop_mac_ipv6.is_some(),
             icmp,
@@ -406,10 +407,11 @@ fn split_u64(v: u64) -> (u32, u32) {
 impl Builder {
     /// Ветка IPv6 передающего цикла (main.c:336-353): `ip_me = src.ipv6`, `port_me = src.port` (первый порт
     /// диапазона, ротации нет), `cookie = syn_cookie_ipv6(ip_them, port_them, ip_me, port_me, entropy)`,
-    /// `seqno = (unsigned)cookie` (:355). Только TCP (R3): порт с протокольным смещением (`U:`, `S:`, `I:`) это
-    /// отказ, а не кадр.
+    /// `seqno = (unsigned)cookie` (:355); `port_them` это индекс с протокольным смещением, как у IPv4. Порт, для
+    /// которого зонда IPv6 нет, это отказ, а не кадр.
     fn fill_v6(
         &self,
+        payloads: &PayloadTable,
         p: &mut Probe,
         i: u64,
         ip_them: u128,
@@ -419,12 +421,25 @@ impl Builder {
         if !self.has_next_hop_mac_ipv6 {
             return Err(PlanError::NoNextHopMacIpv6);
         }
-        let port_them16 = u16::try_from(port_them).map_err(|_| PlanError::PortNotTcp(port_them))?;
+        let (kind, port_them16) = PortProto::from_raw(port_them);
         let port_me = self.first;
         let seqno =
             syn_cookie_ipv6(ip_them, port_them, ip_me, u32::from(port_me), self.entropy) as u32;
-        self.tmpl6
-            .build_syn(ip_them, port_them16, ip_me, port_me, seqno, &mut p.frame);
+        let frame = &mut p.frame;
+        match kind {
+            PortProto::Tcp => {
+                self.tmpl6
+                    .build_syn(ip_them, port_them16, ip_me, port_me, seqno, frame)
+            }
+            PortProto::Udp => self.udp6.build_udp(
+                (ip_them, port_them16),
+                (ip_me, port_me),
+                seqno,
+                payloads.get(port_them16),
+                frame,
+            ),
+            _ => return Err(PlanError::Ipv6PortNotTcp(port_them)),
+        }
         p.target = TargetIp::V6(ip_them);
         p.index = i;
         // Поля IPv4 у зонда IPv6 нулевые: адреса лежат в `target` и в кадре.
@@ -493,7 +508,9 @@ pub fn for_each_probe_nic_with_payloads<B>(
                 TargetIp::V4(ip_them) => {
                     builder.fill(payloads, &mut probe, i, repeats, xxx, ip_them, port_them)
                 }
-                TargetIp::V6(ip_them) => builder.fill_v6(&mut probe, i, ip_them, port_them),
+                TargetIp::V6(ip_them) => {
+                    builder.fill_v6(payloads, &mut probe, i, ip_them, port_them)
+                }
             };
             if let Err(e) = built {
                 return ControlFlow::Break(Err(e));
@@ -561,6 +578,19 @@ pub fn check_cli_ports(ports: &RangeList) -> Result<(), PlanError> {
 /// ARP-скан (решение R1).
 pub fn is_arp_scan_ports(ports: &RangeList) -> bool {
     ports.is_contains(TEMPL_ARP)
+}
+
+/// Последний индекс порта, для которого есть зонд IPv6 ([`Builder::fill_v6`]): TCP и `U:`.
+const LAST_IPV6_PORT_INDEX: u32 = TEMPL_SCTP - 1;
+
+/// Наименьший индекс порта, который нельзя сканировать поверх IPv6, или `None`, если можно весь список. Общая проверка
+/// плана CLI ([`PlanError::Ipv6PortNotTcp`]) и самой CLI: отказ идёт до первого кадра.
+pub fn first_port_without_ipv6_probe(ports: &RangeList) -> Option<u32> {
+    ports
+        .as_slice()
+        .iter()
+        .find(|r| r.end > LAST_IPV6_PORT_INDEX)
+        .map(|r| r.begin.max(LAST_IPV6_PORT_INDEX + 1))
 }
 
 /// Проверенный план нового запуска. Поля приватны; создать можно только через
@@ -705,18 +735,11 @@ impl ReadyPlan {
         // Р1: O:*, I:n и смесь ARP с другими портами отклоняются навсегда.
         if check_ports {
             check_cli_ports(effective.massip().ports())?;
-            // R3: поверх IPv6 только TCP (порт с протокольным смещением это не кадр IPv6, а отказ до первого кадра).
+            // Порт без зонда IPv6 это отказ до первого кадра.
             if effective.massip().has_ipv6_targets()
-                && let Some(r) = effective
-                    .massip()
-                    .ports()
-                    .as_slice()
-                    .iter()
-                    .find(|r| r.end > u32::from(u16::MAX))
+                && let Some(port) = first_port_without_ipv6_probe(effective.massip().ports())
             {
-                return Err(PlanError::Ipv6PortNotTcp(
-                    r.begin.max(u32::from(u16::MAX) + 1),
-                ));
+                return Err(PlanError::Ipv6PortNotTcp(port));
             }
         }
         // MAC следующего хопа IPv6 не равен MAC источника (у IPv4 это проверяют адаптеры macOS и Windows).
@@ -810,8 +833,8 @@ impl ReadyPlan {
         self.inner.destinations.as_ref()
     }
 
-    /// Зонд SYN для одной цели IPv6 адаптера `nic_index` (ветка main.c:336-353, `seqno` из `syn_cookie_ipv6`).
-    /// Порт цели это индекс порта: вне 16 бит (`U:`, `S:`, `I:`) отказ [`PlanError::PortNotTcp`] (R3), без
+    /// Зонд для одной цели IPv6 адаптера `nic_index` (ветка main.c:336-353, `seqno` из `syn_cookie_ipv6`).
+    /// Порт цели это индекс с протокольным смещением; порт без зонда IPv6 отказывает ([`PlanError::Ipv6PortNotTcp`]), без
     /// `source_ipv6` у адаптера отказ [`PlanError::NoSourceIpv6`]. Тот же построитель зовёт передающий цикл.
     pub fn probe_v6(
         &self,
@@ -829,7 +852,7 @@ impl ReadyPlan {
                 count: self.inner.builders.len(),
             })?;
         let mut p = Probe::default();
-        builder.fill_v6(&mut p, i, ip_them, port_them)?;
+        builder.fill_v6(&self.inner.payloads, &mut p, i, ip_them, port_them)?;
         Ok(p)
     }
 
@@ -1019,7 +1042,7 @@ impl ProbeCursor {
             TargetIp::V4(ip) => {
                 builder.fill(&inner.payloads, &mut p, i, self.repeats, xxx, ip, port)
             }
-            TargetIp::V6(ip) => builder.fill_v6(&mut p, i, ip, port),
+            TargetIp::V6(ip) => builder.fill_v6(&inner.payloads, &mut p, i, ip, port),
         };
         match built {
             Ok(()) => {
@@ -2410,12 +2433,10 @@ mod tests {
         assert_eq!(&p.frame[..6], &MAPPED);
     }
 
-    /// R3: цели IPv6 только с портами TCP. `U:`, `S:`, `I:` (и ARP `I:2`) вместе с целью IPv6 это отказ плана CLI до
-    /// первого кадра (C шлёт их и по IPv6; здесь отложено).
+    /// Порт без зонда IPv6 (`S:`, `I:` и ARP `I:2`) вместе с целью IPv6 это отказ плана CLI до первого кадра.
     #[test]
-    fn cli_plan_refuses_non_tcp_ports_with_ipv6_targets() {
+    fn cli_plan_refuses_ports_without_an_ipv6_probe() {
         for (ports, idx) in [
-            ("80,U:53", TEMPL_UDP + 53),
             ("S:2905", TEMPL_SCTP + 2905),
             ("I:0", TEMPL_ICMP_ECHO),
             ("I:2", TEMPL_ARP),
@@ -2427,8 +2448,48 @@ mod tests {
                 "{ports}"
             );
         }
-        // Без целей IPv6 те же порты допустимы, как раньше.
-        assert!(ReadyPlan::new_cli(eff_v46("198.18.0.1", "80,U:53"), nics(1)).is_ok());
+        // Без целей IPv6 те же порты допустимы, как раньше; TCP и UDP идут и по IPv6.
+        assert!(ReadyPlan::new_cli(eff_v46("198.18.0.1", "80,S:2905"), nics(1)).is_ok());
+        assert!(ReadyPlan::new_cli(eff_v46("2001:db8::1,198.18.0.1", "80,U:53"), nics(1)).is_ok());
+    }
+
+    /// План CLI с адаптером векторов C (`ipv6_c_vectors`): `fill_v6` обязан дать их кадры.
+    fn vector_plan(ports: &str, targets: &str) -> ReadyPlan {
+        use crate::ipv6_c_vectors as c;
+        let mut b = binding();
+        b.link_type = LinkType::Ethernet;
+        b.source_mac = c::SOURCE_MAC;
+        b.source_ports = (c::PORT_ME, c::PORT_ME);
+        let mut nic = NicBinding::from(b);
+        nic.source_ipv6 = Some(c::ME);
+        nic.next_hop_mac_ipv6 = Some(c::ROUTER_MAC);
+        ReadyPlan::new_cli(eff_v46_seed(targets, ports, c::ENTROPY), vec![nic]).unwrap()
+    }
+
+    /// Кадры UDP поверх IPv6 побайтно равны C для каждого порта таблицы нагрузок и портов без записи; `seqno` это
+    /// cookie IPv6 по индексу `Templ_UDP + порт` (main.c:352-355), мутация нагрузки берёт его же.
+    #[test]
+    fn udp6_frames_match_c_bytes_for_every_port() {
+        use crate::ipv6_c_vectors as c;
+        let plan = vector_plan("U:0-65535", "2001:db8::1");
+        assert_eq!(c::C_UDP6_FRAMES.len(), 33);
+        for &(port, seqno, hex) in c::C_UDP6_FRAMES {
+            let index = TEMPL_UDP + u32::from(port);
+            let p = plan.probe_v6(0, 3, c::THEM, index).unwrap();
+            assert_eq!(p.seqno, seqno, "port {port}");
+            assert_eq!(
+                (p.port_me, p.port_them, p.port_index),
+                (c::PORT_ME, port, index)
+            );
+            assert_eq!(p.frame, unhex(hex), "port {port}");
+        }
+    }
+
+    fn unhex(h: &str) -> Vec<u8> {
+        (0..h.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     fn v6_nic() -> NicBinding {
@@ -2574,10 +2635,10 @@ mod tests {
                 .collect()
         };
         assert_eq!(p.frame, want);
-        // Не TCP-порт поверх IPv6 это R3, а не молчаливый кадр.
+        // Порт без зонда IPv6 это отказ, а не молчаливый кадр.
         assert_eq!(
-            plan.probe_v6(0, 0, THEM, TEMPL_UDP + 53).unwrap_err(),
-            PlanError::PortNotTcp(TEMPL_UDP + 53)
+            plan.probe_v6(0, 0, THEM, TEMPL_ARP).unwrap_err(),
+            PlanError::Ipv6PortNotTcp(TEMPL_ARP)
         );
         // Нет source_ipv6: отказ, а не кадр с нулевым источником.
         let mut none = nic;

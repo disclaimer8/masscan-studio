@@ -591,6 +591,53 @@ pub fn reply_to_syn6(syn: &[u8], flags: u8) -> Option<Vec<u8>> {
     Some(f)
 }
 
+/// Кадр ответа Ethernet/IPv6 (`86dd`, без заголовков расширения) на наш зонд `req`: адреса и MAC меняются местами, hop
+/// limit 64, `next` и готовый сегмент L4 как есть. Верных сумм сегмента ждёт от вызывающего.
+fn reply_frame6(req: &[u8], next: u8, segment: &[u8]) -> Vec<u8> {
+    let mut f = Vec::with_capacity(54 + segment.len());
+    f.extend_from_slice(&req[6..12]);
+    f.extend_from_slice(&req[..6]);
+    f.extend_from_slice(&[0x86, 0xdd, 0x60, 0, 0, 0]);
+    f.extend_from_slice(&(segment.len() as u16).to_be_bytes());
+    f.extend_from_slice(&[next, 64]);
+    f.extend_from_slice(&req[38..54]); // от цели к нам
+    f.extend_from_slice(&req[22..38]);
+    f.extend_from_slice(segment);
+    f
+}
+
+/// Сумма сегмента ответа на `req` по RFC 8200 §8.1; поле суммы сегмента нулевое.
+fn reply_sum6(req: &[u8], next: u8, segment: &[u8]) -> u16 {
+    let mut pseudo = req[22..54].to_vec();
+    pseudo.extend_from_slice(&(segment.len() as u32).to_be_bytes());
+    pseudo.extend_from_slice(&[0, 0, 0, next]);
+    rfc1071(&[&pseudo, segment])
+}
+
+/// Сегмент L4 нашего зонда Ethernet/IPv6 с Next Header `next` и хотя бы `min` байтами; иначе `None`.
+fn probe_segment6(req: &[u8], next: u8, min: usize) -> Option<&[u8]> {
+    (req.get(12..14) == Some(&[0x86, 0xdd]) && req.get(20) == Some(&next))
+        .then(|| req.get(54..))
+        .flatten()
+        .filter(|s| s.len() >= min)
+}
+
+/// [`reply_to_udp`] для зонда UDP поверх IPv6: порты меняются местами, сумма RFC 8200 (0 уходит как `0xFFFF`). `None`,
+/// если вход не Ethernet/IPv6/UDP.
+pub fn reply_to_udp6(probe: &[u8], payload: &[u8]) -> Option<Vec<u8>> {
+    let udp = probe_segment6(probe, 17, 8)?;
+    let mut u = [&udp[2..4], &udp[..2]].concat();
+    u.extend_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+    u.extend_from_slice(&[0, 0]);
+    u.extend_from_slice(payload);
+    let c = match reply_sum6(probe, 17, &u) {
+        0 => 0xffff,
+        c => c,
+    };
+    u[6..8].copy_from_slice(&c.to_be_bytes());
+    Some(reply_frame6(probe, 17, &u))
+}
+
 /// Строит Echo Reply (type 0, Ethernet/IPv4/ICMP, верные суммы) на наш Echo Request: адреса и MAC меняются
 /// местами, `[id|seq]` и паттерн копируются (как делает настоящий хост). `id_seq_xor` портит cookie
 /// (0 оставляет верный). `None`, если вход не Ethernet/IPv4/ICMP Echo Request.

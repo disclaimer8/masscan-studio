@@ -8,7 +8,7 @@
 //!
 //! # Правило приёма (main.c:823-825, :829, :935, :1048-1065)
 //! Ответ принимается, если одновременно:
-//! 1. IPv4, не фрагмент, TCP (или ICMP Echo Reply и Port Unreachable `3/3`: [`parse_icmp`], UDP: [`parse_udp_reply`], SCTP INIT-ACK и
+//! 1. IPv4, не фрагмент (IPv6: [`parse_ipv6`]), TCP (или ICMP Echo Reply и Port Unreachable `3/3`: [`parse_icmp`], UDP: [`parse_udp_reply`], SCTP INIT-ACK и
 //!    ABORT: [`parse_sctp_reply`], у них свои правила, описанные у функций); адрес назначения лежит в диапазоне `source_ipv4..=source_ipv4_last` плана
 //!    (`--adapter-ip A-B`; один адрес это диапазон из одного);
 //! 2. порт назначения лежит в `source_ports` плана (`is_my_port`);
@@ -210,6 +210,31 @@ fn ipv4_reply(
     }
 }
 
+/// Ответ IPv6: поля адресов IPv4 нулевые, адреса в [`Reply::ip6`]; `ttl` это hop limit.
+fn ipv6_reply(
+    remote: (u128, u16),
+    local: (u128, u16),
+    status: PortStatus,
+    tcp_flags: u8,
+    hop_limit: u8,
+    ip_proto: u8,
+) -> Reply {
+    Reply {
+        ip6: Some(ReplyIpv6 {
+            remote: remote.0,
+            local: local.0,
+        }),
+        ..ipv4_reply(
+            (0, remote.1),
+            (0, local.1),
+            status,
+            tcp_flags,
+            hop_limit,
+            ip_proto,
+        )
+    }
+}
+
 /// [`parse_reply_with`] с политикой [`ChecksumPolicy::Verify`].
 pub fn parse_reply(
     frame: &[u8],
@@ -242,7 +267,7 @@ pub fn parse_reply_with(
             return Ok(None);
         }
         return match locate_ipv6(frame, link)? {
-            Some(ip6) => parse_ipv6_tcp(ip6, plan, policy),
+            Some(ip6) => parse_ipv6(ip6, plan, policy),
             None => Ok(None),
         };
     };
@@ -256,8 +281,7 @@ pub fn parse_reply_with(
 /// поэтому для кадра, который [`parse_reply`] принял как ответ UDP, это нагрузка того же кадра. Конец нагрузки, как у C,
 /// конец IP-пакета (полная длина IPv4, `payload_length` IPv6), а не поле длины UDP: C его не читает
 /// (`length = offset + total_length`, `src/proto-preprocess.c:109`, затем `app_length = length - app_offset`, `:173`).
-/// `None`: кадр не UDP (ARP, TCP, ICMP, ...), искажён или длиннее [`MAX_FRAME_LEN`]. Для IPv6 ответ есть, хотя
-/// [`parse_reply`] UDP поверх IPv6 пока не принимает (R3 этапа IPv6).
+/// `None`: кадр не UDP (ARP, TCP, ICMP, ...), искажён или длиннее [`MAX_FRAME_LEN`].
 pub fn udp_payload(frame: &[u8], link: LinkType) -> Option<&[u8]> {
     if frame.len() > MAX_FRAME_LEN {
         return None;
@@ -546,21 +570,22 @@ fn in_sorted_ranges6(list: &crate::ranges6::Range6List, value: u128) -> bool {
     contains_sorted(list.as_slice(), value, |r| (r.begin, r.end))
 }
 
-/// SYN-ACK и RST поверх IPv6 (`receive_thread`, main.c:830-1065 с `preprocess_frame`, proto-preprocess.c:215-312).
+/// Ответы поверх IPv6 (`receive_thread`, main.c:830-1065 с `preprocess_frame`, proto-preprocess.c:215-312): SYN-ACK и
+/// RST TCP, UDP ([`parse_udp6_reply`]).
 ///
-/// Порядок и правила как у [`parse_ipv4_tcp`], с отличиями IPv6:
+/// Порядок и правила TCP как у [`parse_ipv4_tcp`], с отличиями IPv6:
 /// - заголовок 40 байт, версия 6, `payload_length` обязан поместиться (:227-228) и обрезает кадр (:229-230,
 ///   Ethernet-трейлер отбрасывается); IPv6 не имеет суммы заголовка;
 /// - цепочка расширений: Next Header 0 (Hop-by-Hop) пропускается и читается заново
-///   (:285-309; длина по RFC 8200, не по :306, см. ниже); TCP (6) разбирается; ВСЁ ОСТАЛЬНОЕ (UDP, ICMPv6, SCTP, Fragment 44, Routing 43, ...) это `None`: в C
-///   `return 0` (:292-296) или другая ветка, а IPv6-скан этого порта только TCP (R3);
+///   (:285-309; длина по RFC 8200, не по :306, см. ниже); TCP (6) и UDP (17) разбираются; остальное (Fragment 44,
+///   Routing 43, ...) это `None`, в C `return 0` (:292-296);
 /// - адрес назначения сверяется с `source_ipv6` адаптера `nic[0]` целиком (`is_my_ip`, stack-src.c:13-14); без
 ///   `source_ipv6` ни один кадр не свой;
 /// - cookie это `syn_cookie_ipv6(...)` младшие 32 бита против `ackno - 1` (main.c:825, :1059);
 /// - TCP-сумма это RFC 8200 [`checksum_ipv6`] по сегменту после расширений (политика [`ChecksumPolicy`]);
 /// - `ttl` ответа это hop limit `px[offset_ip + 7]`. Это отличие от C: `parse_ipv6` не заполняет `ip_ttl` (оно
 ///   выставляется только в IPv4-ветке, :127), и `main.c:1085` отдал бы мусор из прошлой итерации.
-fn parse_ipv6_tcp(
+fn parse_ipv6(
     ip: &[u8],
     plan: &ReadyPlan,
     policy: ChecksumPolicy,
@@ -573,11 +598,13 @@ fn parse_ipv6_tcp(
         ip_them,
         ip_me,
     } = ipv6_packet(ip)?;
-    // proto-preprocess.c:285-296: TCP разбирается, всё остальное не наш SYN-ответ (R3).
-    if next != PROTO_TCP {
-        return Ok(None);
+    // proto-preprocess.c:285-296.
+    let (seg, addrs) = (&ip[offset..], (ip_them, ip_me, hop_limit));
+    match next {
+        PROTO_TCP => parse_ipv6_segment(seg, addrs, plan, policy),
+        PROTO_UDP => parse_udp6_reply(seg, addrs, plan, policy),
+        _ => Ok(None),
     }
-    parse_ipv6_segment(&ip[offset..], (ip_them, ip_me, hop_limit), plan, policy)
 }
 
 /// Проверенный пакет IPv6: обрезан по `payload_length`, цепочка Hop-by-Hop пройдена.
@@ -642,7 +669,7 @@ pub(crate) fn ipv6_packet(ip: &[u8]) -> Result<Ipv6Packet<'_>, ParseError> {
     })
 }
 
-/// Сегмент TCP поверх IPv6 после [`ipv6_packet`]: правило приёма [`parse_ipv6_tcp`].
+/// Сегмент TCP поверх IPv6 после [`ipv6_packet`]: правило приёма [`parse_ipv6`].
 fn parse_ipv6_segment(
     seg: &[u8],
     (ip_them, ip_me, hop_limit): (u128, u128, u8),
@@ -693,21 +720,70 @@ fn parse_ipv6_segment(
         return Err(ParseError::BadTcpChecksum);
     }
 
-    Ok(Some(Reply {
-        remote_ip: 0,
-        remote_port: port_them,
-        local_ip: 0,
-        local_port: port_me,
+    Ok(Some(ipv6_reply(
+        (ip_them, port_them),
+        (ip_me, port_me),
         status,
-        tcp_flags: flags,
-        ttl: hop_limit,
-        ip_proto: PROTO_TCP,
-        mac: None,
-        ip6: Some(ReplyIpv6 {
-            remote: ip_them,
-            local: ip_me,
-        }),
-    }))
+        flags,
+        hop_limit,
+        PROTO_TCP,
+    )))
+}
+
+/// Ответ UDP поверх IPv6 (`handle_udp`, proto-udp.c:55-72; у C ветка общая с IPv4, main.c:909-916). Правило то же, что
+/// у [`parse_udp_reply`]: наш адрес и порт, адрес и `U:порт` цели в итоговом наборе плана, длина UDP помещается в пакет,
+/// cookie в датаграмме нет. Отличие IPv6 (строже C и IPv4): нулевая сумма это ошибка, отправитель обязан её считать
+/// (RFC 8200 §8.1).
+///
+/// ICMPv6 Destination Unreachable (тип 1, код 4) закрытым портом не считается, как у C: `handle_icmp` знает только тип
+/// 3 ICMPv4 (proto-icmp.c:157), и закрытый порт UDP по IPv6 остаётся без записи.
+fn parse_udp6_reply(
+    seg: &[u8],
+    (ip_them, ip_me, hop_limit): (u128, u128, u8),
+    plan: &ReadyPlan,
+    policy: ChecksumPolicy,
+) -> Result<Option<Reply>, ParseError> {
+    let hdr = seg
+        .first_chunk::<8>()
+        .ok_or(ParseError::Truncated("udp header"))?;
+    let port_them = u16::from_be_bytes([hdr[0], hdr[1]]);
+    let port_me = u16::from_be_bytes([hdr[2], hdr[3]]);
+    if !is_our_reply6(plan, (ip_them, TEMPL_UDP + u32::from(port_them)), ip_me)
+        || !is_my_port(plan, port_me)
+    {
+        return Ok(None);
+    }
+    let udp_len = u16::from_be_bytes([hdr[4], hdr[5]]);
+    let Some(datagram) = seg.get(..usize::from(udp_len)).filter(|d| d.len() >= 8) else {
+        return Err(ParseError::BadUdpLength(udp_len));
+    };
+    if policy == ChecksumPolicy::Verify {
+        // Сумма, получившаяся 0, передаётся как 0xFFFF.
+        let want = match checksum_ipv6(ip_them, ip_me, PROTO_UDP, datagram) {
+            0 => 0xffff,
+            c => c,
+        };
+        if want != u16::from_be_bytes([hdr[6], hdr[7]]) {
+            return Err(ParseError::BadUdpChecksum);
+        }
+    }
+    Ok(Some(ipv6_reply(
+        (ip_them, port_them),
+        (ip_me, port_me),
+        PortStatus::Open,
+        0,
+        hop_limit,
+        PROTO_UDP,
+    )))
+}
+
+/// Ответ на зонд этого плана по IPv6: адрес назначения наш, адрес источника и индекс порта входят в итоговый набор
+/// целей (у C последней проверки нет).
+fn is_our_reply6(plan: &ReadyPlan, (ip_them, port_index): (u128, u32), ip_me: u128) -> bool {
+    let targets = plan.effective().massip();
+    is_my_ip6(plan, ip_me)
+        && in_sorted_ranges6(targets.ipv6(), ip_them)
+        && in_sorted_ranges(targets.ports(), port_index)
 }
 
 /// Ответ ARP на наш ARP-скан (ветка `FOUND_ARP`, main.c:874-906, и `arp_recv_response`, proto-arp.c:14-41).
@@ -1226,11 +1302,15 @@ mod tests_ipv6 {
 
     /// RFC 8200 §8.1, независимо от `checksum_ipv6`: псевдозаголовок + сегмент с нулевым полем суммы.
     fn rfc8200_checksum(src: u128, dst: u128, seg: &[u8]) -> u16 {
+        rfc8200_checksum_of(6, src, dst, seg)
+    }
+
+    fn rfc8200_checksum_of(next: u8, src: u128, dst: u128, seg: &[u8]) -> u16 {
         let mut w: Vec<u8> = Vec::new();
         w.extend_from_slice(&src.to_be_bytes());
         w.extend_from_slice(&dst.to_be_bytes());
         w.extend_from_slice(&(seg.len() as u32).to_be_bytes());
-        w.extend_from_slice(&[0, 0, 0, 6]);
+        w.extend_from_slice(&[0, 0, 0, next]);
         w.extend_from_slice(seg);
         let mut s: u64 = w
             .chunks(2)
@@ -1395,7 +1475,8 @@ mod tests_ipv6 {
         let mut broken = Spec::synack().frame(LinkType::Ethernet);
         broken[14 + 4] = 0xff;
         assert_eq!(parse_reply(&broken, LinkType::Ethernet, &no_src), Ok(None));
-        // Не-TCP поверх IPv6 (R3): UDP (17), ICMPv6 (58), SCTP (132), Fragment (44, :292-293) не разбираются.
+        // Тот же сегмент под другим Next Header это не ответ скана TCP: UDP (17), ICMPv6 (58), SCTP (132), Fragment
+        // (44, :292-293), Routing (43), ESP (50).
         for proto in [17u8, 58, 132, 44, 43, 50] {
             let s = Spec {
                 proto,
@@ -1456,6 +1537,113 @@ mod tests_ipv6 {
         let mut f = good.clone();
         f[14] = 0x40;
         assert!(parse_reply(&f, LinkType::Ethernet, &plan).is_err());
+    }
+
+    /// План скана `ports` той же сети и адаптера, что [`plan`].
+    fn plan_ports(ports: &str) -> ReadyPlan {
+        let mut m = MassIp::new();
+        m.ipv6_mut().add(THEM & !0xff, THEM | 0xff);
+        parse_ports(m.ports_mut(), ports).unwrap();
+        let cfg = ScanConfig {
+            targets: m,
+            seed: SEED,
+            max_rate: 100.0,
+            ..ScanConfig::default()
+        };
+        let eff = validate(&cfg, Operation::Scan).unwrap();
+        ReadyPlan::new_cli(eff, plan(LinkType::Raw, Some(ME)).nics().to_vec()).unwrap()
+    }
+
+    /// Пакет IPv6 (канал Raw) с hop limit 59: `next` и сегмент L4 как есть.
+    fn packet(src: u128, dst: u128, next: u8, seg: &[u8]) -> Vec<u8> {
+        let mut p = vec![0x60, 0, 0, 0];
+        p.extend((seg.len() as u16).to_be_bytes());
+        p.extend([next, 59]);
+        p.extend(src.to_be_bytes());
+        p.extend(dst.to_be_bytes());
+        p.extend(seg);
+        p
+    }
+
+    /// Датаграмма UDP с верной суммой RFC 8200 (независимо от `checksum_ipv6`).
+    fn udp_seg(src: u128, dst: u128, sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
+        let mut u = [sport.to_be_bytes(), dport.to_be_bytes()].concat();
+        u.extend((8 + payload.len() as u16).to_be_bytes());
+        u.extend([0, 0]);
+        u.extend(payload);
+        let sum = rfc8200_checksum_of(17, src, dst, &u);
+        u[6..8].copy_from_slice(&if sum == 0 { 0xffff } else { sum }.to_be_bytes());
+        u
+    }
+
+    /// `handle_udp` настоящего C на таком кадре сообщает `open`, протокол 17, порт источника ответа (харнес
+    /// `ipv6_c_vectors`).
+    #[test]
+    fn receive_v6_udp_reply_is_open_and_strict_about_target_length_and_checksum() {
+        let plan = plan_ports("U:53");
+        let rx = |p: &[u8]| parse_reply(p, LinkType::Raw, &plan);
+        let good = udp_seg(THEM, ME, 53, 40000, b"hello");
+        let r = rx(&packet(THEM, ME, 17, &good)).unwrap().unwrap();
+        assert_eq!(
+            (r.status, r.ip_proto, r.remote_port, r.local_port),
+            (PortStatus::Open, 17, 53, 40000)
+        );
+        assert_eq!((r.ttl, r.tcp_flags, r.mac), (59, 0, None));
+        assert_eq!((r.remote_ip, r.local_ip), (0, 0));
+        let (remote, local) = (THEM, ME);
+        assert_eq!(r.ip6, Some(ReplyIpv6 { remote, local }));
+        // Чужой адрес назначения, порт вне source_ports, цель и порт вне набора.
+        let other = THEM + 0x1_0000;
+        for (src, dst, sport, dport) in [
+            (THEM, ME + 1, 53, 40000),
+            (THEM, ME, 53, 39999),
+            (other, ME, 53, 40000),
+            (THEM, ME, 54, 40000),
+        ] {
+            let seg = udp_seg(src, dst, sport, dport, b"hello");
+            assert_eq!(rx(&packet(src, dst, 17, &seg)), Ok(None));
+        }
+        // Неверная и нулевая сумма (RFC 8200 §8.1).
+        for sum in [[good[6] ^ 1, good[7]], [0, 0]] {
+            let mut seg = good.clone();
+            seg[6..8].copy_from_slice(&sum);
+            let p = packet(THEM, ME, 17, &seg);
+            assert_eq!(rx(&p), Err(ParseError::BadUdpChecksum));
+            let trust = ChecksumPolicy::TrustHardware;
+            assert!(parse_reply_with(&p, LinkType::Raw, &plan, trust).is_ok_and(|r| r.is_some()));
+        }
+        // Длина UDP меньше заголовка и за концом пакета; обрезанный заголовок.
+        for len in [7u16, 14] {
+            let mut seg = good.clone();
+            seg[4..6].copy_from_slice(&len.to_be_bytes());
+            assert_eq!(
+                rx(&packet(THEM, ME, 17, &seg)),
+                Err(ParseError::BadUdpLength(len))
+            );
+        }
+        assert_eq!(
+            rx(&packet(THEM, ME, 17, &good[..7])),
+            Err(ParseError::Truncated("udp header"))
+        );
+        // `53/tcp` того же хоста это не ответ скана UDP, и наоборот.
+        let tcp = plan_ports("53");
+        assert_eq!(
+            parse_reply(&packet(THEM, ME, 17, &good), LinkType::Raw, &tcp),
+            Ok(None)
+        );
+    }
+
+    /// Port Unreachable ICMPv6 (тип 1, код 4) с цитатой нашего зонда: C его не сообщает (харнес), rmasscan тоже.
+    #[test]
+    fn receive_v6_port_unreachable_gives_no_record_like_c() {
+        let plan = plan_ports("U:53");
+        let probe = packet(ME, THEM, 17, &udp_seg(ME, THEM, 40000, 53, b""));
+        let mut icmp = vec![1, 4, 0, 0, 0, 0, 0, 0];
+        icmp.extend(&probe);
+        let sum = rfc8200_checksum_of(58, THEM, ME, &icmp);
+        icmp[2..4].copy_from_slice(&sum.to_be_bytes());
+        let p = packet(THEM, ME, 58, &icmp);
+        assert_eq!(parse_reply(&p, LinkType::Raw, &plan), Ok(None));
     }
 
     /// Ответчик NS (main.c:829-840): только для плана с `source_ipv6`, только Ethernet, только NS для нашего адреса.

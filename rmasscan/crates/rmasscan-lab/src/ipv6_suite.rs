@@ -8,7 +8,7 @@
 //! The driver is the protocols suite's (`protocols_suite::step`: one restarted responder and one witness per step, the
 //! scanner in its own working directory, the oracle under a masked `/etc/masscan`) on the other Linux suites' stand
 //! machinery (`autodetect_suite::Linux`). Differences: the seal is `capture isolation --mode ipv6`, the responder adds
-//! IPv6 listeners (`ipv6_verify::responder_args`), and before anything starts and again before every case the suite
+//! IPv6 listeners (`ipv6_verify::case_responder_args`), and before anything starts and again before every case the suite
 //! reads the stand's IPv6 ([`ipv6_stack`]: each lab veth's IPv6 settings and addresses with their flags) and refuses
 //! (NOT RUN) while an address is tentative or anything else is not the stand's. Every target is in `198.18.0.0/24` or
 //! `fd00:198:18::/64`.
@@ -46,15 +46,24 @@ const IPV6_SUITE: SuiteDef = SuiteDef {
 
 /// Every IPv6 address, `a-b` range (bracketed or not) or CIDR block an argv names outside `fd00:198:18::/64` (a
 /// prefix shorter than /64 included), and anything with a `:` that is no IPv6 address. MACs (`02-aa-..`) are not
-/// addresses; IPv4 is [`addresses_outside_the_lab`]'s.
+/// addresses, nor is a port of `-p` with its protocol (`-pU:53,161`); IPv4 is [`addresses_outside_the_lab`]'s.
 pub(crate) fn ipv6_outside_the_lab(argv: &[String]) -> Vec<String> {
     let inside = |s: &str| {
         s.trim_matches(|c| c == '[' || c == ']')
             .parse::<Ipv6Addr>()
             .is_ok_and(|a| a.segments()[..4] == [0xfd00, 0x198, 0x18, 0])
     };
+    let port = |s: &str| {
+        s.split_once(':').is_some_and(|(p, n)| {
+            matches!(p, "T" | "U" | "S" | "I") && n.split('-').all(|n| n.parse::<u16>().is_ok())
+        })
+    };
     let mut bad = Vec::new();
     for arg in argv {
+        let ports = arg.strip_prefix("-p");
+        if ports.is_some_and(|p| p.split(',').filter(|i| i.contains(':')).all(port)) {
+            continue;
+        }
         let value = arg.split_once('=').map_or(arg.as_str(), |(_, v)| v);
         for item in value.split(',').filter(|i| i.contains(':')) {
             let ok = if let Some((a, n)) = item.split_once('/') {
@@ -120,7 +129,7 @@ fn linux_run(
         }
     }
     attested_stand(&out)?;
-    let plan = ("ipv6", json!("linux"), "ipv6-suite linux");
+    let plan = ("ipv6", json!(iv::PLAN_PROTOCOLS), "ipv6-suite linux");
     let suite = ad::linux_driver(
         host,
         lab,
@@ -228,7 +237,7 @@ fn one(
     let expect = iv::expect(tag).ok_or_else(|| not_run(format!("{tag} is not a case")))?;
     write_record(&run.join(iv::EXPECT_JSON), &expect)?;
     write_step_argv(run, specs)?;
-    let options = iv::responder_args();
+    let options = iv::case_responder_args(c);
     for s in specs {
         step(l, tag, s, base, run, t, &options)?;
     }

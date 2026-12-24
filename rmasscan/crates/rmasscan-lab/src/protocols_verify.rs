@@ -536,7 +536,46 @@ pub fn sctp_reply(f: &[u8], own_mac: [u8; 6], open: &[u16]) -> Option<Vec<u8>> {
     if f[0..6] != own_mac || f[23] != 132 || total < 20 + 12 + 20 || be16(f, 20) & 0x3fff != 0 {
         return None;
     }
-    let s = &f[34..14 + total];
+    let sctp = sctp_answer(&f[34..14 + total], open)?;
+    let mut out = Vec::with_capacity(34 + sctp.len());
+    out.extend(&f[6..12]);
+    out.extend(own_mac);
+    out.extend([8, 0]);
+    out.extend([0x45, 0]);
+    out.extend(((20 + sctp.len()) as u16).to_be_bytes());
+    out.extend([0, 0, 0x40, 0, 64, 132, 0, 0]);
+    out.extend(&f[30..34]);
+    out.extend(&f[26..30]);
+    let sum = inet_sum(&out[14..34], 0);
+    out[24..26].copy_from_slice(&sum.to_be_bytes());
+    out.extend(sctp);
+    Some(out)
+}
+/// [`sctp_reply`] over IPv6 (the IPv6 stand): the same INIT-ACK or ABORT, from the INIT's destination back to its
+/// source, hop limit 64, no extension header. `None` for an INIT behind an extension header too.
+pub fn sctp6_reply(f: &[u8], own_mac: [u8; 6], open: &[u16]) -> Option<Vec<u8>> {
+    if f.len() < 54 + 12 + 20 || f[12..14] != [0x86, 0xdd] || f[14] >> 4 != 6 {
+        return None;
+    }
+    let end = 54 + usize::from(be16(f, 18));
+    if f[0..6] != own_mac || f[20] != 132 || !(54 + 12 + 20..=f.len()).contains(&end) {
+        return None;
+    }
+    let sctp = sctp_answer(&f[54..end], open)?;
+    let mut out = Vec::with_capacity(54 + sctp.len());
+    out.extend(&f[6..12]);
+    out.extend(own_mac);
+    out.extend([0x86, 0xdd, 0x60, 0, 0, 0]);
+    out.extend((sctp.len() as u16).to_be_bytes());
+    out.extend([132, 64]);
+    out.extend(&f[38..54]);
+    out.extend(&f[22..38]);
+    out.extend(sctp);
+    Some(out)
+}
+/// The SCTP packet that answers the INIT packet `s` (at least 32 bytes): INIT-ACK on a port of `open`, ABORT on any
+/// other. `None` when `s` is no intact INIT.
+fn sctp_answer(s: &[u8], open: &[u16]) -> Option<Vec<u8>> {
     if s[12] != 1 || be32(s, 4) != 0 || crc32c_wire(s) != s[8..12] {
         return None;
     }
@@ -561,19 +600,7 @@ pub fn sctp_reply(f: &[u8], own_mac: [u8; 6], open: &[u16]) -> Option<Vec<u8>> {
     sctp.extend(chunk);
     let crc = crc32c_wire(&sctp);
     sctp[8..12].copy_from_slice(&crc);
-    let mut out = Vec::with_capacity(34 + sctp.len());
-    out.extend(&f[6..12]);
-    out.extend(own_mac);
-    out.extend([8, 0]);
-    out.extend([0x45, 0]);
-    out.extend(((20 + sctp.len()) as u16).to_be_bytes());
-    out.extend([0, 0, 0x40, 0, 64, 132, 0, 0]);
-    out.extend(&f[30..34]);
-    out.extend(&f[26..30]);
-    let sum = inet_sum(&out[14..34], 0);
-    out[24..26].copy_from_slice(&sum.to_be_bytes());
-    out.extend(sctp);
-    Some(out)
+    Some(sctp)
 }
 
 /// The protocol of a record or a probe (`name_from_ip_proto`, output.c:75).
@@ -604,12 +631,12 @@ impl Proto {
             Proto::Sctp => 132,
         }
     }
-    fn from_name(s: &str) -> Option<Proto> {
+    pub(crate) fn from_name(s: &str) -> Option<Proto> {
         [Proto::Arp, Proto::Icmp, Proto::Tcp, Proto::Udp, Proto::Sctp]
             .into_iter()
             .find(|p| p.name() == s)
     }
-    fn from_number(n: u8) -> Option<Proto> {
+    pub(crate) fn from_number(n: u8) -> Option<Proto> {
         [Proto::Arp, Proto::Icmp, Proto::Tcp, Proto::Udp, Proto::Sctp]
             .into_iter()
             .find(|p| p.number() == n)

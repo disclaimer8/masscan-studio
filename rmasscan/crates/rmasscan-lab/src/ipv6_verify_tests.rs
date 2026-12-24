@@ -100,7 +100,86 @@ fn l4_at(p: &[u8]) -> usize {
 }
 fn ports(p: &[u8]) -> (u16, u16) {
     let at = l4_at(p);
+    if l4_proto(p) == Proto::Icmp {
+        return (0, 0);
+    }
     (be16(p, at), be16(p, at + 2))
+}
+/// The protocol of a probe, from its IP header.
+fn l4_proto(p: &[u8]) -> Proto {
+    match if p[12..14] == [8, 0] { p[23] } else { p[20] } {
+        6 => Proto::Tcp,
+        17 => Proto::Udp,
+        58 => Proto::Icmp,
+        132 => Proto::Sctp,
+        n => panic!("protocol {n}"),
+    }
+}
+/// An IPv6 frame of the peer (or, `from_scanner`, of the scanner's kernel) to the other side's MAC.
+fn frame6(from_scanner: bool, s: Ipv6Addr, d: Ipv6Addr, next: u8, l4: Vec<u8>) -> Vec<u8> {
+    let (dmac, smac) = if from_scanner {
+        (PEER_MAC, SCANNER_MAC)
+    } else {
+        (SCANNER_MAC, PEER_MAC)
+    };
+    let sum_at = match next {
+        17 => Some(6),
+        58 => Some(2),
+        _ => None,
+    };
+    ip6_frame(dmac, smac, s, d, next, TTL, l4, sum_at, false)
+}
+/// The ICMPv6 error (`ty`, `code`) of the receiver of frame `f` to its sender, quoting it whole.
+fn icmp6_error(f: &[u8], ty: u8, code: u8) -> Vec<u8> {
+    let mut l4 = vec![ty, code, 0, 0, 0, 0, 0, 0];
+    l4.extend(&f[14..]);
+    frame6(f[6..12] == PEER_MAC, v6_at(f, 38), v6_at(f, 22), 58, l4)
+}
+/// The stand's answers to a probe that is not TCP, built here: the lab's datagram from an open UDP port, the kernel's
+/// Port Unreachable from a closed one, the Echo Reply, and for an INIT the kernel's Parameter Problem and then the
+/// responder's INIT-ACK or ABORT.
+fn other_replies(p: &[u8]) -> Vec<Vec<u8>> {
+    let (sp, dp) = ports(p);
+    let l4 = &p[54..];
+    let head = |a: &[u8]| {
+        let mut l = Vec::new();
+        l.extend(dp.to_be_bytes());
+        l.extend(sp.to_be_bytes());
+        l.extend(a);
+        l
+    };
+    match l4_proto(p) {
+        Proto::Udp if [53, 161].contains(&dp) => {
+            let mut u = head(&[0, 8 + 23, 0, 0]);
+            u.extend(b"rmasscan-lab udp reply\n");
+            vec![frame6(false, v6_at(p, 38), scanner6(), 17, u)]
+        }
+        Proto::Udp => vec![icmp6_error(p, 1, 4)],
+        Proto::Icmp => {
+            let mut e = l4.to_vec();
+            e[0] = 129;
+            vec![frame6(false, v6_at(p, 38), scanner6(), 58, e)]
+        }
+        Proto::Sctp => {
+            // The verification tag is the INIT's initiate tag.
+            let mut c = head(&l4[16..20]);
+            c.extend([0; 4]);
+            if dp == 2905 {
+                c.extend([2, 0, 0, 32, 0x5e, 0xed, 0, 1, 0, 1, 0, 0, 0, 10, 0, 10]);
+                c.extend([0, 0, 0, 1, 0, 7, 0, 12]);
+                c.extend(b"rmlab-ck");
+            } else {
+                c.extend([6, 0, 0, 4]);
+            }
+            let crc = pv::crc32c_wire(&c);
+            c[8..12].copy_from_slice(&crc);
+            vec![
+                icmp6_error(p, 4, 1),
+                frame6(false, v6_at(p, 38), scanner6(), 132, c),
+            ]
+        }
+        other => unreachable!("{other:?}"),
+    }
 }
 fn tcp_l4(sp: u16, dp: u16, seq: u32, ack: u32, flags: u8) -> Vec<u8> {
     let mut t = vec![0u8; 20];
@@ -234,22 +313,47 @@ fn next_hop_reply() -> Vec<u8> {
 
 // ------------------------------------------------------------------ records and documents by hand
 
-/// What the stand answers probe `p` with, as a record of `who` (time aside): C's IPv6 ttl is stale.
-fn stand_rec(p: &[u8], who: Who) -> Rec {
+/// What the stand answers probe `p` with, as a record of `who` (time aside): C's IPv6 ttl is stale. `None`: a closed
+/// UDP port, whose ICMPv6 error no scanner reads.
+fn stand_rec(p: &[u8], who: Who) -> Option<Rec> {
     let port = ports(p).1;
-    let open = TCP_OPEN.contains(&port);
+    let proto = l4_proto(p);
+    let open = match proto {
+        Proto::Tcp => TCP_OPEN.contains(&port),
+        Proto::Udp if [53, 161].contains(&port) => true,
+        Proto::Udp => return None,
+        Proto::Sctp => port == 2905,
+        _ => true,
+    };
     let ip = probe_dst(p);
-    Rec {
+    Some(Rec {
         st: if open { St::Open } else { St::Closed },
+        proto,
         ip,
         port,
-        reason: Some(if open { "syn-ack" } else { "rst-ack" }.into()),
+        reason: Some(
+            match (proto, open) {
+                (Proto::Tcp, true) => "syn-ack",
+                (Proto::Tcp, false) => "rst-ack",
+                _ => "none",
+            }
+            .into(),
+        ),
         ttl: Some(if who == Who::Oracle && ip.is_ipv6() {
             C_STALE_TTL6
         } else {
             u32::from(TTL)
         }),
         ts: None,
+    })
+}
+fn proto_number(p: Proto) -> u8 {
+    match p {
+        Proto::Arp => 0,
+        Proto::Icmp => 1,
+        Proto::Tcp => 6,
+        Proto::Udp => 17,
+        Proto::Sctp => 132,
     }
 }
 fn ip_c(ip: IpAddr) -> String {
@@ -264,8 +368,9 @@ fn render(out: Out, recs: &[Rec], complete: bool) -> Vec<u8> {
             for r in recs {
                 b.extend(
                     format!(
-                        "{} tcp {} {} {}\n",
+                        "{} {} {} {} {}\n",
                         r.st.name(),
+                        r.proto.name(),
                         r.port,
                         ip_c(r.ip),
                         r.ts.unwrap()
@@ -283,8 +388,8 @@ fn render(out: Out, recs: &[Rec], complete: bool) -> Vec<u8> {
                 if i > 0 {
                     b.extend(b",\n");
                 }
-                b.extend(format!("{{   \"ip\": \"{}\",   \"timestamp\": \"{}\", \"ports\": [ {{\"port\": {}, \"proto\": \"tcp\", \"status\": \"{}\", \"reason\": \"{}\", \"ttl\": {}}} ] }}\n",
-                    ip_c(r.ip), r.ts.unwrap(), r.port, r.st.name(), r.reason.as_deref().unwrap(), r.ttl.unwrap()).bytes());
+                b.extend(format!("{{   \"ip\": \"{}\",   \"timestamp\": \"{}\", \"ports\": [ {{\"port\": {}, \"proto\": \"{}\", \"status\": \"{}\", \"reason\": \"{}\", \"ttl\": {}}} ] }}\n",
+                    ip_c(r.ip), r.ts.unwrap(), r.port, r.proto.name(), r.st.name(), r.reason.as_deref().unwrap(), r.ttl.unwrap()).bytes());
             }
             if complete {
                 b.extend(b"]\n");
@@ -307,7 +412,7 @@ fn render(out: Out, recs: &[Rec], complete: bool) -> Vec<u8> {
                         b.push(13);
                         b.extend(ts);
                         b.extend(a.octets());
-                        b.push(6);
+                        b.push(proto_number(r.proto));
                         b.extend(r.port.to_be_bytes());
                         b.push(reason);
                         b.push(r.ttl.unwrap() as u8); // C: (unsigned char)ttl
@@ -316,7 +421,7 @@ fn render(out: Out, recs: &[Rec], complete: bool) -> Vec<u8> {
                         b.push(if r.st == St::Open { 10 } else { 11 });
                         b.push(26);
                         b.extend(ts);
-                        b.push(6);
+                        b.push(proto_number(r.proto));
                         b.extend(r.port.to_be_bytes());
                         b.push(reason);
                         b.push(r.ttl.unwrap() as u8); // C: (unsigned char)ttl
@@ -451,7 +556,25 @@ fn wire(c: &CaseSpec, who: Who, ns: usize, t0: f64, probes: &[Vec<u8>]) -> (Fram
         let t = t0 + 0.6 + i as f64 * 0.01;
         fr.push((t, p.clone()));
         let a = t + 0.001;
-        let mut rec = stand_rec(p, who);
+        last = a;
+        if l4_proto(p) != Proto::Tcp {
+            // Not TCP: the peer's answers, and the scanner kernel's error for a reply it has no socket for.
+            for (k, r) in other_replies(p).into_iter().enumerate() {
+                let at = a + k as f64 * 0.0002;
+                fr.push((at, r.clone()));
+                match l4_proto(&r) {
+                    Proto::Udp => fr.push((at + 0.0005, icmp6_error(&r, 1, 4))),
+                    Proto::Sctp => fr.push((at + 0.0005, icmp6_error(&r, 4, 1))),
+                    _ => {}
+                }
+            }
+            recs.extend(stand_rec(p, who).map(|r| Rec {
+                ts: Some(a as u64),
+                ..r
+            }));
+            continue;
+        }
+        let mut rec = stand_rec(p, who).unwrap();
         rec.ts = Some(a as u64);
         if rec.st == St::Open {
             let r = tcp_reply(p, 0x12);
@@ -463,7 +586,6 @@ fn wire(c: &CaseSpec, who: Who, ns: usize, t0: f64, probes: &[Vec<u8>]) -> (Fram
         // Either scanner's stateless RST (R8) of each first reply, the SYN-ACK and the closed port's RST alike.
         fr.push((a + 0.0007, product_rst(&plan, p)));
         recs.push(rec);
-        last = a;
     }
     for k in 0..3 {
         fr.push((last + 1.0 + f64::from(k) * 0.05, marker(&st, END_PAYLOAD)));
@@ -559,7 +681,11 @@ impl Sim {
     pub(crate) fn write(&self, root: &Path) -> PathBuf {
         let man = root.join(MANIFEST_JSON);
         if !man.exists() {
-            fs::write(&man, json!({"ipv6": "linux", "lab_id": LAB_ID}).to_string()).unwrap();
+            fs::write(
+                &man,
+                json!({"ipv6": "linux-protocols", "lab_id": LAB_ID}).to_string(),
+            )
+            .unwrap();
         }
         let d = root.join("runs").join(self.tag);
         fs::create_dir_all(&d).unwrap();
@@ -776,6 +902,7 @@ fn the_parsers_read_cs_ipv6_and_mixed_documents() {
     let recs = vec![
         Rec {
             st: St::Open,
+            proto: Proto::Tcp,
             ip: "fd00:198:18::2".parse().unwrap(),
             port: 80,
             reason: Some("syn-ack".into()),
@@ -784,6 +911,7 @@ fn the_parsers_read_cs_ipv6_and_mixed_documents() {
         },
         Rec {
             st: St::Closed,
+            proto: Proto::Tcp,
             ip: "198.18.0.3".parse().unwrap(),
             port: 81,
             reason: Some("rst-ack".into()),
@@ -1631,4 +1759,336 @@ fn cs_ipv6_json_ttl_may_be_any_32_bit_value_and_rmasscans_stays_a_byte() {
         has(&b, FAIL, "json: output.json is a well-formed document"),
         "{b:#?}"
     );
+}
+
+// ------------------------------------------------------------------ the protocols that are not TCP
+
+#[test]
+fn the_protocol_cases_scan_one_protocol_each_with_c_shaped_probes_and_their_own_responder() {
+    let table: Vec<(&str, Proto, &str, Vec<&str>)> = PROTOCOL_CASES
+        .iter()
+        .map(|c| {
+            let st = steps(c.tag).unwrap();
+            (
+                c.tag,
+                c.proto(),
+                c.ports,
+                st.iter().map(|s| s.name).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        table,
+        [
+            (
+                "v04_udp6_payloads",
+                Proto::Udp,
+                "U:53,161,500,59999",
+                vec!["json", "oracle-json", "binary", "oracle-binary"]
+            ),
+            (
+                "v05_sctp6_init_ack_abort",
+                Proto::Sctp,
+                "S:2905,2906",
+                vec!["binary", "oracle-binary", "list", "oracle-list"]
+            ),
+            (
+                "v06_icmp6_echo",
+                Proto::Icmp,
+                "I:0",
+                vec!["json", "oracle-json"]
+            ),
+        ]
+    );
+    for (c, (next, sends)) in PROTOCOL_CASES.iter().zip([(17, 16), (132, 8), (58, 4)]) {
+        let st = steps(c.tag).unwrap();
+        assert_eq!(st[0].argv[1], format!("-p{}", c.ports));
+        assert_eq!(
+            st[1].argv[st[0].argv.len()..],
+            ["--adapter-ip", "fd00:198:18::1"]
+        );
+        let plan = plan_stream(c).unwrap();
+        assert_eq!(plan.len(), sends, "{}", c.tag);
+        for f in &plan {
+            assert_eq!((f[20], v6_at(f, 22)), (next, scanner6()));
+            let p = probe_of_proto(0.0, f, &stand(), c.proto()).unwrap();
+            assert_eq!((p.ip, p.port), (probe_dst(f), ports(f).1));
+            assert_eq!(probe_of(0.0, f, &stand()), None, "no SYN");
+        }
+    }
+    let extra =
+        |tag: &str| case_responder_args(&case(tag).unwrap())[responder_args().len()..].to_vec();
+    assert!(extra("v01_ndp_and_tcp6_syn").is_empty());
+    assert!(extra("v06_icmp6_echo").is_empty());
+    assert_eq!(
+        extra("v04_udp6_payloads"),
+        [
+            "--udp-ports",
+            "53,161",
+            "--udp-ips",
+            "fd00:198:18::2,fd00:198:18::3,fd00:198:18::4,fd00:198:18::5"
+        ]
+    );
+    assert_eq!(
+        extra("v05_sctp6_init_ack_abort"),
+        ["--sctp-iface", "veth-b", "--sctp-open", "2905"]
+    );
+}
+
+#[test]
+fn the_responders_sctp_answer_over_ipv6_is_the_hand_built_one_and_only_an_intact_init_gets_it() {
+    let plan = plan_stream(&case("v05_sctp6_init_ack_abort").unwrap()).unwrap();
+    for p in &plan {
+        let want = other_replies(p).pop().unwrap();
+        assert_eq!(pv::sctp6_reply(p, PEER_MAC, &pv::SCTP_OPEN), Some(want));
+        assert_eq!(pv::sctp_reply(p, PEER_MAC, &pv::SCTP_OPEN), None);
+    }
+    let p = &plan[0];
+    let none = |f: &[u8], mac| assert_eq!(pv::sctp6_reply(f, mac, &pv::SCTP_OPEN), None);
+    none(p, SCANNER_MAC);
+    let mut bad_crc = p.clone();
+    bad_crc[62] ^= 1;
+    none(&bad_crc, PEER_MAC);
+    let mut long = p.clone();
+    long[18] = 0xff;
+    none(&long, PEER_MAC);
+    let mut ext = p.clone();
+    ext[20] = 0;
+    none(&ext, PEER_MAC);
+    for n in 0..p.len() {
+        none(&p[..n], PEER_MAC);
+    }
+}
+
+#[test]
+fn a_directory_of_the_tcp_plan_holds_three_cases_and_keeps_its_rules() {
+    let tcp_plan = |root: &Path| {
+        fs::write(
+            root.join(MANIFEST_JSON),
+            json!({"ipv6": "linux", "lab_id": LAB_ID}).to_string(),
+        )
+        .unwrap();
+        fs::write(root.join(av::TEARDOWN_JSON), format!("{TEARDOWN}\n")).unwrap();
+        for c in CASES {
+            Sim::new(c.tag).write(root);
+        }
+    };
+    let root = scratch();
+    tcp_plan(&root);
+    let res = verify_dir(&root);
+    assert_eq!(res["overall"], PASS, "{}", res["totals"]);
+    assert_eq!(array(&res["runs"]).len(), 4, "the manifest and three cases");
+    let classes = run_of(&res, "v01_ndp_and_tcp6_syn")["notes"]["scanner_frame_classes"].clone();
+    assert_eq!(classes.as_object().unwrap().len(), SCANNER_CLASSES.len());
+    // The same three cases under the manifest of the full plan: the others are NOT RUN.
+    fs::write(
+        root.join(MANIFEST_JSON),
+        json!({"ipv6": "linux-protocols", "lab_id": LAB_ID}).to_string(),
+    )
+    .unwrap();
+    let res = verify_dir(&root);
+    assert_eq!(res["overall"], NOT_RUN, "{}", res["totals"]);
+    for c in PROTOCOL_CASES {
+        assert_eq!(run_of(&res, c.tag)["verdict"], NOT_RUN, "{}", c.tag);
+    }
+    fs::remove_dir_all(&root).unwrap();
+    // A plan of no known name is no plan.
+    let root = scratch();
+    tcp_plan(&root);
+    fs::write(
+        root.join(MANIFEST_JSON),
+        json!({"ipv6": "macos"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(verify_dir(&root)["overall"], NOT_RUN);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_probe_of_another_protocol_that_differs_from_the_oracle_fails() {
+    for (tag, step, at) in [
+        ("v04_udp6_payloads", "json", 54 + 8),
+        // the INIT's receiver window, under a right CRC-32C: the stand still answers it
+        ("v05_sctp6_init_ack_abort", "binary", 54 + 20),
+        ("v06_icmp6_echo", "json", 14 + 7),
+    ] {
+        let mut sim = Sim::new(tag);
+        let c = case(tag).unwrap();
+        let s = sim.step_mut(step);
+        // A probe with a payload byte where one is changed (UDP 59999 has none).
+        let i = find(&s.frames, |f| {
+            f.len() > at + 8 && probe_of_proto(0.0, f, &stand(), c.proto()).is_some()
+        });
+        s.frames[i].1[at] ^= 0x01;
+        if c.proto() == Proto::Sctp {
+            let crc = pv::crc32c_wire(&s.frames[i].1[54..]);
+            s.frames[i].1[62..66].copy_from_slice(&crc);
+        }
+        let (v, b) = judge_one(&sim);
+        assert_eq!(v, FAIL, "{tag}: {b:#?}");
+        assert!(
+            has(
+                &b,
+                FAIL,
+                &format!("{step}: the probes equal the C oracle's")
+            ),
+            "{tag}: {b:#?}"
+        );
+    }
+}
+
+#[test]
+fn only_a_zero_udp_sum_is_equated_and_only_ffff_against_0000() {
+    let p = plan_stream(&case("v04_udp6_payloads").unwrap())
+        .unwrap()
+        .remove(0);
+    assert_eq!(same_probe(&p, &p), Some(false));
+    // A datagram whose sum computes to zero: the payload's first word absorbs the field.
+    let field = be16(&p, 60);
+    let mut l4 = p[54..].to_vec();
+    l4[6..8].fill(0);
+    if l4.len() == 8 {
+        l4.extend([0, 0]);
+        l4[5] = 10;
+    }
+    let word = ones(&field.to_be_bytes(), u32::from(be16(&l4, 8))) as u16;
+    l4[8..10].copy_from_slice(&word.to_be_bytes());
+    let mut c = p[..54].to_vec();
+    c[18..20].copy_from_slice(&(l4.len() as u16).to_be_bytes());
+    c.extend(&l4);
+    let mut rm = c.clone();
+    rm[60..62].fill(0xff);
+    if p.len() > 62 {
+        assert_eq!(same_probe(&rm, &c), Some(true));
+        let mut other = c.clone();
+        other[62] ^= 1;
+        assert_eq!(same_probe(&rm, &other), None);
+    }
+    assert_eq!(same_probe(&c, &rm), None, "the other way round");
+    // FFFF where the sum is not zero is a wrong sum, not the rule
+    let mut wrong = p.clone();
+    wrong[60..62].fill(0xff);
+    let mut zero = p.clone();
+    zero[60..62].fill(0);
+    assert_eq!(same_probe(&wrong, &zero), None);
+}
+
+#[test]
+fn a_record_for_a_closed_udp_port_or_a_missing_open_one_fails() {
+    // The peer's ICMPv6 Port Unreachable gives no record; a scanner that writes one is wrong.
+    let mut sim = Sim::new("v04_udp6_payloads");
+    let s = sim.step_mut("json");
+    let mut recs = s.recs.clone();
+    assert_eq!(recs.len(), 8, "4 peers x 2 open ports");
+    recs.push(Rec {
+        st: St::Closed,
+        port: 500,
+        ..recs[7].clone()
+    });
+    s.doc = Some(render(Out::Json, &recs, true));
+    let (v, b) = judge_one(&sim);
+    assert_eq!(v, FAIL, "{b:#?}");
+    for (tag, step, out) in [
+        ("v04_udp6_payloads", "binary", Out::Binary),
+        ("v05_sctp6_init_ack_abort", "list", Out::List),
+        ("v06_icmp6_echo", "json", Out::Json),
+    ] {
+        let mut sim = Sim::new(tag);
+        let s = sim.step_mut(step);
+        let mut recs = s.recs.clone();
+        recs.pop();
+        s.doc = Some(render(out, &recs, true));
+        let (v, b) = judge_one(&sim);
+        assert_eq!(v, FAIL, "{tag}: {b:#?}");
+        // a record under another protocol's name is no better
+        let mut sim = Sim::new(tag);
+        let s = sim.step_mut(step);
+        let mut recs = s.recs.clone();
+        recs[0].proto = Proto::Tcp;
+        s.doc = Some(render(out, &recs, true));
+        assert_eq!(judge_one(&sim).0, FAIL, "{tag}");
+    }
+}
+
+#[test]
+fn a_stand_that_answers_another_way_is_invalid_and_its_errors_are_not_owed() {
+    let is_error =
+        |f: &[u8]| f[6..12] == PEER_MAC && f[20] == 58 && matches!((f[54], f[55]), (1, 4) | (4, 1));
+    let is_reply = |f: &[u8]| {
+        f[6..12] == PEER_MAC && f[12..14] == [0x86, 0xdd] && !matches!(f[54..56], [1, 4] | [4, 1])
+    };
+    for (tag, step) in [
+        ("v04_udp6_payloads", "json"),
+        ("v05_sctp6_init_ack_abort", "list"),
+        ("v06_icmp6_echo", "json"),
+    ] {
+        // The kernels limit the rate of their errors: a step without them is as good.
+        let mut sim = Sim::new(tag);
+        let s = sim.step_mut(step);
+        s.frames.retain(|(_, f)| {
+            f.len() < 56 || !(is_error(f) || (f[6..12] == SCANNER_MAC && f[20] == 58 && f[54] < 5))
+        });
+        let (v, b) = judge_one(&sim);
+        assert_eq!(v, PASS, "{tag}: {b:#?}");
+        // an answer missing, an answer twice, an answer with a wrong sum
+        for how in 0..3 {
+            let mut sim = Sim::new(tag);
+            let s = sim.step_mut(step);
+            let i = find(&s.frames, is_reply);
+            match how {
+                0 => drop(s.frames.remove(i)),
+                1 => {
+                    let (t, f) = s.frames[i].clone();
+                    s.frames.insert(i + 1, (t + 0.0001, f));
+                }
+                _ => {
+                    let last = s.frames[i].1.len() - 1;
+                    s.frames[i].1[last] ^= 1;
+                }
+            }
+            let (v, b) = judge_one(&sim);
+            assert!(
+                has(
+                    &b,
+                    INVALID,
+                    &format!("{step}: the stand answered every probe")
+                ),
+                "{tag} {how}: {v} {b:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_scanner_kernels_errors_are_named_only_when_they_quote_a_reply_of_the_stand() {
+    for (tag, step, key) in [
+        ("v04_udp6_payloads", "json", "port_unreachable_to_udp_reply"),
+        (
+            "v05_sctp6_init_ack_abort",
+            "binary",
+            "parameter_problem_to_sctp_reply",
+        ),
+    ] {
+        let (v, b, run_) = judge_with_notes(&Sim::new(tag));
+        assert_eq!(v, PASS, "{b:#?}");
+        let n = &run_["notes"]["scanner_frames"][step];
+        assert_eq!((&n[key], &n["at_most"][key]), (&json!(8), &json!(8)), "{n}");
+        let mut sim = Sim::new(tag);
+        let s = sim.step_mut(step);
+        let i = find(&s.frames, |f| {
+            f[6..12] == SCANNER_MAC && f.len() > 60 && f[20] == 58
+        });
+        // the quoted destination port is another one
+        s.frames[i].1[54 + 8 + 40 + 3] ^= 1;
+        let (v, b) = judge_one(&sim);
+        assert_eq!(v, FAIL, "{tag}: {b:#?}");
+        assert!(
+            has(
+                &b,
+                FAIL,
+                &format!("{step}: every frame of the scanner MAC is a probe")
+            ),
+            "{b:#?}"
+        );
+    }
 }

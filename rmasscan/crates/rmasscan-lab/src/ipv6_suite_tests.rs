@@ -348,7 +348,7 @@ fn the_suite_writes_what_the_verifier_reads_for_every_case() {
     let m = crate::windows_suite::read_json(s.out.join("manifest.json")).unwrap();
     assert_eq!(
         (m["ipv6"].as_str(), m["lab_id"].as_str()),
-        (Some("linux"), Some(LAB_ID))
+        (Some("linux-protocols"), Some(LAB_ID))
     );
     // the seal of every case is `capture isolation --mode ipv6`, before and after
     let seals: Vec<Vec<String>> = s
@@ -376,7 +376,7 @@ fn every_scanner_runs_the_tables_argv_and_the_oracle_its_two_extras_in_its_own_d
         .collect();
     let want_rm: Vec<&StepSpec> = table.iter().filter(|x| x.who == Who::Rmasscan).collect();
     let want_or: Vec<&StepSpec> = table.iter().filter(|x| x.who == Who::Oracle).collect();
-    assert_eq!((rm.len(), or.len()), (5, 5));
+    assert_eq!((rm.len(), or.len()), (10, 10));
     for (a, st) in rm.iter().zip(&want_rm) {
         assert_eq!(
             &a[..4],
@@ -409,13 +409,19 @@ fn the_responder_listens_on_ipv6_too_and_the_stands_ipv6_is_read_before_every_ca
     let s = setup(&iv::planned_tags());
     run_suite(&s).unwrap();
     let resp = s.fake.responders();
-    assert_eq!(resp.len(), 10, "one responder per step");
-    for a in &resp {
+    // each step's responder is its case's: the TCP listeners, plus UDP or SCTP where the case scans it
+    let cases: Vec<CaseSpec> = iv::planned_tags()
+        .iter()
+        .flat_map(|t| vec![iv::case(t).unwrap(); iv::steps(t).unwrap().len()])
+        .collect();
+    assert_eq!(resp.len(), 20, "one responder per step");
+    assert_eq!(cases.len(), resp.len());
+    for (a, c) in resp.iter().zip(&cases) {
         assert_eq!(
             &a[..4],
             &strings(&[IP, "netns", "exec", "wl-peer-41-42"])[..]
         );
-        let mut want = iv::responder_args();
+        let mut want = iv::case_responder_args(c);
         want.push("--ready".into());
         assert_eq!(&a[7..a.len() - 1], &want[..]);
         assert_eq!(
@@ -537,6 +543,8 @@ fn every_target_must_be_in_the_stands_prefixes() {
         "fd00:198:18::/64",
         "198.18.0.2-198.18.0.5,[fd00:198:18::2]-[fd00:198:18::5]",
         "02-aa-00-00-00-02",
+        "-pU:53,161,500-502",
+        "-pI:0",
     ] {
         assert!(ipv6_outside_the_lab(&strings(&[ok])).is_empty(), "{ok}");
     }
@@ -546,6 +554,10 @@ fn every_target_must_be_in_the_stands_prefixes() {
         "fd00:198:18::/48",
         "fe80::1",
         "fd00::zz",
+        "U:53",
+        "-pU:53::1",
+        "-pfe80::1",
+        "-pX:53",
     ] {
         assert_eq!(ipv6_outside_the_lab(&strings(&[bad])).len(), 1, "{bad}");
     }

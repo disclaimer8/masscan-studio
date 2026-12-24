@@ -1430,3 +1430,30 @@ fn every_text_format_carries_the_non_tcp_ipv6_records() {
         assert!(out.matches("2001:db8:9::1").count() >= 4, "{flag}: {out}");
     }
 }
+
+/// `--banners` одного хоста IPv6 по TCP и UDP сразу: баннер UDP идёт за своей записью, баннеры TCP от своего соединения,
+/// и `--readscan` читает обе записи баннеров из `-oB`.
+#[test]
+fn live_fake_ipv6_tcp_and_udp_banners_in_one_scan() {
+    let ip = "2001:db8:9::1";
+    let mut b = FakeBackend::new();
+    b.http6 = Some(b"HTTP/1.0 200 OK\r\nServer: gws\r\n\r\n".to_vec());
+    b.open6 = vec![(v6(ip), 9999)];
+    let file = std::env::temp_dir().join(format!("rmasscan-banner6-{}.bin", std::process::id()));
+    let path = file.to_str().unwrap();
+    let scan = [ip, "-p80,U:9999", "--banners", "--wait", "20", "-oB", path];
+    let (r, _, log) = cli(&b, &scan);
+    r.unwrap();
+    assert!(log.contains("sent 2, replies 2, open 2"), "{log}");
+    let (r, list, _) = cli(&b, &["--readscan", path, "-oL", "-"]);
+    let _ = std::fs::remove_file(&file);
+    r.unwrap();
+    for line in [
+        format!("open tcp 80 {ip} {UNIX_TIME}"),
+        format!("open udp 9999 {ip} {UNIX_TIME}"),
+        format!("banner tcp 80 {ip} {UNIX_TIME} http.server gws"),
+        format!("banner udp 9999 {ip} {UNIX_TIME} unknown pong"),
+    ] {
+        assert!(list.lines().any(|l| l == line), "{line}: {list}");
+    }
+}

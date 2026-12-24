@@ -20,7 +20,9 @@ use rmasscan_core::probe::{AdapterBinding, NicBinding, ReadyPlan};
 use rmasscan_core::receive::{PortStatus, Reply, ReplyIpv6, udp_payload};
 use rmasscan_core::targets::{TEMPL_UDP, add_target_string, parse_ports};
 use rmasscan_core::throttle::Clock;
-use rmasscan_engine::fake::{FakeAdapter, ManualClock, port_unreachable_for, reply_to_udp};
+use rmasscan_engine::fake::{
+    FakeAdapter, ManualClock, port_unreachable_for, reply_to_udp, reply_to_udp6,
+};
 use rmasscan_engine::{
     BannerOptions, Engine, EngineHandle, EngineOptions, Event, Outcome, Output, udp_reply_banners,
 };
@@ -261,7 +263,10 @@ fn grouped(outputs: &[Output]) -> Vec<(Reply, Vec<BannerRecord>)> {
 }
 
 fn reply_ip(r: &Reply) -> IpAddr {
-    IpAddr::V4(Ipv4Addr::from(r.remote_ip))
+    match r.ip6 {
+        Some(a) => IpAddr::V6(Ipv6Addr::from(a.remote)),
+        None => IpAddr::V4(Ipv4Addr::from(r.remote_ip)),
+    }
 }
 
 /// Каждый баннер принадлежит записи перед ним: тот же адрес, порт и TTL, протокол 17, время 0 (его ставит
@@ -503,8 +508,7 @@ fn eth_ipv6_udp(src: u128, sport: u16, dst: u128, dport: u16, hlim: u8, payload:
 }
 
 /// Баннер UDP поверх IPv6: cookie это `syn_cookie_ipv6` по индексу `Templ_UDP + порт` (справка B10), адрес IPv6, TTL
-/// это hop limit ответа. Скан UDP поверх IPv6 пока отказывает до первого кадра (R3 этапа IPv6, `parse_reply`
-/// такой ответ не принимает), поэтому путь проверяется на построителе баннеров движка напрямую.
+/// это hop limit ответа. Построитель баннеров движка напрямую; сквозной скан это [`udp_scan_ipv6_banners_match_ipv4`].
 #[test]
 fn udp_banner_ipv6() {
     let them: u128 = u128::from(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 5));
@@ -571,6 +575,97 @@ fn udp_banner_ipv6() {
         )
         .is_empty()
     );
+}
+
+/// Скан UDP с `--banners` по IPv6 против той же службы по IPv4: у каждого порта с парсером, у порта без парсера и без
+/// зонда те же приложения и тексты в том же порядке, за своей записью статуса. Идентификаторы служба копирует из зонда,
+/// поэтому парсеры DNS, NBNS, SNMP, ISAKMP, CoAP и memcached сверяют их с cookie IPv6. Сырые баннеры сравниваются по
+/// длине: в них лежит сам cookie, он у семейств разный.
+#[test]
+fn udp_scan_ipv6_banners_match_ipv4() {
+    let ports = [53, 123, 137, 161, 500, 5683, 9999, 11211, 16464];
+    let list: Vec<String> = ports.iter().map(|p| format!("U:{p}")).collect();
+    let list = list.join(",");
+    let service = |port: u16, probe: &[u8]| {
+        echo_reply(port, probe).unwrap_or_else(|| (0x1c..0x80).collect::<Vec<u8>>())
+    };
+    type Shape = (u16, u16, usize, Option<Vec<u8>>);
+    let shape = |outputs: &[Output], hosts: usize| -> Vec<Shape> {
+        let groups = grouped(outputs);
+        assert_eq!(groups.len(), hosts * ports.len());
+        ports
+            .iter()
+            .flat_map(|port| {
+                let mut same: Vec<Vec<Shape>> = groups
+                    .iter()
+                    .filter(|(r, _)| r.remote_port == *port)
+                    .map(|(r, banners)| {
+                        banners
+                            .iter()
+                            .map(|b| {
+                                assert_banner_of(r, b);
+                                let text = (b.app != app_id::NONE).then(|| b.payload.clone());
+                                (*port, b.app, b.payload.len(), text)
+                            })
+                            .collect()
+                    })
+                    .collect();
+                assert_eq!(same.len(), hosts);
+                same.dedup();
+                assert_eq!(
+                    same.len(),
+                    1,
+                    "port {port}: every host gives the same banners"
+                );
+                same
+            })
+            .flatten()
+            .collect()
+    };
+    for rawudp in [false, true] {
+        let (v4, _, _) = run_outputs(
+            &plan(&list),
+            move |f| {
+                let body = service(dport(f), probe_payload(f));
+                vec![reply_to_udp(f, &body).unwrap()]
+            },
+            with_banners(rawudp),
+        );
+        let (v6, _, outcome) = run_outputs(
+            &plan6(&list),
+            move |f| {
+                let port = u16::from_be_bytes([f[56], f[57]]);
+                vec![reply_to_udp6(f, &service(port, &f[62..])).unwrap()]
+            },
+            with_banners(rawudp),
+        );
+        assert_eq!(outcome.reason, rmasscan_engine::Reason::Completed);
+        let want = shape(&v4, 8);
+        assert!(
+            [53, 137, 161, 500, 5683, 11211]
+                .iter()
+                .all(|p| want.iter().any(|s| s.0 == *p && s.3.is_some())),
+            "{want:?}"
+        );
+        assert_eq!(shape(&v6, 4), want, "rawudp {rawudp}");
+    }
+}
+
+/// Датаграмма DNS с чужим id по IPv6: запись `open` остаётся, баннера нет, как по IPv4
+/// ([`wrong_cookie_dns_gives_status_without_banner`]).
+#[test]
+fn wrong_cookie_dns_over_ipv6_gives_status_without_banner() {
+    let (outputs, _, _) = run_outputs(
+        &plan6("U:53"),
+        |f| {
+            let id = [f[62] ^ 1, f[63]];
+            vec![reply_to_udp6(f, &dns_chaos(id, b"9.18.24")).unwrap()]
+        },
+        with_banners(false),
+    );
+    let groups = grouped(&outputs);
+    assert_eq!(groups.len(), 4);
+    assert!(groups.iter().all(|(r, b)| b.is_empty() && r.ip6.is_some()));
 }
 
 /// Таблица нагрузок со встроенными записями, где порты 53, 137, 161, 500, 5683 и 11211 заменены нагрузкой файла

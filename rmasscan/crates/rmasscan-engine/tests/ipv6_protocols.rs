@@ -4,50 +4,13 @@
 mod common;
 
 use common::*;
-use rmasscan_core::config::{Operation, ScanConfig, validate};
-use rmasscan_core::massip::MassIp;
 use rmasscan_core::ndp::encode_neighbor_solicitation;
-use rmasscan_core::packet::LinkType;
-use rmasscan_core::probe::{AdapterBinding, NicBinding, ReadyPlan};
+use rmasscan_core::probe::ReadyPlan;
 use rmasscan_core::receive::{PortStatus, Reply, ReplyIpv6};
-use rmasscan_core::targets::parse_ports;
 use rmasscan_engine::fake::{
     FakeAdapter, ManualClock, reply_to_echo6, reply_to_sctp6, reply_to_udp6,
 };
 use rmasscan_engine::{Outcome, Reason};
-
-const NET: u128 = 0x2001_0db8_0009_0000_0000_0000_0000_0000;
-const ME: u128 = 0x2001_0db8_0001_0000_0000_0000_0000_0005;
-
-/// План CLI `ports` на четыре адреса `2001:db8:9::/126` с одним портом источника.
-fn plan6(ports: &str) -> ReadyPlan {
-    let mut m = MassIp::new();
-    m.add_target_string("2001:db8:9::/126").unwrap();
-    parse_ports(m.ports_mut(), ports).unwrap();
-    let cfg = ScanConfig {
-        targets: m,
-        seed: SEED,
-        max_rate: 100_000.0,
-        wait_secs: 1,
-        ..ScanConfig::default()
-    };
-    ReadyPlan::new_cli(
-        validate(&cfg, Operation::Scan).unwrap(),
-        vec![NicBinding {
-            source_ipv6: Some(ME),
-            next_hop_mac_ipv6: Some([0x02, 0xaa, 0, 0, 0, 6]),
-            ..NicBinding::from(AdapterBinding {
-                interface_id: "fake0".into(),
-                link_type: LinkType::Ethernet,
-                source_ipv4: 0,
-                source_mac: [0, 0x11, 0x22, 0x33, 0x44, 0x55],
-                next_hop_mac: [0; 6],
-                source_ports: (40000, 40000),
-            })
-        }],
-    )
-    .unwrap()
-}
 
 /// Скан плана с ответчиком: ответы по адресу и порту, кадры зондов и итог.
 fn run(
@@ -82,8 +45,8 @@ fn reply(host: u8, status: PortStatus, ip_proto: u8, port: u16, local_port: u16)
         ip_proto,
         mac: None,
         ip6: Some(ReplyIpv6 {
-            remote: NET + u128::from(host),
-            local: ME,
+            remote: NET6 + u128::from(host),
+            local: IP6_ME,
         }),
     }
 }
@@ -150,7 +113,9 @@ fn echo6_scan_reports_hosts_and_still_answers_neighbor_solicitations() {
         };
         if last_octet(f) == 0 {
             let router = 0xfe80_0000_0000_0000_0000_0000_0000_0001;
-            out.push(encode_neighbor_solicitation([0x02, 0xaa, 0, 0, 0, 6], router, ME).to_vec());
+            out.push(
+                encode_neighbor_solicitation([0x02, 0xaa, 0, 0, 0, 6], router, IP6_ME).to_vec(),
+            );
         }
         out
     });
@@ -159,7 +124,7 @@ fn echo6_scan_reports_hosts_and_still_answers_neighbor_solicitations() {
     assert_eq!(other.len(), 1);
     assert_eq!(
         (other[0][54], &other[0][62..78]),
-        (136, &ME.to_be_bytes()[..])
+        (136, &IP6_ME.to_be_bytes()[..])
     );
     assert_eq!(replies, [0, 1].map(|h| reply(h, PortStatus::Open, 1, 0, 0)));
     assert_eq!(outcome.progress.duplicates, 2);

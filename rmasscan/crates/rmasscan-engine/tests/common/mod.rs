@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use rmasscan_core::config::{Operation, ScanConfig, validate};
 use rmasscan_core::massip::MassIp;
 use rmasscan_core::packet::LinkType;
-use rmasscan_core::probe::{AdapterBinding, ProbeCursor, ReadyPlan};
+use rmasscan_core::probe::{AdapterBinding, NicBinding, ProbeCursor, ReadyPlan};
 use rmasscan_core::targets::{add_target_string, parse_ports};
 use rmasscan_core::throttle::Clock;
 use rmasscan_engine::fake::{FakeAdapter, ManualClock, reply_to_syn};
@@ -45,6 +45,41 @@ pub fn plan_with(targets: &str, rate: f64, wait_secs: u32) -> ReadyPlan {
             next_hop_mac: [0x66, 0x55, 0x44, 0x33, 0x22, 0x11],
             source_ports: (40000, 40015),
         },
+    )
+    .unwrap()
+}
+
+/// Сеть целей и адрес источника [`plan6`].
+pub const NET6: u128 = 0x2001_0db8_0009_0000_0000_0000_0000_0000;
+pub const IP6_ME: u128 = 0x2001_0db8_0001_0000_0000_0000_0000_0005;
+
+/// План CLI `ports` на четыре адреса `2001:db8:9::/126` с одним портом источника. Окно `--wait` в 20 с
+/// виртуальных: часы двигает опрос приёма, и короткое окно кончается, пока снятый с CPU поток TX не дошёл до ответов.
+pub fn plan6(ports: &str) -> ReadyPlan {
+    let mut m = MassIp::new();
+    m.add_target_string("2001:db8:9::/126").unwrap();
+    parse_ports(m.ports_mut(), ports).unwrap();
+    let cfg = ScanConfig {
+        targets: m,
+        seed: SEED,
+        max_rate: 100_000.0,
+        wait_secs: 20,
+        ..ScanConfig::default()
+    };
+    ReadyPlan::new_cli(
+        validate(&cfg, Operation::Scan).unwrap(),
+        vec![NicBinding {
+            source_ipv6: Some(IP6_ME),
+            next_hop_mac_ipv6: Some([0x02, 0xaa, 0, 0, 0, 6]),
+            ..NicBinding::from(AdapterBinding {
+                interface_id: "fake0".into(),
+                link_type: LinkType::Ethernet,
+                source_ipv4: 0,
+                source_mac: [0, 0x11, 0x22, 0x33, 0x44, 0x55],
+                next_hop_mac: [0; 6],
+                source_ports: (40000, 40000),
+            })
+        }],
     )
     .unwrap()
 }

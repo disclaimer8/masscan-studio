@@ -571,13 +571,13 @@ fn in_sorted_ranges6(list: &crate::ranges6::Range6List, value: u128) -> bool {
 }
 
 /// Ответы поверх IPv6 (`receive_thread`, main.c:830-1065 с `preprocess_frame`, proto-preprocess.c:215-312): SYN-ACK и
-/// RST TCP, UDP ([`parse_udp6_reply`]).
+/// RST TCP, UDP ([`parse_udp6_reply`]), INIT ACK и ABORT SCTP ([`parse_sctp6_reply`]).
 ///
 /// Порядок и правила TCP как у [`parse_ipv4_tcp`], с отличиями IPv6:
 /// - заголовок 40 байт, версия 6, `payload_length` обязан поместиться (:227-228) и обрезает кадр (:229-230,
 ///   Ethernet-трейлер отбрасывается); IPv6 не имеет суммы заголовка;
 /// - цепочка расширений: Next Header 0 (Hop-by-Hop) пропускается и читается заново
-///   (:285-309; длина по RFC 8200, не по :306, см. ниже); TCP (6) и UDP (17) разбираются; остальное (Fragment 44,
+///   (:285-309; длина по RFC 8200, не по :306, см. ниже); TCP (6), UDP (17) и SCTP (132) разбираются; остальное (Fragment 44,
 ///   Routing 43, ...) это `None`, в C `return 0` (:292-296);
 /// - адрес назначения сверяется с `source_ipv6` адаптера `nic[0]` целиком (`is_my_ip`, stack-src.c:13-14); без
 ///   `source_ipv6` ни один кадр не свой;
@@ -603,6 +603,7 @@ fn parse_ipv6(
     match next {
         PROTO_TCP => parse_ipv6_segment(seg, addrs, plan, policy),
         PROTO_UDP => parse_udp6_reply(seg, addrs, plan, policy),
+        PROTO_SCTP => parse_sctp6_reply(seg, addrs, plan, policy),
         _ => Ok(None),
     }
 }
@@ -774,6 +775,47 @@ fn parse_udp6_reply(
         0,
         hop_limit,
         PROTO_UDP,
+    )))
+}
+
+/// INIT ACK и ABORT поверх IPv6 (`handle_sctp`, proto-sctp.c:134-179; ветка main.c:925-931 общая с IPv4). Правило то
+/// же, что у [`parse_sctp_reply`]: verification tag это cookie нашего INIT ([`syn_cookie_ipv6`]), CRC-32C верен.
+fn parse_sctp6_reply(
+    seg: &[u8],
+    (ip_them, ip_me, hop_limit): (u128, u128, u8),
+    plan: &ReadyPlan,
+    policy: ChecksumPolicy,
+) -> Result<Option<Reply>, ParseError> {
+    let hdr = seg
+        .first_chunk::<12>()
+        .ok_or(ParseError::Truncated("sctp header"))?;
+    let port_them = u16::from_be_bytes([hdr[0], hdr[1]]);
+    let port_me = u16::from_be_bytes([hdr[2], hdr[3]]);
+    let index = TEMPL_SCTP + u32::from(port_them);
+    if !is_our_reply6(plan, (ip_them, index), ip_me) || !is_my_port(plan, port_me) {
+        return Ok(None);
+    }
+    let seed = plan.effective().seed();
+    let cookie = syn_cookie_ipv6(ip_them, index, ip_me, u32::from(port_me), seed) as u32;
+    if be32_at(seg, 4) != Some(cookie) {
+        return Ok(None);
+    }
+    // proto-sctp.c:155-156: `offset + 16 > length` (заголовок чанка 4 байта).
+    let status = match seg.get(12).filter(|_| seg.len() >= 16) {
+        Some(2) => PortStatus::Open,   // INIT ACK
+        Some(6) => PortStatus::Closed, // ABORT
+        _ => return Ok(None),
+    };
+    if policy == ChecksumPolicy::Verify && be32_at(seg, 8) != Some(sctp_crc32c(seg)) {
+        return Err(ParseError::BadSctpChecksum);
+    }
+    Ok(Some(ipv6_reply(
+        (ip_them, port_them),
+        (ip_me, port_me),
+        status,
+        0,
+        hop_limit,
+        PROTO_SCTP,
     )))
 }
 
@@ -1630,6 +1672,55 @@ mod tests_ipv6 {
         assert_eq!(
             parse_reply(&packet(THEM, ME, 17, &good), LinkType::Raw, &tcp),
             Ok(None)
+        );
+    }
+
+    /// `handle_sctp` настоящего C на INIT ACK и ABORT с cookie в verification tag сообщает `open` и `closed`, протокол
+    /// 132 (харнес `ipv6_c_vectors`).
+    #[test]
+    fn receive_v6_sctp_reply_needs_the_cookie_and_the_crc() {
+        let plan = plan_ports("S:9");
+        let rx = |p: &[u8]| parse_reply(p, LinkType::Raw, &plan);
+        let tag = syn_cookie_ipv6(THEM, TEMPL_SCTP + 9, ME, 40000, SEED) as u32;
+        let seg = |sport: u16, tag: u32, chunk: &[u8]| {
+            let mut s = [sport.to_be_bytes(), 40000u16.to_be_bytes()].concat();
+            s.extend(tag.to_be_bytes());
+            s.extend([0; 4]);
+            s.extend(chunk);
+            let crc = sctp_crc32c(&s);
+            s[8..12].copy_from_slice(&crc.to_be_bytes());
+            s
+        };
+        for (chunk, status) in [(2u8, PortStatus::Open), (6, PortStatus::Closed)] {
+            let good = seg(9, tag, &[chunk, 0, 0, 4]);
+            let r = rx(&packet(THEM, ME, 132, &good)).unwrap().unwrap();
+            assert_eq!(
+                (r.status, r.ip_proto, r.remote_port, r.local_port, r.ttl),
+                (status, 132, 9, 40000, 59)
+            );
+            assert_eq!(r.ip6.map(|a| (a.remote, a.local)), Some((THEM, ME)));
+            let mut bad = good.clone();
+            bad[8] ^= 1;
+            assert_eq!(
+                rx(&packet(THEM, ME, 132, &bad)),
+                Err(ParseError::BadSctpChecksum)
+            );
+        }
+        // Чужой tag, порт и адрес вне набора, другой чанк, короткий чанк.
+        let ack = [2u8, 0, 0, 4];
+        for (src, dst, s) in [
+            (THEM, ME, seg(9, tag ^ 1, &ack)),
+            (THEM, ME, seg(10, tag, &ack)),
+            (THEM + 0x1_0000, ME, seg(9, tag, &ack)),
+            (THEM, ME + 1, seg(9, tag, &ack)),
+            (THEM, ME, seg(9, tag, &[1, 0, 0, 4])),
+            (THEM, ME, seg(9, tag, &ack[..3])),
+        ] {
+            assert_eq!(rx(&packet(src, dst, 132, &s)), Ok(None));
+        }
+        assert_eq!(
+            rx(&packet(THEM, ME, 132, &[0; 11])),
+            Err(ParseError::Truncated("sctp header"))
         );
     }
 

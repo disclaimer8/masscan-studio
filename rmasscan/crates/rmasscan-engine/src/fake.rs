@@ -638,6 +638,19 @@ pub fn reply_to_udp6(probe: &[u8], payload: &[u8]) -> Option<Vec<u8>> {
     Some(reply_frame6(probe, 17, &u))
 }
 
+/// [`reply_to_sctp`] для зонда INIT поверх IPv6: чанк `chunk_type` (2 INIT ACK, 6 ABORT), verification tag это
+/// `initiate_tag` зонда. `None`, если вход не Ethernet/IPv6/SCTP с чанком INIT.
+pub fn reply_to_sctp6(probe: &[u8], chunk_type: u8) -> Option<Vec<u8>> {
+    let sctp = probe_segment6(probe, 132, 32)?;
+    let mut s = [&sctp[2..4], &sctp[..2], &sctp[16..20], &[0; 4]].concat();
+    let body = if chunk_type == 2 { 16 } else { 0 };
+    s.extend_from_slice(&[chunk_type, 0, 0, 4 + body]);
+    s.resize(s.len() + usize::from(body), 0);
+    let crc = rmasscan_core::checksum::sctp_crc32c(&s);
+    s[8..12].copy_from_slice(&crc.to_be_bytes());
+    Some(reply_frame6(probe, 132, &s))
+}
+
 /// Строит Echo Reply (type 0, Ethernet/IPv4/ICMP, верные суммы) на наш Echo Request: адреса и MAC меняются
 /// местами, `[id|seq]` и паттерн копируются (как делает настоящий хост). `id_seq_xor` портит cookie
 /// (0 оставляет верный). `None`, если вход не Ethernet/IPv4/ICMP Echo Request.

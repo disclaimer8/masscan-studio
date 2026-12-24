@@ -10,7 +10,7 @@ use rmasscan_core::packet::LinkType;
 use rmasscan_core::probe::{AdapterBinding, NicBinding, ReadyPlan};
 use rmasscan_core::receive::{PortStatus, Reply, ReplyIpv6};
 use rmasscan_core::targets::parse_ports;
-use rmasscan_engine::fake::{FakeAdapter, ManualClock, reply_to_udp6};
+use rmasscan_engine::fake::{FakeAdapter, ManualClock, reply_to_sctp6, reply_to_udp6};
 use rmasscan_engine::{Outcome, Reason};
 
 const NET: u128 = 0x2001_0db8_0009_0000_0000_0000_0000_0000;
@@ -102,4 +102,31 @@ fn udp6_scan_reports_open_once_per_answering_target() {
         .collect();
     assert_eq!(replies, want);
     assert_eq!(outcome.progress.duplicates, 6);
+}
+
+/// SCTP: INIT ACK это `open`, ABORT `closed`; ответ с чужим verification tag и молчание записи не дают.
+#[test]
+fn sctp6_scan_reports_init_ack_open_and_abort_closed() {
+    let p = plan6("S:9");
+    let (replies, frames, _) = run(&p, |f| {
+        let mut f = f.to_vec();
+        let chunk = match last_octet(&f) {
+            0 => 2,
+            1 => 6,
+            2 => {
+                f[70] ^= 1; // initiate_tag не наш
+                2
+            }
+            _ => return vec![],
+        };
+        reply_to_sctp6(&f, chunk).into_iter().collect()
+    });
+    assert_eq!(frames, reference_frames(&p, 4));
+    assert_eq!(
+        replies,
+        [
+            reply(0, PortStatus::Open, 132, 9, 40000),
+            reply(1, PortStatus::Closed, 132, 9, 40000),
+        ]
+    );
 }

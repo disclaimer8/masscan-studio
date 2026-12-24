@@ -768,6 +768,55 @@ impl Udp6Template {
     }
 }
 
+/// Шаблон SCTP INIT поверх IPv6 (`tmpl->ipv6` у `Proto_SCTP`): 86 байт Ethernet. Hop limit и теги как у
+/// [`Udp6Template`].
+#[derive(Clone, Debug)]
+pub struct Sctp6Template {
+    packet: Vec<u8>,
+    offset_ip: usize,
+    offset_sctp: usize,
+}
+
+impl Sctp6Template {
+    /// `_template_init_ipv6` поверх шаблона SCTP (templ-pkt.c:1110-1202): Next Header 132.
+    pub fn new(source_mac: [u8; 6], router_mac_ipv6: [u8; 6], link: LinkType, ttl: u8) -> Self {
+        let (packet, offset_ip, offset_sctp) = ipv6_template(
+            source_mac,
+            router_mac_ipv6,
+            link,
+            132,
+            ttl,
+            &DEFAULT_SCTP_INIT_TEMPLATE[34..],
+        );
+        Self {
+            packet,
+            offset_ip,
+            offset_sctp,
+        }
+    }
+
+    /// `template_set_target_ipv6`, ветка `Proto_SCTP`, templ-pkt.c:821-838: порты, `initiate_tag = seqno`, CRC-32C
+    /// сегмента. Псевдозаголовка у SCTP нет, поэтому сегмент тот же, что по IPv4.
+    pub fn build_init(
+        &self,
+        (ip_them, port_them): (u128, u16),
+        (ip_me, port_me): (u128, u16),
+        seqno: u32,
+        out: &mut Vec<u8>,
+    ) {
+        out.clear();
+        out.extend_from_slice(&self.packet);
+        write_ipv6_header(out, self.offset_ip, ip_me, ip_them);
+        let o = self.offset_sctp;
+        let sctp = header::<20>(out, o);
+        sctp[0..2].copy_from_slice(&port_me.to_be_bytes());
+        sctp[2..4].copy_from_slice(&port_them.to_be_bytes());
+        sctp[16..20].copy_from_slice(&seqno.to_be_bytes());
+        let crc = sctp_crc32c(&out[o..]);
+        header::<12>(out, o)[8..12].copy_from_slice(&crc.to_be_bytes());
+    }
+}
+
 /// `default_sctp_template`, templ-pkt.c:76-102: Ethernet 14 + IP 20 (`ip_len = 52`, TTL 255, proto 132) + общий
 /// заголовок SCTP 12 (порты и vtag 0) + чанк INIT 20 (`01 00 00 14`, initiate_tag, a_rwnd `0x00008000`, исходящих
 /// потоков 10, входящих 2048, initial TSN `0x461adf3d`), всего 66 байт. Сумма и initiate_tag шаблона (`58e45d36`,
@@ -1635,6 +1684,28 @@ mod tests {
             let f = build(LinkType::Ethernet, 255, port_me);
             assert_ne!(&f[60..62], &[0, 0], "port_me {port_me}");
         }
+    }
+
+    /// Шаблон SCTP INIT поверх IPv6: `--ttl` становится hop limit, Null и Raw это тот же кадр без Ethernet.
+    #[test]
+    fn sctp6_ttl_and_links() {
+        use crate::ipv6_c_vectors::{ME, ROUTER_MAC, SOURCE_MAC, THEM};
+        let build = |link| {
+            let mut f = Vec::new();
+            Sctp6Template::new(SOURCE_MAC, ROUTER_MAC, link, 64).build_init(
+                (THEM, 9),
+                (ME, 40000),
+                7,
+                &mut f,
+            );
+            f
+        };
+        let eth = build(LinkType::Ethernet);
+        assert_eq!((eth.len(), eth[20], eth[21]), (86, 132, 64));
+        let null = build(LinkType::Null);
+        assert_eq!(&null[..4], &AF_INET6.to_ne_bytes());
+        assert_eq!(&null[4..], &eth[14..]);
+        assert_eq!(build(LinkType::Raw), eth[14..]);
     }
 
     // --- SCTP INIT (templ-pkt.c:76-102, :1048-1064, proto-sctp.c:9-131) ---

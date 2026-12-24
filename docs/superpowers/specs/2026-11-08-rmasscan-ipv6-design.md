@@ -273,6 +273,7 @@ masscan», блок «IPv6») и в §9. Расхождения со списк�
   отклонения набора: `ndp-ns-not-rs`, `oracle-source-given`, `ipv6-ttl-not-compared`, `families-one-interface`.
 - **П15 (скан не TCP по IPv6; П1 снят частично).** UDP (`U:`) идёт и по IPv6: кадр и cookie как у C (`templ-pkt.c:805–820`,
   `main.c:352–355`), сумма 0 уходит как `0xFFFF`, а входящая датаграмма с нулевой суммой отбрасывается (RFC 8200 §8.1; C
-  шлёт и принимает 0). ICMPv6 Port Unreachable (тип 1, код 4) записи `closed` не даёт, как у C (`proto-icmp.c:157`). Порты
-  `S:`, `I:`, `O:` и `--arp` по-прежнему отказывают. Живой прогон NOT RUN.
+  шлёт и принимает 0). ICMPv6 Port Unreachable (тип 1, код 4) записи `closed` не даёт, как у C (`proto-icmp.c:157`). SCTP
+  INIT (`S:`) тоже идёт: `initiate_tag` это cookie, CRC-32C без псевдозаголовка (`:821–838`), INIT ACK открыт, ABORT
+  закрыт. Порты `I:`, `O:` и `--arp` по-прежнему отказывают. Живой прогон NOT RUN.
 - **П16 (`--ttl`; П2 снят).** `--ttl` задаёт hop limit всех кадров IPv6; C его там не меняет.

@@ -24,8 +24,8 @@ use crate::config::{EffectiveConfig, Operation};
 use crate::cookie::{syn_cookie_ipv4, syn_cookie_ipv6};
 pub use crate::massip::TargetIp;
 use crate::packet::{
-    ArpTemplate, IcmpEchoTemplate, LinkType, PacketModifiers, SctpTemplate, Tcp6SynTemplate,
-    TcpSynTemplate, Udp6Template, UdpTemplate,
+    ArpTemplate, IcmpEchoTemplate, LinkType, PacketModifiers, Sctp6Template, SctpTemplate,
+    Tcp6SynTemplate, TcpSynTemplate, Udp6Template, UdpTemplate,
 };
 use crate::payloads::PayloadTable;
 use crate::ranges::RangeList;
@@ -34,7 +34,7 @@ use crate::scan::{
     transmit_scan_flow_v46,
 };
 use crate::targets::{
-    PortProto, TEMPL_ARP, TEMPL_ICMP_ECHO, TEMPL_OPROTO_FIRST, TEMPL_OPROTO_LAST, TEMPL_SCTP,
+    PortProto, TEMPL_ARP, TEMPL_ICMP_ECHO, TEMPL_OPROTO_FIRST, TEMPL_OPROTO_LAST,
 };
 
 /// Раунды BlackRock, которые принимает runtime v1 (masscan по умолчанию).
@@ -93,7 +93,7 @@ pub enum PlanError {
     /// Цель IPv6 вместе с портом, для которого зонда IPv6 нет ([`first_port_without_ipv6_probe`]). Имя варианта осталось
     /// от этапа, когда поверх IPv6 шёл только TCP. Индекс это наименьший такой порт.
     #[error(
-        "IPv6 targets support only TCP and UDP ports: port index {0} (S:, I: or --arp) cannot be scanned over IPv6"
+        "IPv6 targets support only TCP, UDP and SCTP ports: port index {0} (I: or --arp) cannot be scanned over IPv6"
     )]
     Ipv6PortNotTcp(u32),
     /// IPv6-зонд без адреса источника IPv6 у адаптера (`NicBinding::source_ipv6`): C берёт `src.ipv6`
@@ -228,6 +228,8 @@ struct Builder {
     tmpl6: Tcp6SynTemplate,
     /// Шаблон UDP поверх IPv6 (`U:`), та же таблица нагрузок, что у IPv4.
     udp6: Udp6Template,
+    /// Шаблон SCTP INIT поверх IPv6 (`S:`).
+    sctp6: Sctp6Template,
     /// `src.ipv6` (main.c:188); `None`: IPv6-зонд отказывает ([`PlanError::NoSourceIpv6`]).
     source_ipv6: Option<u128>,
     /// `router_mac_ipv6` задан; иначе IPv6-зонд отказывает ([`PlanError::NoNextHopMacIpv6`]), `tmpl6` нулевой и
@@ -306,6 +308,7 @@ impl Builder {
             tmpl,
             tmpl6: Tcp6SynTemplate::new_with_options(mac, hop6, link, mods),
             udp6: Udp6Template::new(mac, hop6, link, mods.ttl),
+            sctp6: Sctp6Template::new(mac, hop6, link, mods.ttl),
             source_ipv6: nic.source_ipv6,
             has_next_hop_mac_ipv6: nic.next_hop_mac_ipv6.is_some(),
             icmp,
@@ -438,6 +441,10 @@ impl Builder {
                 payloads.get(port_them16),
                 frame,
             ),
+            PortProto::Sctp => {
+                self.sctp6
+                    .build_init((ip_them, port_them16), (ip_me, port_me), seqno, frame)
+            }
             _ => return Err(PlanError::Ipv6PortNotTcp(port_them)),
         }
         p.target = TargetIp::V6(ip_them);
@@ -580,8 +587,8 @@ pub fn is_arp_scan_ports(ports: &RangeList) -> bool {
     ports.is_contains(TEMPL_ARP)
 }
 
-/// Последний индекс порта, для которого есть зонд IPv6 ([`Builder::fill_v6`]): TCP и `U:`.
-const LAST_IPV6_PORT_INDEX: u32 = TEMPL_SCTP - 1;
+/// Последний индекс порта, для которого есть зонд IPv6 ([`Builder::fill_v6`]): TCP, `U:` и `S:`.
+const LAST_IPV6_PORT_INDEX: u32 = TEMPL_ICMP_ECHO - 1;
 
 /// Наименьший индекс порта, который нельзя сканировать поверх IPv6, или `None`, если можно весь список. Общая проверка
 /// плана CLI ([`PlanError::Ipv6PortNotTcp`]) и самой CLI: отказ идёт до первого кадра.
@@ -2433,14 +2440,10 @@ mod tests {
         assert_eq!(&p.frame[..6], &MAPPED);
     }
 
-    /// Порт без зонда IPv6 (`S:`, `I:` и ARP `I:2`) вместе с целью IPv6 это отказ плана CLI до первого кадра.
+    /// Порт без зонда IPv6 (`I:` и ARP `I:2`) вместе с целью IPv6 это отказ плана CLI до первого кадра.
     #[test]
     fn cli_plan_refuses_ports_without_an_ipv6_probe() {
-        for (ports, idx) in [
-            ("S:2905", TEMPL_SCTP + 2905),
-            ("I:0", TEMPL_ICMP_ECHO),
-            ("I:2", TEMPL_ARP),
-        ] {
+        for (ports, idx) in [("80,I:0", TEMPL_ICMP_ECHO), ("I:2", TEMPL_ARP)] {
             let e = eff_v46("2001:db8::1,198.18.0.1", ports);
             assert_eq!(
                 ReadyPlan::new_cli(e, nics(1)).unwrap_err(),
@@ -2448,9 +2451,11 @@ mod tests {
                 "{ports}"
             );
         }
-        // Без целей IPv6 те же порты допустимы, как раньше; TCP и UDP идут и по IPv6.
-        assert!(ReadyPlan::new_cli(eff_v46("198.18.0.1", "80,S:2905"), nics(1)).is_ok());
-        assert!(ReadyPlan::new_cli(eff_v46("2001:db8::1,198.18.0.1", "80,U:53"), nics(1)).is_ok());
+        // Без целей IPv6 те же порты допустимы, как раньше; TCP, UDP и SCTP идут и по IPv6.
+        assert!(ReadyPlan::new_cli(eff_v46("198.18.0.1", "80,I:0"), nics(1)).is_ok());
+        assert!(
+            ReadyPlan::new_cli(eff_v46("2001:db8::1,198.18.0.1", "80,U:53,S:9"), nics(1)).is_ok()
+        );
     }
 
     /// План CLI с адаптером векторов C (`ipv6_c_vectors`): `fill_v6` обязан дать их кадры.
@@ -2481,6 +2486,20 @@ mod tests {
                 (p.port_me, p.port_them, p.port_index),
                 (c::PORT_ME, port, index)
             );
+            assert_eq!(p.frame, unhex(hex), "port {port}");
+        }
+    }
+
+    /// SCTP INIT поверх IPv6: `initiate_tag` это cookie, CRC-32C без псевдозаголовка.
+    #[test]
+    fn sctp6_frames_match_c_bytes() {
+        use crate::ipv6_c_vectors as c;
+        let plan = vector_plan("S:0-65535", "2001:db8::1");
+        assert_eq!(c::C_SCTP6_FRAMES.len(), 3);
+        for &(port, seqno, hex) in c::C_SCTP6_FRAMES {
+            let index = TEMPL_SCTP + u32::from(port);
+            let p = plan.probe_v6(0, 0, c::THEM, index).unwrap();
+            assert_eq!((p.seqno, p.port_them, p.port_index), (seqno, port, index));
             assert_eq!(p.frame, unhex(hex), "port {port}");
         }
     }

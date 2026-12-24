@@ -26,7 +26,9 @@ use rmasscan_core::packet::LinkType;
 use rmasscan_core::probe::{AdapterBinding, NicBinding, TargetIp, for_each_probe_nic};
 use rmasscan_core::throttle::Clock;
 use rmasscan_engine::AdapterPair;
-use rmasscan_engine::fake::{FakeAdapter, ManualClock, reply_to_syn, reply_to_syn6, reply_to_udp6};
+use rmasscan_engine::fake::{
+    FakeAdapter, ManualClock, reply_to_sctp6, reply_to_syn, reply_to_syn6, reply_to_udp6,
+};
 use rmasscan_net::arp_resolve::ArpPolicy;
 use rmasscan_net::{Iface, Interfaces, NetError, Route, RouteTable, RouteV6};
 use scratch::Scratch;
@@ -266,6 +268,11 @@ fn respond(
                 return vec![];
             }
             reply_to_udp6(f, b"pong").into_iter().collect()
+        }
+        Some([0x86, 0xdd]) if f[20] == 132 => {
+            let (ip, port) = syn6_dst(f);
+            let chunk = if open6.contains(&(ip, port)) { 2 } else { 6 };
+            reply_to_sctp6(f, chunk).into_iter().collect()
         }
         // Только SYN: на RST без состояния (Р8) хост не отвечает.
         Some([0x08, 0x00]) if is_syn4(f) => {
@@ -1319,7 +1326,7 @@ fn scan_and_readscan(
     let (r, out, _) = cli(b, &interactive);
     r.unwrap();
     let discovered = sorted(&out);
-    let (r, list, _) = cli(b, &["--readscan", path, "-oL", "-"]);
+    let (r, list, _) = cli(b, &["--readscan", path, "--show", "closed", "-oL", "-"]);
     let _ = std::fs::remove_file(&file);
     r.unwrap();
     let frames = b.opened.lock().unwrap()[1].adapter.sent_frames();
@@ -1352,5 +1359,29 @@ fn live_ipv6_udp_scan_writes_records_that_readscan_reads() {
     assert!(
         log.contains("finished: Completed, sent 2, replies 1, open 1"),
         "{log}"
+    );
+}
+
+/// SCTP INIT поверх IPv6 с `--show closed`: INIT ACK и ABORT дают записи `sctp` в stdout и через `-oB`.
+#[test]
+fn live_ipv6_sctp_scan_writes_open_and_closed_records() {
+    let mut b = FakeBackend::new();
+    b.open6 = vec![(v6("2001:db8:9::1"), 9)];
+    let (frames, out, list, _) = scan_and_readscan(&b, "sctp6", &["-pS:9", "--show", "closed"]);
+    assert_eq!(frames.len(), 2);
+    assert!(frames.iter().all(|f| f[20] == 132 && f.len() == 86));
+    assert_eq!(
+        out,
+        [
+            "Discovered closed port 9/sctp on 2001:db8:9::2",
+            "Discovered open port 9/sctp on 2001:db8:9::1",
+        ]
+    );
+    assert_eq!(
+        list,
+        [
+            format!("closed sctp 9 2001:db8:9::2 {UNIX_TIME}"),
+            format!("open sctp 9 2001:db8:9::1 {UNIX_TIME}"),
+        ]
     );
 }

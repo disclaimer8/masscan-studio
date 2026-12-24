@@ -45,7 +45,9 @@ use rmasscan_core::banner::BannerRecord;
 use rmasscan_core::ndp::NDP_FRAME_LEN;
 use rmasscan_core::packet::LinkType;
 use rmasscan_core::probe::{NicBinding, PlanError, ProbeCursor, ReadyPlan};
-use rmasscan_core::receive::{PortStatus, Reply, arp_reply_for, ndp_reply_for, parse_reply};
+use rmasscan_core::receive::{
+    PortStatus, Reply, arp_reply_for, frame_too_long, ndp_reply_for, parse_reply,
+};
 use rmasscan_core::stack::{SourceRanges, StackOutput, StackStats, TableParams, TcpStack};
 use rmasscan_core::tcp_frame::{TcpFrameBuilder, stateless_rst, tcp_segment};
 use rmasscan_core::throttle::{Clock, SystemClock, Throttler};
@@ -69,8 +71,6 @@ pub const MAX_TX_BATCH: usize = 4096;
 const RX_HEALTH_INTERVAL_MICROS: u64 = 250_000;
 /// 1514 + запас: кадр длиннее отбрасывается RX-слоем сети (MSG_TRUNC), в парсер сверхдлинным не попадает.
 const RX_BUFFER_LEN: usize = 2048;
-/// `main.c:943`: в захват идут кадры не длиннее 1514 байт.
-const PCAP_MAX_FRAME: usize = 1514;
 
 /// Приёмник входящих кадров для `--pcap`: кадр и время приёма в микросекундах
 /// часов engine. Вызывается из RX-потоков, поэтому обязан быть потокобезопасным.
@@ -1454,7 +1454,7 @@ impl RxStack {
 /// Приём.
 ///
 /// # Контракт недоверенного входа
-/// ЛЮБАЯ ошибка [`parse_reply`] (слишком длинный кадр, VLAN, обрезанные
+/// ЛЮБАЯ ошибка [`parse_reply`] (слишком длинный кадр, тег QinQ, обрезанные
 /// заголовки, фрагмент, плохие длины и версии, плохие суммы) означает "кадр
 /// чужой или битый: выбросить и продолжать приём" (C `main.c:773 continue`).
 /// Это враждебный/посторонний ввод, а не отказ скана: он никогда не ведёт к
@@ -1528,7 +1528,7 @@ fn run_rx(
                 // проверки cookie и дедупликации. Фильтр "наш адрес и порт"
                 // принадлежит писателю захвата (`rmasscan-cli::pcap_writer`).
                 if let Some(sink) = &pcap_sink
-                    && frame.len() <= PCAP_MAX_FRAME
+                    && !frame_too_long(frame, link)
                 {
                     sink(frame, clock.now_micros());
                 }

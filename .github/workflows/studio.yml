@@ -2,9 +2,9 @@ name: Studio
 on:
   push:
     branches: [main]
-    paths: ['studio/**', 'rmasscan/**', '.github/workflows/studio.yml']
+    paths: ['studio/**', 'rmasscan/**', 'LICENSE', '.github/workflows/studio.yml']
   pull_request:
-    paths: ['studio/**', 'rmasscan/**', '.github/workflows/studio.yml']
+    paths: ['studio/**', 'rmasscan/**', 'LICENSE', '.github/workflows/studio.yml']
 permissions:
   contents: read
 concurrency:

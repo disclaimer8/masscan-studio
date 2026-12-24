@@ -3,7 +3,7 @@
 //! обнаружения (`route`: route socket `RTM_GET`). `unsafe` только в `sys`, `ifinfo`,
 //! `process` и `route`.
 //!
-//! `abi` и `adapter` переносимы и собираются в тестах на любой ОС (seam-тесты
+//! `abi`, `adapter` и `addr6` переносимы и собираются в тестах на любой ОС (seam-тесты
 //! адаптера идут и на Linux, и на Windows); остальное только на macOS.
 
 #[cfg(target_os = "macos")]
@@ -14,6 +14,7 @@ use crate::{BpfDevice, BpfInventory, NetError};
 
 pub(crate) mod abi;
 pub(crate) mod adapter;
+pub(crate) mod addr6;
 
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]

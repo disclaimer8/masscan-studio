@@ -35,6 +35,10 @@ impl Scratch {
     pub fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
         let p = self.path(name);
         std::fs::write(&p, bytes).expect("scratch file");
+        // Не зависит от umask: при 0002 файл был бы доступен группе на запись, и `--resume` отказал бы.
+        #[cfg(unix)]
+        std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .expect("scratch file mode");
         p
     }
 }

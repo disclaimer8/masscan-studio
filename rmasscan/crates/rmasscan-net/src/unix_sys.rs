@@ -16,6 +16,12 @@ pub(crate) fn last_errno() -> i32 {
         .unwrap_or(libc::EIO)
 }
 
+/// `geteuid()`.
+pub(crate) fn euid() -> u32 {
+    // SAFETY: geteuid() не принимает аргументов и не завершается ошибкой.
+    unsafe { libc::geteuid() }
+}
+
 /// `socket(domain, ty, proto)`: флаги (`SOCK_CLOEXEC`, `SOCK_NONBLOCK`) передаются как есть, своих не добавляется.
 /// `Err` несёт errno; fd при ошибке не создаётся.
 pub(crate) fn socket(domain: c_int, ty: c_int, proto: c_int) -> Result<OwnedFd, i32> {

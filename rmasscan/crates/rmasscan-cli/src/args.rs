@@ -2109,7 +2109,13 @@ impl Cli {
 
     fn resolve_uncached(&self) -> Result<FullConf, String> {
         let mut full = FullConf::default();
-        let mut loader = |p: &Path| std::fs::read_to_string(p).map_err(|e| e.to_string());
+        let mut loader = |p: &Path, resume: bool| {
+            if resume {
+                crate::resume_file::read(p, rmasscan_net::effective_uid())
+            } else {
+                std::fs::read_to_string(p).map_err(|e| e.to_string())
+            }
+        };
         // Сегмент `s` это ключи между `s`-м и `s+1`-м файлом: ключ входит в сегмент, левее которого лежит ровно
         // `s` файлов.
         for seg in 0..=self.markers.len() {
@@ -3407,6 +3413,34 @@ adapter-port = 41234\n# TARGET SELECTION (IP, PORTS, EXCLUDES)\nports = 80\nrang
             .to_config()
             .unwrap();
         assert_eq!(left.max_rate, 250.0);
+    }
+
+    /// Файл `--resume`, в который мог писать другой пользователь, не читается; на `-c` это правило не действует.
+    #[cfg(unix)]
+    #[test]
+    fn resume_refuses_a_file_that_other_users_can_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::scratch::Scratch::new();
+        let file = dir.write("paused.conf", RESUME_FILE.as_bytes());
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o666)).unwrap();
+        let f = file.to_str().unwrap();
+        let e = parse(&["--resume", f]).unwrap().to_config().unwrap_err();
+        assert!(e.contains("other users can write"), "{e}");
+        assert!(parse(&["-c", f]).unwrap().to_config().is_ok());
+        // Тот же файл, названный ключом `resume` внутри файла `-c`.
+        let outer = dir.write("outer.conf", format!("resume = {f}\n").as_bytes());
+        let e = parse(&["-c", outer.to_str().unwrap()])
+            .unwrap()
+            .to_config()
+            .unwrap_err();
+        assert!(e.contains("other users can write"), "{e}");
+        // И файл, который подключает сам файл возобновления.
+        let safe = dir.write("safe.conf", format!("conf = {f}\n").as_bytes());
+        let e = parse(&["--resume", safe.to_str().unwrap()])
+            .unwrap()
+            .to_config()
+            .unwrap_err();
+        assert!(e.contains("other users can write"), "{e}");
     }
 
     /// `--resume` принудительно включает `output-append` (main-conf.c:2926-2928); явные опции вывода правее

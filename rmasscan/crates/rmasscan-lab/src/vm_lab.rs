@@ -1190,7 +1190,11 @@ mod ownership_tests {
                     Err(std::fs::TryLockError::WouldBlock) => {
                         self.lock_was_held.set(self.lock_was_held.get() + 1)
                     }
-                    _ => self.lock_was_free.set(self.lock_was_free.get() + 1),
+                    _ => {
+                        // Unlock, not just close: a child forked by a parallel test may hold a copy.
+                        let _ = f.unlock();
+                        self.lock_was_free.set(self.lock_was_free.get() + 1)
+                    }
                 }
             }
             if self
@@ -2345,7 +2349,11 @@ mod ownership_tests {
             );
         }
         fs::remove_dir_all(p).unwrap();
-        // plan takes no lock.
+        fs::remove_dir_all(locks).unwrap();
+        // plan takes no lock. A fresh lock file: a child that another test spawned meanwhile may
+        // still hold an inherited copy of the lock `down` took on the old one.
+        let locks = temp();
+        fs::write(locks.join("t1.lock"), "").unwrap();
         let h = Fake::default();
         *h.lock_probe.borrow_mut() = Some(locks.clone());
         let p = temp();

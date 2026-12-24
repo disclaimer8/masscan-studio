@@ -94,9 +94,9 @@ jobs:
         id: smoke
         continue-on-error: true
         timeout-minutes: 6
-        run: |
-          & $env:RELEASE_TOOL smoke-windows-package C:\studio-build\extracted
-          if ($LASTEXITCODE -ne 0) { throw 'Simulation smoke failed on this runner' }
+        # As in studio.yml: started from pwsh, the restricted child failed with 0xC0000142 (DLL init).
+        shell: bash
+        run: '"$RELEASE_TOOL" smoke-windows-package "C:\studio-build\extracted"'
       - name: Record the smoke result
         env:
           SMOKE: ${{ steps.smoke.outcome }}

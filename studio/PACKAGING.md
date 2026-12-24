@@ -158,7 +158,10 @@ every kind of private data; supply known private account/host tokens directly
 to `rmasscan-lab privacy-scan` for a separate check before publishing evidence.
 Do not put those token values in recorded command lines or tracked scripts.
 
-A vendor binary can contain its publisher's build path. Keep the strict finding
+A vendor binary can contain its publisher's build path. Pass a reviewed one as
+`--reviewed-file PATH=SHA256=COUNT`: the exact package path, file hash and number of
+matches. The report still lists it, marked `reviewed`, and `free_of_home_paths`
+stays `false`; any other finding fails the command. Keep the strict finding
 visible, verify the binary against the pinned upstream artifact, and record any
 reviewed exception by exact file hash. Do not edit a vendor DLL to remove a debug
 path or describe a package with an exception as having zero home-path matches.
@@ -166,6 +169,20 @@ path or describe a package with an exception as having zero home-path matches.
 After a source-history rewrite, rebuild from the new commit. Historical
 packages retain their original provenance; editing their manifest or renaming
 them cannot establish that they were built from the rewritten commit.
+
+## Windows release package
+
+The `Studio Windows release` workflow builds the unsigned x64 package with the
+release profile in neutral directories, checks its inventory, licence files,
+provenance and home paths, and repeats the inventory and home-path checks on the
+extracted ZIP. The only exception is the DLL extracted in the same run from the
+reviewed SQLite archive. The ZIP, its checksum and the source commit are a CI
+artifact, not a published release.
+
+The workflow also tries the three Simulation smokes with the software renderer from a
+restricted token. Their result is recorded in `evidence/smoke.txt` and does not decide
+the job, because a hosted runner may not provide a usable desktop. UAC, packet delivery
+and publisher signing are outside this workflow.
 
 ## Public macOS distribution
 

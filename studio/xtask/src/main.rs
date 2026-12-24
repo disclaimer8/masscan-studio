@@ -41,10 +41,13 @@ fn text(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8(o.stdout)?.trim().into())
 }
 fn digest(path: &Path) -> Result<String> {
-    Ok(Sha256::digest(fs::read(path)?)
+    Ok(sha256_hex(&fs::read(path)?))
+}
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect())
+        .collect()
 }
 fn main() -> Result<()> {
     let task = std::env::args().nth(1).unwrap_or("build".into());
@@ -97,6 +100,8 @@ fn main() -> Result<()> {
         "probe-windows-token" => windows_acceptance::token_probe()?,
         #[cfg(windows)]
         "verify-windows-elevated-entry" => windows_acceptance::guard_probe(&root)?,
+        #[cfg(windows)]
+        "smoke-windows-package" => windows_acceptance::package_smoke()?,
         #[cfg(windows)]
         "verify-windows-uac" => windows_acceptance::verify_uac(&root)?,
         #[cfg(windows)]
@@ -302,7 +307,7 @@ fn main() -> Result<()> {
             }
             println!("Verified {count} package files: {}", dist.display());
         }
-        _ => return Err("Usage: cargo xtask build [--release] | package [--release] | verify-package DIR | third-party-notices FILE [TARGET] | verify-package-privacy DIR | verify-linux-abi PACKAGE_DIR --max-glibc MAJOR.MINOR[.PATCH] | test | prepare-runner [PATH] | install-runner DIR | probe-authorization PATH (macOS/Linux) | feth-acceptance --out DIR --app APP --lab LAB [--manual] [--dry-run] (macOS) | verify-installed-runner HASH (Windows; install via reviewed install.ps1)".into()),
+        _ => return Err("Usage: cargo xtask build [--release] | package [--release] | verify-package DIR | third-party-notices FILE [TARGET] | verify-package-privacy DIR [--reviewed-file PATH=SHA256=COUNT] | verify-linux-abi PACKAGE_DIR --max-glibc MAJOR.MINOR[.PATCH] | test | prepare-runner [PATH] | install-runner DIR | probe-authorization PATH (macOS/Linux) | feth-acceptance --out DIR --app APP --lab LAB [--manual] [--dry-run] (macOS) | verify-installed-runner HASH (Windows; install via reviewed install.ps1)".into()),
     }
     Ok(())
 }

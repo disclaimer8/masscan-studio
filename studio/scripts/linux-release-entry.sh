@@ -74,7 +74,16 @@ run_logged archive-verification "$tool" verify-package /tmp/studio-roundtrip
 "$scanner" privacy-scan --dir /tmp/studio-roundtrip > /out/evidence/archive-privacy.log
 "$tool" verify-package-privacy /tmp/studio-roundtrip > /out/evidence/archive-home-paths.json
 tar --numeric-owner -tvzf /out/studio-linux-x86_64.tar.gz > /out/evidence/archive-members.log
+# The Debian package holds the same verified files; check the installed layout, not only the input.
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+run_logged deb-build bash scripts/package-deb.sh /out/package "$version" /out
+deb="masscan-studio_${version}_amd64.deb"
+dpkg-deb -x "/out/$deb" /tmp/studio-deb
+run_logged deb-verification "$tool" verify-package /tmp/studio-deb/usr/lib/masscan-studio
+"$scanner" privacy-scan --dir /tmp/studio-deb > /out/evidence/deb-privacy.log
+dpkg-deb --info "/out/$deb" > /out/evidence/deb-control.log
 cd /out
 sha256sum studio-linux-x86_64.tar.gz > studio-linux-x86_64.tar.gz.sha256
+sha256sum "$deb" > "$deb.sha256"
 "$scanner" privacy-scan --dir /out/evidence --forbid /Users/ --forbid /home/ --forbid '\Users\' --forbid '\\Users\\' > /tmp/final-evidence-privacy.log
 cp /tmp/final-evidence-privacy.log /out/evidence/final-evidence-privacy.log

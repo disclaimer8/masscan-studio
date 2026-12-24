@@ -42,6 +42,19 @@ jobs:
             echo "PASS $mode"
           done
           RUNTIME
+      - name: Install, launch and remove the Debian package on clean Ubuntu releases
+        run: |
+          set -o pipefail
+          cd /tmp/studio-linux-release
+          sha256sum -c masscan-studio_*_amd64.deb.sha256
+          deb=$(basename masscan-studio_*_amd64.deb)
+          for image in \
+            ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852 \
+            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd; do
+            docker run --rm --cap-drop NET_RAW -v "$PWD:/release:ro" \
+              -v "$GITHUB_WORKSPACE/studio/scripts/verify-deb.sh:/verify-deb.sh:ro" \
+              "$image" bash /verify-deb.sh "/release/$deb" 2>&1 | tee -a evidence/deb-install.log
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: studio-linux-release-${{ github.event.pull_request.head.sha || github.sha }}
@@ -49,5 +62,7 @@ jobs:
           path: |
             /tmp/studio-linux-release/studio-linux-x86_64.tar.gz
             /tmp/studio-linux-release/studio-linux-x86_64.tar.gz.sha256
+            /tmp/studio-linux-release/masscan-studio_*_amd64.deb
+            /tmp/studio-linux-release/masscan-studio_*_amd64.deb.sha256
             /tmp/studio-linux-release/source-commit.txt
             /tmp/studio-linux-release/evidence/

@@ -374,10 +374,13 @@ const PARITY: &[Entry] = &[
         c_test: "mainconf_selftest",
         main_c_line: 1846,
         c_def: "main-conf.c:3946",
-        status: Partial,
-        rust: &[("src/config.rs", "read_skips_comments_blank_and_punct_lines")],
-        reason: "trim/разбор строк conf покрыт тестами `conf_line_kv`/`read_paused_conf`; \
-                 `masscan_conf_contains` (поиск ключа в файле для Studio-логики C) аналога не имеет.",
+        status: Ported,
+        rust: &[
+            ("src/config.rs", "read_skips_comments_blank_and_punct_lines"),
+            ("cli/src/args.rs", "mainconf_selftest_vectors"),
+        ],
+        reason: "Векторы C: trim значения строки conf и поиск слова --readscan в argv \
+                 (masscan_conf_contains, main.c:1615) разбором argv.",
     },
     Entry {
         c_test: "zeroaccess_selftest",
@@ -943,6 +946,10 @@ const SOURCES: &[(&str, &str)] = &[
     (
         "proto/tests/tcp_golden.rs",
         include_str!("../../rmasscan-proto/tests/tcp_golden.rs"),
+    ),
+    (
+        "cli/src/args.rs",
+        include_str!("../../rmasscan-cli/src/args.rs"),
     ),
     (
         "cli/tests/formats_golden.rs",

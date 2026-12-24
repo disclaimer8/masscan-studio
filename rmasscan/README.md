@@ -1053,8 +1053,8 @@ hops без `RTNH_F_DEAD`) и объекты nexthop `RTA_NH_ID` (включая
 потребителем, `--debug-tcp`, `--debug if`), маршрутизации (Linux multipath/nexthop, macOS scoped
 routes), perf-прохода ядра и проводного VLAN слиты; живые окна баннеров прогнаны на Linux, Windows VM и
 macOS, SMB (4d) доказан живьём кейсом `t13_smb4`, формальный повтор TLS-фазза 90 минут закрыл критерий
-4d, VLAN доказан живым netns-окном. Карта паритета: self-тесты C — 24 ported, 2 partial
-(`mainconf`, `pixie_time`), 1 stage2 (дедупликация), 4 not-ported; все 217 файлов `src/*.c|h` —
+4d, VLAN доказан живым netns-окном. Карта паритета: self-тесты C — 25 ported, 1 partial
+(`pixie_time`), 1 stage2 (дедупликация), 4 not-ported; все 217 файлов `src/*.c|h` —
 133 ported, 20 partial, 40 replaced, 10 dead-in-c, 14 not-ported. Открыто: живые macOS-окна этапов
 управления сканом, протоколов и IPv6 (нужен `sudo` пользователя для стенда `m1`), физические NIC на
 всех ОС, Windows IPv6 (стенд `n2` спроектирован с выключенным IPv6 на лабораторном NIC) и живые окна

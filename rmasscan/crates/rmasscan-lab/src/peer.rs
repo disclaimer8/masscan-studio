@@ -1,236 +1,4 @@
 //! Namespace-bound peer tools for the isolated wire laboratory.
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[cfg(unix)]
-    mod qmp {
-        use super::*;
-        use std::{
-            io::{BufRead, BufReader, Write},
-            os::unix::net::UnixListener,
-            sync::mpsc,
-            thread,
-        };
-
-        /// A one-connection QMP server. `script` gets the received lines one at a time and returns the
-        /// lines to send back for each (None closes the connection). Returns the lines it received.
-        fn serve(
-            tag: &str,
-            greeting: &str,
-            script: impl Fn(usize, &str) -> Option<Vec<String>> + Send + 'static,
-        ) -> (String, thread::JoinHandle<Vec<String>>) {
-            let path = std::env::temp_dir().join(format!("qmp-{tag}-{}.sock", std::process::id()));
-            let _ = std::fs::remove_file(&path);
-            let l = UnixListener::bind(&path).unwrap();
-            let (tx, rx) = mpsc::channel::<()>();
-            let greeting = greeting.to_owned();
-            let h = thread::spawn(move || {
-                tx.send(()).unwrap();
-                let (mut s, _) = l.accept().unwrap();
-                writeln!(s, "{greeting}").unwrap();
-                let mut r = BufReader::new(s.try_clone().unwrap());
-                let mut got = Vec::new();
-                loop {
-                    let mut line = String::new();
-                    if r.read_line(&mut line).unwrap_or(0) == 0 {
-                        break;
-                    }
-                    let line = line.trim().to_owned();
-                    let reply = script(got.len(), &line);
-                    got.push(line);
-                    match reply {
-                        Some(out) => {
-                            for o in out {
-                                writeln!(s, "{o}").unwrap();
-                            }
-                        }
-                        None => break,
-                    }
-                }
-                let _ = std::fs::remove_file(path);
-                got
-            });
-            rx.recv().unwrap();
-            (
-                std::env::temp_dir()
-                    .join(format!("qmp-{tag}-{}.sock", std::process::id()))
-                    .to_string_lossy()
-                    .into_owned(),
-                h,
-            )
-        }
-        const GREETING: &str = r#"{"QMP":{"version":{},"capabilities":[]}}"#;
-
-        #[test]
-        fn set_link_sends_capabilities_then_set_link_on_lab0_only_with_the_requested_state() {
-            for up in [false, true] {
-                let (sock, h) = serve(&format!("ok{up}"), GREETING, |i, _| {
-                    Some(match i {
-                        // an asynchronous event before the reply must be skipped, not mistaken for it
-                        1 => vec![
-                            r#"{"event":"NIC_RX_FILTER_CHANGED"}"#.into(),
-                            r#"{"return":{}}"#.into(),
-                        ],
-                        _ => vec![r#"{"return":{}}"#.into()],
-                    })
-                });
-                let reply = qmp_set_link(&sock, up).unwrap();
-                assert_eq!(reply, json!({"return":{}}));
-                let got = h.join().unwrap();
-                assert_eq!(got.len(), 2, "{got:?}");
-                assert_eq!(
-                    serde_json::from_str::<Value>(&got[0]).unwrap(),
-                    json!({"execute":"qmp_capabilities"})
-                );
-                assert_eq!(
-                    serde_json::from_str::<Value>(&got[1]).unwrap(),
-                    json!({"execute":"set_link","arguments":{"name":"lab0","up":up}})
-                );
-            }
-        }
-
-        #[test]
-        fn a_qmp_error_reply_an_eof_or_a_bad_greeting_is_an_error_never_success() {
-            let (sock, h) = serve("err", GREETING, |i, _| {
-                Some(if i == 0 {
-                    vec![r#"{"return":{}}"#.into()]
-                } else {
-                    vec![r#"{"error":{"class":"DeviceNotFound","desc":"no lab0"}}"#.into()]
-                })
-            });
-            let e = qmp_set_link(&sock, false).unwrap_err();
-            assert!(
-                e.contains("QMP error") && e.contains("DeviceNotFound"),
-                "{e}"
-            );
-            h.join().unwrap();
-
-            let (sock, h) = serve("eof", GREETING, |i, _| {
-                if i == 0 {
-                    Some(vec![r#"{"return":{}}"#.into()])
-                } else {
-                    None
-                }
-            });
-            assert_eq!(qmp_set_link(&sock, true).unwrap_err(), "QMP EOF");
-            h.join().unwrap();
-
-            let (sock, h) = serve("greet", r#"{"hello":1}"#, |_, _| Some(vec![]));
-            assert_eq!(
-                qmp_set_link(&sock, true).unwrap_err(),
-                "invalid QMP greeting"
-            );
-            let _ = h.join();
-
-            assert!(qmp_set_link("/nonexistent/qmp.sock", true).is_err());
-        }
-    }
-    #[test]
-    fn port_ranges_reject_reverse_and_zero() {
-        assert!(parse_ports("90-80").is_err());
-        assert!(parse_ports("0").is_err());
-        assert_eq!(
-            parse_ports("80,443,900-902").unwrap(),
-            vec![80, 443, 900, 901, 902]
-        );
-    }
-    #[test]
-    fn foreign_replies_have_valid_checksums() {
-        let frames = foreign_frames(
-            "02:57:4c:01:02:03",
-            "52:54:00:01:02:03",
-            "198.18.0.1",
-            41000,
-            8080,
-        )
-        .unwrap();
-        assert_eq!(frames.len(), 4);
-        for (_, f) in frames {
-            assert_eq!(checksum(&f[14..34]), 0);
-            let mut p = f[26..34].to_vec();
-            p.extend([0, 6, 0, 20]);
-            p.extend(&f[34..]);
-            assert_eq!(checksum(&p), 0);
-            assert_eq!(&f[18..20], &[0xf0, 0xe1]);
-        }
-    }
-    #[test]
-    fn malformed_syn_is_never_indexed() {
-        for n in 0..100 {
-            assert!(!is_syn(&vec![0; n], &[0; 6]));
-        }
-    }
-    #[test]
-    fn banner_ports_take_the_scenarios_of_198_18_0_2_and_refuse_the_rest() {
-        let b = banner_ports("22,80").unwrap();
-        assert_eq!(
-            b.iter()
-                .map(|(p, s)| (*p, s.port, s.peer))
-                .collect::<Vec<_>>(),
-            [(22, 22, 2), (80, 80, 2)]
-        );
-        // The macOS stand: the scenarios of 80 and 22 on ports a user may bind.
-        let b = banner_ports("8080=80,2222=22").unwrap();
-        assert_eq!(
-            b.iter().map(|(p, s)| (*p, s.port)).collect::<Vec<_>>(),
-            [(8080, 80), (2222, 22)]
-        );
-        assert!(banner_ports("").unwrap().is_empty());
-        for bad in ["8080", "0=80", "80,80", "80,8080=80", "x", "80=x", "70000"] {
-            assert!(banner_ports(bad).is_err(), "{bad}");
-        }
-    }
-    #[test]
-    fn a_banner_socket_answers_each_connection_with_its_scenario() {
-        use std::io::{Read, Write};
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
-        let sc = |p| banner_ports(p).unwrap()[0].1;
-        let (http, ssh) = (sc("80"), sc("22"));
-        let mut socks = Vec::new();
-        let mut addrs = Vec::new();
-        for s in [http, ssh] {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            l.set_nonblocking(true).unwrap();
-            addrs.push(l.local_addr().unwrap());
-            socks.push((l, s));
-        }
-        let stop = Arc::new(AtomicBool::new(false));
-        let st = stop.clone();
-        let errors = ScriptErrors::default();
-        let errs = errors.clone();
-        let h =
-            thread::spawn(move || serve_banners(&socks, &move || st.load(Ordering::SeqCst), &errs));
-        let read_all = |c: &mut TcpStream| {
-            let mut got = Vec::new();
-            c.read_to_end(&mut got).unwrap();
-            got
-        };
-        // HTTP: the server waits for the request, answers it, then closes after the client's FIN.
-        let mut c = TcpStream::connect(addrs[0]).unwrap();
-        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        c.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
-        let mut head = vec![0u8; http.stream().len()];
-        c.read_exact(&mut head).unwrap();
-        assert_eq!(head, http.stream());
-        c.shutdown(std::net::Shutdown::Write).unwrap();
-        assert!(read_all(&mut c).is_empty());
-        // SSH: the server speaks first, reads the client's ident, then closes.
-        let mut c = TcpStream::connect(addrs[1]).unwrap();
-        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        let mut ident = vec![0u8; ssh.stream().len()];
-        c.read_exact(&mut ident).unwrap();
-        assert_eq!(ident, ssh.stream());
-        c.write_all(b"SSH-2.0-OPENSSH_7.9\r\n").unwrap();
-        assert!(read_all(&mut c).is_empty());
-        stop.store(true, Ordering::SeqCst);
-        h.join().unwrap().unwrap();
-        // Both scripts ran to their end: no error recorded (a failed one would be, for the ready file at stop).
-        assert!(errors.lock().unwrap().is_empty());
-    }
-}
 use crate::link;
 use clap::{Parser, Subcommand};
 use rmasscan_engine::{Rx, SendStatus};
@@ -960,5 +728,238 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             }
             Ok(if seen { 0 } else { 3 })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    mod qmp {
+        use super::*;
+        use std::{
+            io::{BufRead, BufReader, Write},
+            os::unix::net::UnixListener,
+            sync::mpsc,
+            thread,
+        };
+
+        /// A one-connection QMP server. `script` gets the received lines one at a time and returns the
+        /// lines to send back for each (None closes the connection). Returns the lines it received.
+        fn serve(
+            tag: &str,
+            greeting: &str,
+            script: impl Fn(usize, &str) -> Option<Vec<String>> + Send + 'static,
+        ) -> (String, thread::JoinHandle<Vec<String>>) {
+            let path = std::env::temp_dir().join(format!("qmp-{tag}-{}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let l = UnixListener::bind(&path).unwrap();
+            let (tx, rx) = mpsc::channel::<()>();
+            let greeting = greeting.to_owned();
+            let h = thread::spawn(move || {
+                tx.send(()).unwrap();
+                let (mut s, _) = l.accept().unwrap();
+                writeln!(s, "{greeting}").unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut got = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let line = line.trim().to_owned();
+                    let reply = script(got.len(), &line);
+                    got.push(line);
+                    match reply {
+                        Some(out) => {
+                            for o in out {
+                                writeln!(s, "{o}").unwrap();
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                let _ = std::fs::remove_file(path);
+                got
+            });
+            rx.recv().unwrap();
+            (
+                std::env::temp_dir()
+                    .join(format!("qmp-{tag}-{}.sock", std::process::id()))
+                    .to_string_lossy()
+                    .into_owned(),
+                h,
+            )
+        }
+        const GREETING: &str = r#"{"QMP":{"version":{},"capabilities":[]}}"#;
+
+        #[test]
+        fn set_link_sends_capabilities_then_set_link_on_lab0_only_with_the_requested_state() {
+            for up in [false, true] {
+                let (sock, h) = serve(&format!("ok{up}"), GREETING, |i, _| {
+                    Some(match i {
+                        // an asynchronous event before the reply must be skipped, not mistaken for it
+                        1 => vec![
+                            r#"{"event":"NIC_RX_FILTER_CHANGED"}"#.into(),
+                            r#"{"return":{}}"#.into(),
+                        ],
+                        _ => vec![r#"{"return":{}}"#.into()],
+                    })
+                });
+                let reply = qmp_set_link(&sock, up).unwrap();
+                assert_eq!(reply, json!({"return":{}}));
+                let got = h.join().unwrap();
+                assert_eq!(got.len(), 2, "{got:?}");
+                assert_eq!(
+                    serde_json::from_str::<Value>(&got[0]).unwrap(),
+                    json!({"execute":"qmp_capabilities"})
+                );
+                assert_eq!(
+                    serde_json::from_str::<Value>(&got[1]).unwrap(),
+                    json!({"execute":"set_link","arguments":{"name":"lab0","up":up}})
+                );
+            }
+        }
+
+        #[test]
+        fn a_qmp_error_reply_an_eof_or_a_bad_greeting_is_an_error_never_success() {
+            let (sock, h) = serve("err", GREETING, |i, _| {
+                Some(if i == 0 {
+                    vec![r#"{"return":{}}"#.into()]
+                } else {
+                    vec![r#"{"error":{"class":"DeviceNotFound","desc":"no lab0"}}"#.into()]
+                })
+            });
+            let e = qmp_set_link(&sock, false).unwrap_err();
+            assert!(
+                e.contains("QMP error") && e.contains("DeviceNotFound"),
+                "{e}"
+            );
+            h.join().unwrap();
+
+            let (sock, h) = serve("eof", GREETING, |i, _| {
+                if i == 0 {
+                    Some(vec![r#"{"return":{}}"#.into()])
+                } else {
+                    None
+                }
+            });
+            assert_eq!(qmp_set_link(&sock, true).unwrap_err(), "QMP EOF");
+            h.join().unwrap();
+
+            let (sock, h) = serve("greet", r#"{"hello":1}"#, |_, _| Some(vec![]));
+            assert_eq!(
+                qmp_set_link(&sock, true).unwrap_err(),
+                "invalid QMP greeting"
+            );
+            let _ = h.join();
+
+            assert!(qmp_set_link("/nonexistent/qmp.sock", true).is_err());
+        }
+    }
+    #[test]
+    fn port_ranges_reject_reverse_and_zero() {
+        assert!(parse_ports("90-80").is_err());
+        assert!(parse_ports("0").is_err());
+        assert_eq!(
+            parse_ports("80,443,900-902").unwrap(),
+            vec![80, 443, 900, 901, 902]
+        );
+    }
+    #[test]
+    fn foreign_replies_have_valid_checksums() {
+        let frames = foreign_frames(
+            "02:57:4c:01:02:03",
+            "52:54:00:01:02:03",
+            "198.18.0.1",
+            41000,
+            8080,
+        )
+        .unwrap();
+        assert_eq!(frames.len(), 4);
+        for (_, f) in frames {
+            assert_eq!(checksum(&f[14..34]), 0);
+            let mut p = f[26..34].to_vec();
+            p.extend([0, 6, 0, 20]);
+            p.extend(&f[34..]);
+            assert_eq!(checksum(&p), 0);
+            assert_eq!(&f[18..20], &[0xf0, 0xe1]);
+        }
+    }
+    #[test]
+    fn malformed_syn_is_never_indexed() {
+        for n in 0..100 {
+            assert!(!is_syn(&vec![0; n], &[0; 6]));
+        }
+    }
+    #[test]
+    fn banner_ports_take_the_scenarios_of_198_18_0_2_and_refuse_the_rest() {
+        let b = banner_ports("22,80").unwrap();
+        assert_eq!(
+            b.iter()
+                .map(|(p, s)| (*p, s.port, s.peer))
+                .collect::<Vec<_>>(),
+            [(22, 22, 2), (80, 80, 2)]
+        );
+        // The macOS stand: the scenarios of 80 and 22 on ports a user may bind.
+        let b = banner_ports("8080=80,2222=22").unwrap();
+        assert_eq!(
+            b.iter().map(|(p, s)| (*p, s.port)).collect::<Vec<_>>(),
+            [(8080, 80), (2222, 22)]
+        );
+        assert!(banner_ports("").unwrap().is_empty());
+        for bad in ["8080", "0=80", "80,80", "80,8080=80", "x", "80=x", "70000"] {
+            assert!(banner_ports(bad).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn a_banner_socket_answers_each_connection_with_its_scenario() {
+        use std::io::{Read, Write};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let sc = |p| banner_ports(p).unwrap()[0].1;
+        let (http, ssh) = (sc("80"), sc("22"));
+        let mut socks = Vec::new();
+        let mut addrs = Vec::new();
+        for s in [http, ssh] {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.set_nonblocking(true).unwrap();
+            addrs.push(l.local_addr().unwrap());
+            socks.push((l, s));
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let st = stop.clone();
+        let errors = ScriptErrors::default();
+        let errs = errors.clone();
+        let h =
+            thread::spawn(move || serve_banners(&socks, &move || st.load(Ordering::SeqCst), &errs));
+        let read_all = |c: &mut TcpStream| {
+            let mut got = Vec::new();
+            c.read_to_end(&mut got).unwrap();
+            got
+        };
+        // HTTP: the server waits for the request, answers it, then closes after the client's FIN.
+        let mut c = TcpStream::connect(addrs[0]).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
+        let mut head = vec![0u8; http.stream().len()];
+        c.read_exact(&mut head).unwrap();
+        assert_eq!(head, http.stream());
+        c.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(read_all(&mut c).is_empty());
+        // SSH: the server speaks first, reads the client's ident, then closes.
+        let mut c = TcpStream::connect(addrs[1]).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut ident = vec![0u8; ssh.stream().len()];
+        c.read_exact(&mut ident).unwrap();
+        assert_eq!(ident, ssh.stream());
+        c.write_all(b"SSH-2.0-OPENSSH_7.9\r\n").unwrap();
+        assert!(read_all(&mut c).is_empty());
+        stop.store(true, Ordering::SeqCst);
+        h.join().unwrap().unwrap();
+        // Both scripts ran to their end: no error recorded (a failed one would be, for the ready file at stop).
+        assert!(errors.lock().unwrap().is_empty());
     }
 }

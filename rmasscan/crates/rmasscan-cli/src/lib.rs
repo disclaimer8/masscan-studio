@@ -21,6 +21,7 @@ pub mod live;
 pub mod output;
 pub mod pcap_writer;
 pub mod readscan;
+pub mod resume_file;
 pub mod status;
 
 /// Общий RAII-каталог тестов; тот же файл включают интеграционные тесты.

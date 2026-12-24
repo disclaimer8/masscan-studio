@@ -27,6 +27,8 @@ struct State {
     log: Vec<String>,
     /// Commands (joined) that fail.
     fail: Vec<String>,
+    /// What `lsof` prints for the BPF nodes; empty when nobody holds one.
+    lsof: String,
     populate_calls: u32,
     staff: u32,
     route_get: BTreeMap<String, String>,
@@ -59,6 +61,7 @@ impl Fake {
             bpf: (0..4).map(|n| (n, (0o600, 0))).collect(),
             log: vec![],
             fail: vec![],
+            lsof: String::new(),
             populate_calls: 0,
             staff: 20,
             route_get: BTreeMap::new(),
@@ -324,6 +327,14 @@ impl Host for Fake {
             }
             None => Err(format!("bpf{n} missing")),
         }
+    }
+    fn bpf_holders(&self) -> Result<String, String> {
+        let mut s = self.0.borrow_mut();
+        s.log.push("bpf_holders".into());
+        if s.fail.contains(&"bpf_holders".to_string()) {
+            return Err("lsof: scripted failure".into());
+        }
+        Ok(s.lsof.clone())
     }
     fn state_owner(&self) -> u32 {
         test_uid()
@@ -846,8 +857,8 @@ fn second_down_is_safe() {
     assert!(out.contains("nothing to do"));
     assert_eq!(
         h.log()[from..],
-        ["id -u"],
-        "the second down runs nothing else"
+        ["id -u", "bpf_holders"],
+        "the second down only looks, and changes nothing"
     );
 }
 
@@ -873,7 +884,7 @@ fn down_without_a_matching_marker_is_refused() {
     fs::write(marker_path(&s.manifest()), "someone-elses-token\n").unwrap();
     let from = h.log().len();
     assert!(go(&h, &args(&s, "down")).0.unwrap_err().contains("marker"));
-    assert_eq!(h.log()[from..], ["id -u"]);
+    assert_eq!(h.log()[from..], ["id -u", "bpf_holders"]);
 }
 
 #[test]
@@ -2124,6 +2135,51 @@ fn a_partly_failed_revoke_prints_the_manual_fallback_and_down_exits_10() {
     let (r, out) = go(&h, &args(&s, "down"));
     assert_eq!(r, Ok(10), "{out}");
     assert!(out.contains("sudo chmod 600 /dev/bpf{0..15}"), "{out}");
+}
+
+/// A changed mode does not close a descriptor: whoever opened a node during the grant still reads
+/// and injects frames, so neither command may report success.
+#[test]
+fn revoke_and_down_name_the_processes_that_still_hold_a_node_and_exit_10() {
+    let s = Scratch::new();
+    let h = Fake::new();
+    up_ok(&h, &s);
+    all_bpf(&h, 0o660, 20);
+    h.st(|st| st.lsof = "p4242\ncsniffer\nu501\nf5\nn/dev/bpf3\nf6\nn/dev/bpf4\n".into());
+    let mut r = args(&s, "bpf-access");
+    r.revoke = true;
+    for a in [r, args(&s, "down")] {
+        let (r, out) = go(&h, &a);
+        assert_eq!(r, Ok(10), "{out}");
+        assert!(out.contains("pid 4242 (sniffer, uid 501)"), "{out}");
+        assert!(out.contains("/dev/bpf3, /dev/bpf4"), "{out}");
+    }
+    assert!(h.st(|st| st.bpf.values().all(|v| *v == (0o600, 0))));
+}
+
+#[test]
+fn a_root_process_that_holds_a_node_is_not_left_over_from_the_grant() {
+    let s = Scratch::new();
+    let h = Fake::new();
+    all_bpf(&h, 0o660, 20);
+    h.st(|st| st.lsof = "p90\ncsystemd\nu0\nf5\nn/dev/bpf0\n".into());
+    let mut a = args(&s, "bpf-access");
+    a.revoke = true;
+    assert_eq!(go(&h, &a).0, Ok(0));
+}
+
+#[test]
+fn revoke_that_cannot_look_for_holders_says_so_and_exits_10() {
+    let s = Scratch::new();
+    let h = Fake::new();
+    all_bpf(&h, 0o660, 20);
+    h.st(|st| st.fail.push("bpf_holders".into()));
+    let mut a = args(&s, "bpf-access");
+    a.revoke = true;
+    let (r, out) = go(&h, &a);
+    assert_eq!(r, Ok(10), "{out}");
+    assert!(out.contains("cannot tell who still holds"), "{out}");
+    assert!(h.st(|st| st.bpf.values().all(|v| *v == (0o600, 0))));
 }
 
 #[test]

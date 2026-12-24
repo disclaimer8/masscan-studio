@@ -47,6 +47,8 @@ pub(crate) trait Host {
     /// `(mode & 0o7777, gid)` of `/dev/bpfN`; `None` when the node does not exist.
     fn bpf_stat(&self, n: u32) -> Option<(u32, u32)>;
     fn bpf_set(&self, n: u32, mode: u32, gid: u32) -> Result<(), String>;
+    /// `lsof -F pcun` output for the existing `/dev/bpf0..=BPF_LAST`; empty when nobody holds one.
+    fn bpf_holders(&self) -> Result<String, String>;
     /// Make `/dev/bpf0..=last` exist (see [`populate`]).
     fn bpf_populate(&self, last: u32) -> Result<(), String>;
     /// The uid that must own the state directory and its files (root; the test user in tests).
@@ -172,6 +174,26 @@ impl Host for RealHost {
     #[cfg(not(unix))]
     fn bpf_set(&self, _n: u32, _mode: u32, _gid: u32) -> Result<(), String> {
         Err("BPF devices need Unix".into())
+    }
+    fn bpf_holders(&self) -> Result<String, String> {
+        let nodes: Vec<String> = (0..=BPF_LAST)
+            .map(|n| format!("/dev/bpf{n}"))
+            .filter(|p| std::path::Path::new(p).exists())
+            .collect();
+        if nodes.is_empty() {
+            return Ok(String::new());
+        }
+        let r = Command::new("/usr/sbin/lsof")
+            .args(["-nP", "-w", "-F", "pcun", "--"])
+            .args(&nodes)
+            .output()
+            .map_err(|e| format!("lsof: {e}"))?;
+        // lsof exits 1 with no output when nothing is open; any message means it could not look.
+        let err = String::from_utf8_lossy(&r.stderr);
+        if !err.trim().is_empty() || r.status.code().is_none_or(|c| c > 1) {
+            return Err(format!("lsof: {}", err.trim()));
+        }
+        Ok(String::from_utf8_lossy(&r.stdout).into_owned())
     }
     fn state_owner(&self) -> u32 {
         0
@@ -1497,7 +1519,34 @@ fn status(h: &dyn Host, a: &Args, out: &mut Vec<String>) -> Result<i32, String> 
 }
 
 /// The exposure of a grant, printed with it and written in the guide.
-pub const GRANT_WARNING: &str = "WARNING: 0660 root:staff lets every process of every local account in group staff (all regular macOS users) read AND inject raw frames on EVERY interface, including en0, without root, until --revoke, down or reboot. Revoke whenever no run is active.";
+pub const GRANT_WARNING: &str = "WARNING: 0660 root:staff lets every process of every local account in group staff (all regular macOS users) read AND inject raw frames on EVERY interface, including en0, without root, until --revoke, down or reboot. A process that opened a node keeps this access after --revoke and down, until it exits. Revoke whenever no run is active.";
+
+/// Non-root processes in `lsof -F pcun` output (`p`, `c`, `u`, `n` lines) and the nodes each holds. Root never
+/// needed the grant, so its descriptors are not left over from it.
+fn foreign_holders(lsof: &str) -> Vec<String> {
+    let mut all: Vec<(String, String, String, Vec<String>)> = vec![];
+    for line in lsof.lines() {
+        let Some((kind, value)) = line.split_at_checked(1) else {
+            continue;
+        };
+        if kind == "p" {
+            all.push((value.into(), String::new(), String::new(), vec![]));
+        } else if let Some(p) = all.last_mut() {
+            match kind {
+                "c" => p.1 = value.into(),
+                "u" => p.2 = value.into(),
+                "n" => p.3.push(value.into()),
+                _ => {}
+            }
+        }
+    }
+    all.into_iter()
+        .filter(|(_, _, uid, _)| uid != "0")
+        .map(|(pid, name, uid, nodes)| {
+            format!("pid {pid} ({name}, uid {uid}) holds {}", nodes.join(", "))
+        })
+        .collect()
+}
 
 /// What to run by hand if the lab cannot revoke BPF access itself.
 pub const BPF_FALLBACK: &str =
@@ -1528,6 +1577,23 @@ fn revoke_all(h: &dyn Host, out: &mut Vec<String>) -> bool {
     });
     if !ok {
         out.push(BPF_FALLBACK.into());
+    }
+    // The new mode stops new opens only: a descriptor opened during the grant keeps working.
+    match h.bpf_holders() {
+        Ok(text) => {
+            for p in foreign_holders(&text) {
+                out.push(format!(
+                    "STILL OPEN: {p}; it can read and inject frames until it exits. Stop it, then revoke again"
+                ));
+                ok = false;
+            }
+        }
+        Err(e) => {
+            out.push(format!(
+                "FAILED: cannot tell who still holds /dev/bpf*: {e}; check with: sudo lsof /dev/bpf*"
+            ));
+            ok = false;
+        }
     }
     ok
 }

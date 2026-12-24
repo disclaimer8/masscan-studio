@@ -80,8 +80,10 @@ impl Backend for OsBackend {
         rmasscan_net::interrupt::presses()
     }
 
-    /// `masscan_save_state` (`main-conf.c:395-416`): `paused.conf` в рабочем каталоге, существующий файл усекается.
+    /// `masscan_save_state` (`main-conf.c:395-416`): `paused.conf` в рабочем каталоге. Существующий файл заменяется
+    /// новым, а не усекается, как в C: см. [`rmasscan_cli::resume_file`].
     fn write_paused_conf(&self, content: &str) -> Result<(), String> {
-        std::fs::write("paused.conf", content).map_err(|e| e.to_string())
+        let path = std::path::Path::new("paused.conf");
+        rmasscan_cli::resume_file::write(path, content, self.entropy64())
     }
 }

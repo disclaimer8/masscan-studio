@@ -201,11 +201,12 @@ fn apply_show(o: &mut OutputConfPatch, list: &str, on: bool, key: &str) -> Resul
     Ok(())
 }
 
-fn load(
-    loader: &mut dyn FnMut(&Path) -> Result<String, String>,
-    path: &str,
-) -> Result<String, String> {
-    loader(Path::new(path)).map_err(|e| format!("{path}: {e}"))
+/// Читает вложенный файл. `true` значит, что файл пришёл через `resume` и его надо проверить
+/// ([`crate::resume_file::read`]).
+pub type Loader<'a> = &'a mut dyn FnMut(&Path, bool) -> Result<String, String>;
+
+fn load(loader: Loader<'_>, path: &str) -> Result<String, String> {
+    loader(Path::new(path), false).map_err(|e| format!("{path}: {e}"))
 }
 
 /// Начало текста отказа `--banner-types`: [`crate::error_text`] печатает его как есть.
@@ -250,7 +251,7 @@ pub fn apply_conf_key(
     name: &str,
     value: &str,
     base: &mut FullConf,
-    include_loader: &mut dyn FnMut(&Path) -> Result<String, String>,
+    include_loader: Loader<'_>,
     depth: usize,
     line: Option<&ConfLineBuffer>,
 ) -> Result<(), String> {
@@ -263,8 +264,10 @@ pub fn apply_conf_key(
         }
         "resume" => {
             // main-conf.c:2926-2928: читаем файл, затем `output-append = true`.
-            let text = load(include_loader, value)?;
-            parse_conf_str(&text, base, include_loader, depth + 1)?;
+            // Сам файл и всё, что он подключает, читаются с проверкой владельца и прав.
+            let mut strict = |p: &Path, _: bool| include_loader(p, true);
+            let text = load(&mut strict, value)?;
+            parse_conf_str(&text, base, &mut strict, depth + 1)?;
             base.output.append = Some(true);
             base.output.touch("append");
         }
@@ -416,7 +419,7 @@ pub fn apply_conf_key(
 pub fn parse_conf_str(
     text: &str,
     base: &mut FullConf,
-    include_loader: &mut dyn FnMut(&Path) -> Result<String, String>,
+    include_loader: Loader<'_>,
     depth: usize,
 ) -> Result<(), String> {
     if depth > MAX_CONF_DEPTH {
@@ -607,7 +610,7 @@ mod tests {
     use rmasscan_core::scan::Shard;
     use rmasscan_core::targets::{add_target_string, parse_ports};
 
-    fn no_include(_: &Path) -> Result<String, String> {
+    fn no_include(_: &Path, _: bool) -> Result<String, String> {
         Err("no includes in this test".into())
     }
 
@@ -796,7 +799,7 @@ router-mac-ipv4 = 02-00-00-00-00-02\nrouter-mac-ipv6 = 02-00-00-00-00-02\n\
 adapter-port = 41234-41250\n\
 # TARGET SELECTION (IP, PORTS, EXCLUDES)\nports = 80\nrange = 10.0.0.0/30\n";
         let mut base = FullConf::default();
-        let mut loader = |p: &Path| -> Result<String, String> {
+        let mut loader = |p: &Path, _: bool| -> Result<String, String> {
             assert_eq!(p, Path::new("paused.conf"));
             Ok(c_text.to_string())
         };
@@ -822,11 +825,12 @@ adapter-port = 41234-41250\n\
     fn conf_include_resume_and_depth_limit() {
         // `conf = self` обрывается на глубине > 16 (Р7).
         let mut base = FullConf::default();
-        let mut selfref = |_: &Path| -> Result<String, String> { Ok("conf = self.conf\n".into()) };
+        let mut selfref =
+            |_: &Path, _: bool| -> Result<String, String> { Ok("conf = self.conf\n".into()) };
         let err = parse_conf_str("conf = self.conf\n", &mut base, &mut selfref, 0).unwrap_err();
         assert!(err.contains("nested deeper than 16"), "{err}");
         // includefile добавляет цели; позднее значение правее переопределяет файл.
-        let mut loader = |p: &Path| -> Result<String, String> {
+        let mut loader = |p: &Path, _: bool| -> Result<String, String> {
             if p == Path::new("t.txt") {
                 Ok("10.0.0.0/30 # net\n\n".into())
             } else {

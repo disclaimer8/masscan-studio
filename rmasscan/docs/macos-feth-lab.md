@@ -88,6 +88,11 @@ can read and inject raw frames on every interface, including `en0`, without root
 pointed at `feth4201` and on the uplink witness. Nodes the kernel creates later (`bpf16` and up)
 stay `0600 root:wheel`. Run `--revoke` whenever no run is active.
 
+A changed mode does not close a descriptor that is already open: a process that opened a node during
+the grant keeps reading and injecting until it exits. `--revoke` and `down` therefore look for
+non-root processes that still hold `/dev/bpf0..15`, name them and exit 10. Stop those processes and
+run `--revoke` again.
+
 `--revoke` and `down` always set `0600 root:wheel` (mode first, then group); they never apply a value read
 from the manifest (which only root can change). The manifest keeps the modes seen before the first grant for
 information only; if any differed from `0600 root:wheel` (a ChmodBPF Mac), `down` says so and you

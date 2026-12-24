@@ -5,9 +5,10 @@ Some crates are published without the licence file that their repository holds.
 copies only for the crates listed in `REVIEWED` in `xtask/src/notices.rs`. A crate
 without a text and without an entry there stops the package build.
 
-Every file is an unmodified copy from the repository revision recorded in the
-published crate (`.cargo_vcs_info.json`), except `dispatch/NOTE.txt`, which was
-written here because that repository has no licence file.
+Every file is an unmodified copy from the revision below, except `dispatch/NOTE.txt`,
+which was written here because that repository has no licence file. Crates of one
+repository record different revisions in `.cargo_vcs_info.json`; the `accesskit` and
+`lyon` texts are the same in all of them.
 
 | Files | Repository and revision |
 | --- | --- |

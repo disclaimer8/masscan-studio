@@ -394,7 +394,7 @@ fn licence_files(
     let mut complete = false;
     for relative in found {
         let body = read_text(&directory.join(&relative))?;
-        complete |= is_licence(&relative) && body.len() >= MIN_LICENCE_BYTES;
+        complete |= is_own_licence(&relative) && body.len() >= MIN_LICENCE_BYTES;
         files.push((relative, body));
     }
     if complete {
@@ -448,6 +448,16 @@ fn is_licence(relative: &str) -> bool {
         || ["license", "licence", "copying", "unlicense"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
+}
+
+/// A text for the whole crate. One beside vendored code covers only that code.
+fn is_own_licence(relative: &str) -> bool {
+    let directory = relative.rsplit_once('/').map_or("", |(parent, _)| parent);
+    is_licence(relative)
+        && matches!(
+            directory.to_ascii_lowercase().as_str(),
+            "" | "licenses" | "licences"
+        )
 }
 
 fn is_notice(name: &str) -> bool {
@@ -583,6 +593,18 @@ mod tests {
             .render(vec![f.package("taffy", "MIT", Some(CRATES_IO))])
             .unwrap();
         assert!(out.contains("Taffy Authors"));
+    }
+
+    #[test]
+    fn licence_of_vendored_code_does_not_cover_the_crate_itself() {
+        let f = Fixture::new();
+        f.write("outer/src/vendored/LICENSE", &body("vendored licence"));
+        let package = f.package("outer", "MIT", Some(CRATES_IO));
+        let error = f.render(vec![package.clone()]).unwrap_err().to_string();
+        assert!(error.contains("outer 1.0.0"));
+        f.write("outer/LICENSES/MIT.txt", &body("own licence"));
+        let out = f.render(vec![package]).unwrap();
+        assert!(out.contains("own licence") && out.contains("vendored licence"));
     }
 
     #[test]

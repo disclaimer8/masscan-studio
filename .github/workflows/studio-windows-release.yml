@@ -88,23 +88,14 @@ jobs:
           $status = $LASTEXITCODE
           $report | Out-File "$env:RELEASE_DIR\evidence\archive-home-paths.json"
           if ($status -ne 0) { throw 'Extracted package contains unreviewed home paths' }
-      # A hosted runner may not provide a usable desktop to the restricted owner. The result is
-      # recorded and does not decide the job; it is not UAC or packet acceptance.
+      # No UAC and no packets. Started from pwsh, the restricted child failed with 0xC0000142
+      # (DLL init), so this step uses bash, as studio.yml does.
       - name: Simulation smokes of the extracted package (no packets)
-        id: smoke
-        continue-on-error: true
         timeout-minutes: 6
-        # As in studio.yml: started from pwsh, the restricted child failed with 0xC0000142 (DLL init).
         shell: bash
-        run: '"$RELEASE_TOOL" smoke-windows-package "C:\studio-build\extracted"'
-      - name: Record the smoke result
-        env:
-          SMOKE: ${{ steps.smoke.outcome }}
         run: |
-          $result = "Simulation smokes (winit-software): $env:SMOKE"
-          [IO.File]::WriteAllText("$env:RELEASE_DIR\evidence\smoke.txt", "$result`n")
-          $result >> $env:GITHUB_STEP_SUMMARY
-          if ($env:SMOKE -ne 'success') { Write-Output "::warning::$result" }
+          set -o pipefail
+          "$RELEASE_TOOL" smoke-windows-package 'C:\studio-build\extracted' | tee /c/studio-build/release/evidence/smoke.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: studio-windows-release-${{ env.PACKAGE_COMMIT }}

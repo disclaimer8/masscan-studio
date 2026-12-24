@@ -1,6 +1,7 @@
 //! Подставной `IfaceInfo` (имена как в `linux/tests.rs`) и тесты на реальной
 //! ОС без привилегий.
 
+use std::net::Ipv6Addr;
 use std::sync::Mutex;
 
 use rmasscan_core::packet::LinkType;
@@ -9,9 +10,10 @@ use rmasscan_core::probe::AdapterBinding;
 use crate::NetError;
 use crate::discover::DARWIN_MASKED_MAC;
 use crate::macos::Errno;
+use crate::macos::addr6::{IN6_IFF_DUPLICATED, IN6_IFF_TENTATIVE};
 use crate::macos::ifinfo::{
-    AddrKind, IfaceInfo, LinkInfo, OsIface, RawAddr, addr_kind, iface_exists, link_from_bytes,
-    merge, nic_mac, verify_binding,
+    AddrKind, IfaceInfo, LinkInfo, OsIface, RawAddr, addr_kind, addr6_flags, addr6_socket,
+    iface_exists, ipv6_addrs, link_from_bytes, merge, nic_mac, raw_addrs, verify_binding,
 };
 use crate::macos::sys::{BpfFd, IFT_ETHER};
 
@@ -446,4 +448,35 @@ fn addr_kind_is_the_same_from_an_unaligned_offset() {
             prefix: Some(24)
         }
     );
+}
+
+/// Только чтение: ядро отвечает флагами на `SIOCGIFAFLAG_IN6` для каждого адреса `lo0` (`::1` и link-local без зоны),
+/// а чужому адресу отказывает; пригодные адреса `lo0` содержат `::1`.
+#[test]
+fn addr6_flags_of_lo0_are_read_without_privileges() {
+    let sock = addr6_socket().unwrap();
+    let lo0: Vec<Ipv6Addr> = raw_addrs()
+        .unwrap()
+        .into_iter()
+        .filter_map(|a| match a.kind {
+            AddrKind::V6(ip) if a.name == "lo0" => Some(ip),
+            _ => None,
+        })
+        .collect();
+    assert!(lo0.contains(&Ipv6Addr::LOCALHOST), "lo0 has ::1");
+    for ip in &lo0 {
+        let flags = addr6_flags(&sock, "lo0", *ip).expect("SIOCGIFAFLAG_IN6");
+        assert_eq!(
+            flags & (IN6_IFF_TENTATIVE | IN6_IFF_DUPLICATED),
+            0,
+            "a loopback address is not under DAD"
+        );
+    }
+    let absent = "2001:db8::1".parse().unwrap();
+    assert_eq!(
+        addr6_flags(&sock, "lo0", absent),
+        Err(libc::EADDRNOTAVAIL),
+        "not an address of lo0"
+    );
+    assert!(ipv6_addrs("lo0").unwrap().contains(&Ipv6Addr::LOCALHOST));
 }

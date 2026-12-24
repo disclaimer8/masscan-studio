@@ -686,11 +686,11 @@ Ctrl-C выходит сразу с кодом 1, `paused.conf` к этому м
     умолчанию для обоих семейств (`main-initadapter.c:44–57`) и адрес IPv6 этого же интерфейса (`:212–219`). Смешанный
     скан, семейства которого идут через разные интерфейсы, отказывает (`IPv4 and IPv6 targets are routed via different
     interfaces`, код 1): режима одного интерфейса как у C нет.
-  - Выбор адреса источника IPv6 на macOS не смотрит на состояние DAD: `SIOCGIFAFLAG_IN6` не читается, поэтому
-    tentative и duplicate (DAD failed) адреса не отсеиваются, а deprecated не уходят в конец списка. Linux
-    (`IFA_F_TENTATIVE`, `IFA_F_DADFAILED`) и Windows (`IpDadStateTentative`, `IpDadStateDuplicate`) отсеивают tentative и
-    duplicate и ставят deprecated последними. Живой прогон на macOS не снимался (NOT RUN); если автоопределение взяло
-    такой адрес, источник задают явно, `--adapter-ip`.
+  - Автоопределение источника IPv6 смотрит на состояние DAD, C (`rawsock-getip6.c:230–251`) нет: адреса tentative и
+    duplicate (DAD failed) отсеиваются, deprecated берутся последними. Linux читает `IFA_F_TENTATIVE`/`IFA_F_DADFAILED`,
+    Windows `IpDadStateTentative`/`IpDadStateDuplicate`, macOS `SIOCGIFAFLAG_IN6` (адрес, о котором ядро не ответило,
+    остаётся). На macOS настоящие tentative и duplicate адреса живьём не снимались (NOT RUN): правило покрыто тестами с
+    подставными флагами, сам запрос read-only тестом на `lo0`. Источник можно задать явно, `--adapter-ip`.
   - `--router-mac-ipv6`, равный MAC самого адаптера, отказывает при построении плана, до первого кадра (`the IPv6 next-hop MAC equals the adapter
     source MAC`; проверка в плане живого скана, офлайн её не достать; покрыто тестом плана): собственные кадры нельзя было бы отличить от ответов. Для IPv4 то же делают адаптеры macOS и Windows;
     у IPv6 проверка стоит в плане и действует на всех ОС.
@@ -855,7 +855,8 @@ Ctrl-C выходит сразу с кодом 1, `paused.conf` к этому м
 - Туннели (VPN, `DLT_NULL`) не поддержаны; VLAN поддержан для IPv4-сканов: шаблоны IPv4 и стековые кадры
   получают тег 802.1Q (`template_set_vlan`), теги снимаются на приёме перед IPv4/IPv6/ARP/NDP, запросы
   резолверов ARP/NDP тегируются; шаблон IPv6, как у C, без тега. Живое окно на netns-стенде:
-  `../docs/experiments/2026-12-03-rmasscan-vlan-live-r1-acceptance.md`.
+  `../docs/experiments/2026-12-03-rmasscan-vlan-live-r1-acceptance.md`; ARP шлюза в теге:
+  `../docs/experiments/2026-12-24-rmasscan-vlan-gateway-arp-r1-acceptance.md` (NDP в теге, macOS и Windows NOT RUN).
 - Linux: RX-сокет AF_PACKET просит буфер приёма 4 MiB (`SO_RCVBUFFORCE`; без `CAP_NET_ADMIN` — `SO_RCVBUF` до предела
   `net.core.rmem_max`; отказ не мешает открытию, TX-сокет как прежде). С буфером по умолчанию (`net.core.rmem_default`,
   около 208 KiB) пауза потока RX в несколько миллисекунд при десятках тысяч ответов в секунду теряла кадры в ядре, и
@@ -997,7 +998,8 @@ masscan; полный вывод `--iflist` в evidence не хранится (�
 
 Управление сканом принято на Linux (netns и veth) и в регрессиях на Linux и Windows VM; **macOS живое окно
 этого этапа не запускалось (NOT RUN, нужен `sudo` пользователя)**, физические NIC не использовались (NOT RUN), живой
-Ctrl-C на Windows не снимался (консольное событие по ssh не доставить; обработчик покрыт юнит-тестами). Второй адаптер
+Ctrl-C во время скана на Windows не снимался (NOT RUN; само событие консоли проверяет тест процесса
+`crates/rmasscan-net/tests/interrupt_windows.rs`, только на Windows). Второй адаптер
 проверен вживую только на Linux (вторая пара veth); на Windows и macOS несколько адаптеров покрыты тестами с
 fake-бэкендом. Тесты Studio этого этапа идут в CI PR.
 
@@ -1048,9 +1050,11 @@ rmasscan — один (окно `banners`, кейс `t06_noreset`).
 hops без `RTNH_F_DEAD`) и объекты nexthop `RTA_NH_ID` (включая группы `NHA_GROUP` через `RTM_GETNEXTHOP`, ядра 5.3+);
 на macOS к основному `RTM_GET 0.0.0.0`/`::` добавляются маршруты по умолчанию из `sysctl(NET_RT_DUMP2)`, включая
 привязанные к интерфейсу (`RTF_IFSCOPE`), так что при активном VPN на `utun` скан LAN на `en0` находит шлюз `en0`
-без `--router-ip` (покрыто юнит-тестами и read-only тестом на macOS). Multipath-маршрут Linux проверен вживую
-(`../docs/experiments/2026-12-06-rmasscan-multipath-live-r1-acceptance.md`); объекты nexthop, мёртвый первый хоп и
-VPN-маршрут macOS вживую не проверялись (NOT RUN).
+без `--router-ip` (покрыто юнит-тестами и read-only тестом на macOS; VPN-маршрут macOS вживую NOT RUN). На живом ядре
+Linux в netns проверены multipath-маршрут (`../docs/experiments/2026-12-06-rmasscan-multipath-live-r1-acceptance.md`),
+объекты и группы nexthop, мёртвый первый хоп и веса 1:10
+(`../docs/experiments/2026-12-24-rmasscan-nexthop-live-r1-acceptance.md`); физические NIC NOT RUN. Диапазон, крайние
+адреса которого хэш ядра разводит по разным хопам, отказывает (`SplitRoutes`): интерфейс и шлюз тогда задают явно.
 
 ## Статус
 

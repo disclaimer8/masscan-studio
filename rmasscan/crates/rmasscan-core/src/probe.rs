@@ -9,7 +9,8 @@
 //!   probe, пока вызывающий не подтвердит отправку ([`ProbeCursor::advance_sent`]).
 //!   [`ReadyPlan::new`] принимает только то, что runtime v1 умеет (shard 1/1,
 //!   NIC 1, retries 0, rounds 14) и только новый запуск: продолжение идёт через
-//!   checkpoint, не через `resume_index`/`resume_count`. [`ReadyPlan::new_cli`]
+//!   checkpoint, не через `resume_index`/`resume_count`. [`ReadyPlan::with_retries`]
+//!   отличается только тем, что принимает retries. [`ReadyPlan::new_cli`]
 //!   принимает любой валидный shard, retries до 999, `resume_*` и до 8 адаптеров.
 //! - [`for_each_probe`]: потоковый оракул для CLI (`--offline --packet-trace`),
 //!   сохраняет все алгоритмы этапа 1 (retries, shard), с остановкой через
@@ -564,7 +565,7 @@ pub fn is_arp_scan_ports(ports: &RangeList) -> bool {
 }
 
 /// Проверенный план нового запуска. Поля приватны; создать можно только через
-/// [`ReadyPlan::new`], [`ReadyPlan::with_destinations`] or [`ReadyPlan::new_cli`].
+/// [`ReadyPlan::new`], [`ReadyPlan::with_destinations`], [`ReadyPlan::with_retries`] or [`ReadyPlan::new_cli`].
 #[derive(Debug, Clone)]
 pub struct ReadyPlan {
     inner: Arc<PlanInner>,
@@ -575,7 +576,21 @@ impl ReadyPlan {
         effective: EffectiveConfig,
         binding: AdapterBinding,
     ) -> Result<ReadyPlan, PlanError> {
-        Self::build_studio(effective, binding, None)
+        Self::build_studio(effective, binding, None, false)
+    }
+
+    /// [`ReadyPlan::new`] or, with a map, [`ReadyPlan::with_destinations`] that also accepts retries.
+    /// The sequence then ends at `effective_end(0)`, not at `range()`, and every endpoint gets
+    /// `(retries + 1)^2` probes (`main.c:273`, `:421-431`). The caller limits the resulting traffic.
+    pub fn with_retries(
+        effective: EffectiveConfig,
+        binding: AdapterBinding,
+        destinations: Option<BTreeMap<u32, [u8; 6]>>,
+    ) -> Result<ReadyPlan, PlanError> {
+        if let Some(destinations) = &destinations {
+            Self::check_destinations(&effective, &binding, destinations)?;
+        }
+        Self::build_studio(effective, binding, destinations, true)
     }
 
     /// Freeze a complete Ethernet delivery map for the effective target addresses.
@@ -586,6 +601,15 @@ impl ReadyPlan {
         binding: AdapterBinding,
         destinations: BTreeMap<u32, [u8; 6]>,
     ) -> Result<ReadyPlan, PlanError> {
+        Self::check_destinations(&effective, &binding, &destinations)?;
+        Self::build_studio(effective, binding, Some(destinations), false)
+    }
+
+    fn check_destinations(
+        effective: &EffectiveConfig,
+        binding: &AdapterBinding,
+        destinations: &BTreeMap<u32, [u8; 6]>,
+    ) -> Result<(), PlanError> {
         if binding.link_type != LinkType::Ethernet {
             return Err(PlanError::DestinationsRequireEthernet);
         }
@@ -598,7 +622,7 @@ impl ReadyPlan {
                 actual: destinations.len(),
             });
         }
-        for (&ip, &mac) in &destinations {
+        for (&ip, &mac) in destinations {
             if !targets.is_contains(ip) {
                 return Err(PlanError::UnexpectedDestination(ip));
             }
@@ -606,13 +630,14 @@ impl ReadyPlan {
                 return Err(PlanError::InvalidDestinationMac { ip, mac });
             }
         }
-        Self::build_studio(effective, binding, Some(destinations))
+        Ok(())
     }
 
     fn build_studio(
         effective: EffectiveConfig,
         binding: AdapterBinding,
         destinations: Option<BTreeMap<u32, [u8; 6]>>,
+        allow_retries: bool,
     ) -> Result<ReadyPlan, PlanError> {
         if effective.operation() != Operation::Scan {
             return Err(PlanError::NotScanOperation(effective.operation()));
@@ -630,7 +655,7 @@ impl ReadyPlan {
                 of: shard.of,
             });
         }
-        if effective.retries() != 0 {
+        if effective.retries() != 0 && !allow_retries {
             return Err(PlanError::UnsupportedRetries(effective.retries()));
         }
         if effective.blackrock_rounds() != RUNTIME_BLACKROCK_ROUNDS {

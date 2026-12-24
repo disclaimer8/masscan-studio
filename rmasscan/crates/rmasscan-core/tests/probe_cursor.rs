@@ -774,3 +774,65 @@ fn mapped_plan_uses_each_targets_own_mac() {
     }
     assert_eq!(seen.len(), 64);
 }
+
+/// `with_retries` keeps the checks of the single-MAC and mapped plans, admits retries and walks the sequence of the
+/// CLI plan: `(retries + 1)^2` probes per endpoint, each to its own mapped MAC.
+#[test]
+fn plan_with_retries_follows_the_cli_sequence_with_and_without_a_map() {
+    let mut c = config("10.0.0.1-10.0.0.2", "80,443", 5, 100.0);
+    let single = eff(&c);
+    assert_eq!(
+        drain(
+            &mut ProbeCursor::new(
+                &ReadyPlan::with_retries(single.clone(), binding(40000, 40003), None).unwrap(),
+                0
+            )
+            .unwrap()
+        ),
+        drain(
+            &mut ProbeCursor::new(&ReadyPlan::new(single, binding(40000, 40003)).unwrap(), 0)
+                .unwrap()
+        )
+    );
+    c.retries = 2;
+    let e = eff(&c);
+    let cli = ReadyPlan::new_cli(e.clone(), vec![binding(40000, 40003).into()]).unwrap();
+    let want = drain(&mut ProbeCursor::new(&cli, 0).unwrap());
+    let plain = ReadyPlan::with_retries(e.clone(), binding(40000, 40003), None).unwrap();
+    assert_eq!((plain.range(), plain.effective_end(0)), (4, 12));
+    assert_eq!(drain(&mut ProbeCursor::new(&plain, 0).unwrap()), want);
+    assert_eq!(want.len(), 4 * 9);
+
+    let map = destination_map();
+    let mapped =
+        ReadyPlan::with_retries(e.clone(), binding(40000, 40003), Some(map.clone())).unwrap();
+    let frames = drain(&mut ProbeCursor::new(&mapped, 0).unwrap());
+    assert_eq!(frames.len(), want.len());
+    let mut per_endpoint = BTreeMap::new();
+    for (a, b) in frames.iter().zip(&want) {
+        assert_eq!(&a.5[..6], &map[&a.1]);
+        assert_eq!(&a.5[6..], &b.5[6..]);
+        // Ethernet 14 + IPv4 20: destination address at 30, destination port at 36.
+        let endpoint = (a.5[30..34].to_vec(), a.5[36..38].to_vec());
+        *per_endpoint.entry(endpoint).or_insert(0) += 1;
+    }
+    assert_eq!(per_endpoint.len(), 4);
+    assert!(per_endpoint.values().all(|&n| n == 9));
+
+    // The original constructors still refuse retries; the new one still checks the map.
+    assert!(matches!(
+        ReadyPlan::with_destinations(e.clone(), binding(40000, 40000), map.clone()),
+        Err(PlanError::UnsupportedRetries(2))
+    ));
+    let mut short = map;
+    short.remove(&0x0a00_0001);
+    assert!(matches!(
+        ReadyPlan::with_retries(e, binding(40000, 40000), Some(short)),
+        Err(PlanError::DestinationCountMismatch { .. })
+    ));
+    c.shard = rmasscan_core::scan::Shard { one: 1, of: 2 };
+    assert!(matches!(
+        ReadyPlan::with_retries(eff(&c), binding(40000, 40000), None),
+        Err(PlanError::UnsupportedShard { .. })
+    ));
+}

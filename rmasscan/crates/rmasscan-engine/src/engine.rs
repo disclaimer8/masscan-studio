@@ -1701,7 +1701,7 @@ impl Engine {
     /// Всё проверяется ДО запуска потоков и первой отправки: версия формата и
     /// алгоритма, идентичность задания (цели/порты/исключения/seed/rate/
     /// retries/shard/rounds/wait/binding), `scan_id` (сохраняется) и свежий
-    /// `attempt_id` (отличается от checkpoint). `next_index == range` это
+    /// `attempt_id` (отличается от checkpoint). `next_index`, равный `effective_end(0)`, это
     /// завершённый скан ([`CheckpointError::AlreadyCompleted`]).
     pub fn resume(
         plan: ReadyPlan,
@@ -1740,10 +1740,11 @@ impl Engine {
         if checkpoint.attempt_id == options.attempt_id {
             return Err(CheckpointError::AttemptIdReused.into());
         }
-        if checkpoint.next_index == plan.range() {
+        // При `retries > 0` проход идёт до `(retries + 1) * range` (`main.c:273`): индекс `range` там середина скана.
+        if checkpoint.next_index == plan.effective_end(0) {
             return Err(CheckpointError::AlreadyCompleted(checkpoint.next_index).into());
         }
-        // next_index > range отвергает ProbeCursor::new (NextIndexBeyondRange).
+        // next_index за концом последовательности отвергает ProbeCursor::new (NextIndexBeyondRange).
         let mut h = Self::launch(plan, io, options, clock, checkpoint.next_index)?;
         h.resumed_from = Some(checkpoint.attempt_id);
         Ok(h)

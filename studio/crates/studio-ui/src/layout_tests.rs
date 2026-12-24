@@ -184,3 +184,51 @@ fn accessible_clear_filter_button_clears_the_text() {
         Some(5)
     );
 }
+
+#[test]
+fn full_window_overlays_hide_the_controls_they_cover() {
+    use slint::platform::{PointerEventButton::Left, WindowEvent};
+    let (ui, _rows) = result_table();
+    let header = by_label(&ui, "IP address, not sorted");
+    let (at, size) = (header.absolute_position(), header.size());
+    let position = slint::LogicalPosition::new(at.x + 20., at.y + size.height / 2.);
+    let click = || {
+        for event in [
+            WindowEvent::PointerPressed {
+                position,
+                button: Left,
+            },
+            WindowEvent::PointerReleased {
+                position,
+                button: Left,
+            },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+    };
+    // Hidden controls take no pointer input and are marked hidden for screen readers.
+    type SetOpen = fn(&MainWindow, bool);
+    let overlays: [(&str, SetOpen); 4] = [
+        ("settings", MainWindow::set_settings_open),
+        ("history", MainWindow::set_history_open),
+        ("setup", MainWindow::set_setup_open),
+        ("coverage", MainWindow::set_coverage_open),
+    ];
+    for (name, set_open) in overlays {
+        set_open(&ui, true);
+        click();
+        assert_eq!(ui.get_sort_column(), -1, "{name} let a covered header sort");
+        set_open(&ui, false);
+    }
+    click();
+    assert_eq!(ui.get_sort_column(), 0);
+}
+
+#[test]
+fn accessible_about_action_opens_the_popup() {
+    let (ui, _rows) = result_table();
+    let shown = || ElementHandle::find_by_element_type_name(&ui, "AboutSlint").count();
+    assert_eq!(shown(), 0);
+    by_label(&ui, "About Slint").invoke_accessible_default_action();
+    assert_eq!(shown(), 1);
+}

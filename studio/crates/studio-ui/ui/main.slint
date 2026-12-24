@@ -263,7 +263,7 @@ export component MainWindow inherits Window {
     }
 
     Rectangle {
-      visible: !root.settings-open && !root.history-open && !root.setup-open;
+      visible: !root.settings-open && !root.history-open && !root.setup-open && !root.coverage-open;
       VerticalLayout {
         padding: 0px; spacing: 0px;
         // Keep every action visible at the minimum width. The narrow header has

@@ -16,6 +16,7 @@ name: rmasscan
 
 on:
   push:
+    branches: [main]
     paths:
       - "rmasscan/**"
       - ".github/workflows/rmasscan.yml"
@@ -26,6 +27,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: rmasscan-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always

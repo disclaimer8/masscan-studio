@@ -138,3 +138,51 @@ fn v3_history_and_archived_metadata_survive_without_an_importer() {
     drop(c);
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn wait_and_retries_survive_reopen_and_defaults_keep_the_stored_text() {
+    let d = dir();
+    let legacy = r#"{"targets":"198.18.0.2","ports":"8000-8007","exclusions":"","seed":"42","rate":100,"backend":"Simulation"}"#;
+    let plain = Job::example(Backend::Simulation);
+    let mut tuned = plain.clone();
+    tuned.wait_secs = 12;
+    tuned.retries = 3;
+    let mut db = Store::open(&d).unwrap();
+    db.save_profile(None, "a", &plain).unwrap();
+    db.save_profile(None, "b", &tuned).unwrap();
+    db.begin([1; 16], [2; 16], &plain, false).unwrap();
+    db.begin([3; 16], [4; 16], &tuned, false).unwrap();
+    let mut invalid = plain.clone();
+    invalid.retries = studio_protocol::MAX_RETRIES + 1;
+    assert!(db.save_profile(None, "c", &invalid).is_err());
+    assert!(db.begin([5; 16], [6; 16], &invalid, false).is_err());
+    drop(db);
+    let sql = rusqlite::Connection::open(d.join("history.sqlite3")).unwrap();
+    for query in [
+        "SELECT job FROM profiles WHERE name='a'",
+        "SELECT job FROM scans WHERE id=x'01010101010101010101010101010101'",
+    ] {
+        let text: String = sql.query_row(query, [], |r| r.get(0)).unwrap();
+        assert_eq!(text, legacy);
+    }
+    // A row written by an earlier build carries neither field.
+    sql.execute(
+        "INSERT INTO profiles(id,name,name_key,job) VALUES(?1,'old','old',?2)",
+        rusqlite::params![[7u8; 16].as_slice(), legacy],
+    )
+    .unwrap();
+    drop(sql);
+    let db = Store::open(&d).unwrap();
+    let jobs: Vec<_> = db.profiles().unwrap().into_iter().map(|p| p.job).collect();
+    assert_eq!(jobs, [plain.clone(), tuned.clone(), plain.clone()]);
+    let scans = db.scans().unwrap();
+    assert_eq!(scans.len(), 2);
+    for scan in scans {
+        assert_eq!(
+            scan.job,
+            if scan.scan == [1; 16] { &plain } else { &tuned }.clone()
+        );
+    }
+    drop(db);
+    std::fs::remove_dir_all(d).unwrap();
+}

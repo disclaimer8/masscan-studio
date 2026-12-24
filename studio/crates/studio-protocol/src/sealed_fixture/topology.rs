@@ -26,6 +26,8 @@ pub fn job() -> Job {
         seed: "42".into(),
         rate: 4,
         backend: Backend::MacNetwork,
+        wait_secs: crate::DEFAULT_WAIT_SECS,
+        retries: crate::DEFAULT_RETRIES,
     }
 }
 

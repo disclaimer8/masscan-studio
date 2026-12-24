@@ -306,3 +306,116 @@ fn accepted_singleton_spelling_never_loses_explicit_provenance() {
     r.routes.excluded.insert(ip(1), ExcludedReason::OwnAddress);
     assert!(j.admit_network(&r.routes).is_err());
 }
+fn hex(bytes: [u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+#[test]
+fn default_wait_and_retries_keep_saved_job_bytes_and_digests() {
+    // Values recorded from the build before wait and retries became settings.
+    let legacy = r#"{"targets":"198.18.0.2","ports":"8000-8007","exclusions":"","seed":"42","rate":100,"backend":"Simulation"}"#;
+    let job: Job = serde_json::from_str(legacy).unwrap();
+    assert_eq!(job, Job::example(Backend::Simulation));
+    assert_eq!((job.wait_secs, job.retries), (3, 0));
+    assert_eq!(serde_json::to_string(&job).unwrap(), legacy);
+    assert_eq!(
+        hex(job.original_digest().unwrap()),
+        "5d89ac834d16ba99dc7319d00e25470fb4287108a3d9b4adf4cc88029331c3b8"
+    );
+    assert_eq!(
+        hex(rmasscan_engine::job_digest(&job.prepare().unwrap())),
+        "99512295d74e9b2f28b858069c6ec79cd2056f772febc968022f5d85b7891555"
+    );
+    let mut changed = job.clone();
+    changed.wait_secs = 7;
+    changed.retries = 2;
+    let text = serde_json::to_string(&changed).unwrap();
+    assert!(text.ends_with(r#""backend":"Simulation","wait_secs":7,"retries":2}"#));
+    assert_eq!(serde_json::from_str::<Job>(&text).unwrap(), changed);
+    assert_ne!(
+        changed.original_digest().unwrap(),
+        job.original_digest().unwrap()
+    );
+    let plan = changed.prepare().unwrap();
+    assert_eq!(
+        (plan.effective().wait_secs(), plan.effective().retries()),
+        (7, 2)
+    );
+    assert!(serde_json::from_str::<Job>(&legacy.replace("rate", "shard")).is_err());
+}
+#[test]
+fn wait_and_retry_bounds_apply_to_every_profile() {
+    for backend in [
+        Backend::Simulation,
+        Backend::MacFeth,
+        Backend::MacNetwork,
+        Backend::LinuxPhysical,
+    ] {
+        for (wait_secs, retries, valid) in [
+            (1, 0, true),
+            (MAX_WAIT_SECS, MAX_RETRIES, true),
+            (0, 0, false),
+            (MAX_WAIT_SECS + 1, 0, false),
+            (3, MAX_RETRIES + 1, false),
+        ] {
+            let mut job = Job::example(backend);
+            job.wait_secs = wait_secs;
+            job.retries = retries;
+            assert_eq!(job.validate().is_ok(), valid, "{job:?}");
+        }
+    }
+}
+#[test]
+fn network_probe_limit_counts_every_retry() {
+    // Two passes with two sends each: a quarter of the endpoints fits.
+    let (mut j, mut r) = fixture(1024);
+    j.retries = 1;
+    j.wait_secs = 9;
+    assert_eq!(j.probes_per_endpoint(), 4);
+    assert!(j.admit_network(&r.routes).is_err());
+    j.ports = "1-256".into();
+    j.admit_network(&r.routes).unwrap();
+    r.job_digest = j.original_digest().unwrap();
+    let plan = j.prepare_network(&r).unwrap();
+    assert_eq!(
+        (plan.effective().wait_secs(), plan.effective().retries()),
+        (9, 1)
+    );
+    j.ports = "1-257".into();
+    assert!(j.admit_network(&r.routes).is_err());
+    // The stated count is what the engine actually walks and sends.
+    let (mut j, mut r) = fixture(2);
+    j.ports = "1-3".into();
+    j.retries = 2;
+    r.job_digest = j.original_digest().unwrap();
+    let plan = j.prepare_network(&r).unwrap();
+    let mut cursor = plan.cursor_for_nic(0, None).unwrap();
+    let mut sent = 0;
+    while cursor.current().is_some() {
+        cursor.advance_sent();
+        sent += 1;
+    }
+    assert_eq!(sent, plan.range() * j.probes_per_endpoint());
+}
+#[test]
+fn checkpoint_may_stop_inside_a_later_retry_pass() {
+    let mut j = Job::example(Backend::Simulation);
+    j.retries = 1;
+    let plan = j.prepare().unwrap();
+    let check = |index: u64| {
+        let bytes = rmasscan_engine::Checkpoint {
+            format_version: rmasscan_engine::CHECKPOINT_FORMAT_VERSION,
+            engine_version: ENGINE_VERSION,
+            scan_id: [1; 16],
+            attempt_id: [2; 16],
+            job_digest: rmasscan_engine::job_digest(&plan),
+            next_index: index,
+        }
+        .to_bytes();
+        validate_checkpoint(&j, [1; 16], [2; 16], &bytes, &index.to_string())
+    };
+    assert_eq!(plan.range(), 8);
+    for index in [7, 8, 15] {
+        check(index).unwrap();
+    }
+    assert!(check(16).is_err(), "nothing is left to resume");
+}

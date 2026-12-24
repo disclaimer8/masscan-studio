@@ -318,3 +318,85 @@ fn failed_authorization_leaves_simulation_and_history_usable() {
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Pause inside the second of three passes, restart Studio, resume and finish.
+#[test]
+fn simulation_with_retries_pauses_past_the_first_pass_and_resumes_to_the_end() {
+    let runner = std::path::PathBuf::from(env!("CARGO_BIN_EXE_studio-runner"));
+    let dir = std::env::temp_dir().join(format!("studio-retries-{}", id_text(new_id().unwrap())));
+    let mut job = Job::example(Backend::Simulation);
+    job.ports = "8000-8003".into();
+    job.rate = 20;
+    job.wait_secs = 1;
+    job.retries = 2;
+    let total = 4 * job.probes_per_endpoint();
+    assert_eq!(total, 36);
+    // Runs until a terminal state; returns it with the last sent counter.
+    let run = |app: &mut Controller, pause_at: Option<u64>| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let (mut sent, mut pausing) = (0, false);
+        while Instant::now() < deadline {
+            for u in app.poll() {
+                match u {
+                    Update::Progress(value, _) => {
+                        sent = decimal(&value).unwrap();
+                        if !pausing && pause_at.is_some_and(|n| sent >= n) {
+                            app.send(Action::Pause).unwrap();
+                            pausing = true;
+                        }
+                    }
+                    Update::State(s, detail) if s.terminal() => return (s, sent, detail),
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("scan did not finish; sent={sent}");
+    };
+    let mut app = Controller::open(dir.clone(), runner.clone()).unwrap();
+    app.send(Action::Start(job.clone())).unwrap();
+    let (status, first, detail) = run(&mut app, Some(15));
+    assert_eq!(status, Status::Paused, "{detail}");
+    drop(app);
+    let store = studio_store::Store::open(&dir).unwrap();
+    let saved = store.scans().unwrap().remove(0);
+    assert_eq!(saved.job, job);
+    let index = decimal(saved.next_index.as_deref().unwrap()).unwrap();
+    assert!(
+        (5..12).contains(&index),
+        "paused after the first pass: {index}"
+    );
+    // A pause never splits the sends of one step.
+    assert_eq!(first, index * 3);
+    drop(store);
+    let mut app = Controller::open(dir.clone(), runner).unwrap();
+    app.send(Action::Resume).unwrap();
+    let mut second = 0;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut done = false;
+    let mut started = false;
+    while Instant::now() < deadline && !done {
+        for u in app.poll() {
+            match u {
+                Update::Progress(sent, _) => second = decimal(&sent).unwrap(),
+                Update::State(Status::Scanning, _) => started = true,
+                Update::State(s, detail) if started && s.terminal() => {
+                    assert_eq!(s, Status::Completed, "{detail}");
+                    done = true;
+                }
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(done, "resumed scan completes");
+    assert_eq!(first + second, total, "no probe lost or repeated");
+    drop(app);
+    let store = studio_store::Store::open(&dir).unwrap();
+    let saved = store.scans().unwrap().remove(0);
+    assert_eq!(saved.status, Status::Completed);
+    let rows = store.rows(saved.scan).unwrap();
+    assert_eq!(rows.len(), 4, "repeated replies stay one row per endpoint");
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -86,6 +86,8 @@ fn feth_job(ports: &str, seed: &str, rate: u32) -> Job {
         seed: seed.into(),
         rate,
         backend: Backend::MacFeth,
+        wait_secs: studio_protocol::DEFAULT_WAIT_SECS,
+        retries: studio_protocol::DEFAULT_RETRIES,
     }
 }
 impl Plan {

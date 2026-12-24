@@ -272,6 +272,14 @@ fn draft(ui: &MainWindow) -> Result<Job, String> {
             .parse()
             .map_err(|_| "Rate must be an integer")?,
         backend: network_ui::backend(ui.get_backend_index())?,
+        wait_secs: ui
+            .get_job_wait()
+            .parse()
+            .map_err(|_| "Wait must be an integer")?,
+        retries: ui
+            .get_job_retries()
+            .parse()
+            .map_err(|_| "Retries must be an integer")?,
     })
 }
 fn data_dir() -> PathBuf {
@@ -317,6 +325,8 @@ fn fill_settings(ui: &MainWindow, job: &Job) {
     ui.set_job_ports(job.ports.clone().into());
     ui.set_job_exclusions(job.exclusions.clone().into());
     ui.set_job_rate(job.rate.to_string().into());
+    ui.set_job_wait(job.wait_secs.to_string().into());
+    ui.set_job_retries(job.retries.to_string().into());
     ui.set_job_seed(job.seed.clone().into());
     ui.set_backend_index(network_ui::backend_index(job.backend));
     network_ui::settings_changed(ui);

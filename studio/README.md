@@ -4,7 +4,7 @@
 `MacPhysical`, `LinuxPhysical` and `WindowsPhysical`. A saved profile from another
 OS remains readable but cannot start on the wrong OS. The older `MacNetwork`
 profile retains its sealed fixture and single-target acceptance restrictions.
-IPC v5 requires the matching helper. Local builds use ad-hoc signing on macOS.
+IPC v6 requires the matching helper. Local builds use ad-hoc signing on macOS.
 Use the [release checklist](RELEASE-CHECKLIST.md) and
 [integration report](../docs/experiments/2026-11-10-studio-integration.md)
 for the exact scope of verification.
@@ -99,15 +99,21 @@ interface and source, resolve next-hop MACs and retain complete preparation
 coverage. Start waits for the report to be committed to history. Pause/Resume
 pins the job, interface, routes and destination MAC map; a changed snapshot
 requires a new scan. Stop, disconnect and network/clock guards stop the attempt.
-Limits are 2,048 candidates, 1,024 effective addresses, 1,048,576 TCP probes and
-1–1,000 packets/s. IPv6, UDP, hostnames, tunnels and multi-interface jobs are not
-supported in these Studio profiles. Linux uses an authorized root runner and
+Limits are 2,048 candidates, 1,024 effective addresses, 1,048,576 TCP probes
+(including retries) and 1–1,000 packets/s. IPv6, UDP, hostnames, tunnels and
+multi-interface jobs are not supported in these Studio profiles. Linux uses an authorized root runner and
 AF_PACKET; Windows uses same-account UAC and an existing Npcap installation.
 Studio does not install Npcap or change its driver permissions. Windows freezes
 the Npcap device GUID, rather than a potentially ambiguous friendly adapter name.
 
-IPC version 5 requires the matching helper packaged with this build. Existing
-history, profiles and supported engine checkpoints remain readable. CLI retries,
+**Wait** (1–60 seconds, default 3) is how long Studio listens after the last probe;
+Pause also takes that long. **Retries** (0–10, default 0) follows masscan: `n`
+retries send `(n + 1)²` probes to every endpoint, and the check preview shows the
+result. Both are saved with the scan, its profile and its checkpoint. An older
+Studio build cannot open a history that contains non-default values.
+
+IPC version 6 requires the matching helper packaged with this build. Existing
+history, profiles and supported engine checkpoints remain readable. CLI
 sharding and multiple adapters are not exposed by Studio merely because the
 integrated engine supports them.
 

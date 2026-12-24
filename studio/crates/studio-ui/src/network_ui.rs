@@ -51,24 +51,40 @@ pub(super) fn profile_hint(macos: bool, enabled: bool) -> &'static str {
         "This profile scans only the isolated local test network. For authorized devices on your network, choose Mac network · Wi-Fi / Ethernet."
     }
 }
+/// Retries multiply twice, so show the resulting packets and not just the setting.
+fn retries_note(job: &Job) -> String {
+    if job.retries == 0 {
+        String::new()
+    } else {
+        format!(
+            " · retries {} = {} probes per endpoint",
+            job.retries,
+            job.probes_per_endpoint()
+        )
+    }
+}
 pub(super) fn preview(job: &Job) -> Result<String, String> {
     job.validate()?;
     if !job.backend.is_network() {
         let plan = job.prepare()?;
         return Ok(format!(
-            "{} endpoints · wait 3 s · exact seed {}",
+            "{} endpoints{} · wait {} s · exact seed {}",
             plan.range(),
+            retries_note(job),
+            job.wait_secs,
             job.seed
         ));
     }
     let counts = studio_app::requested_counts(job)?;
     let candidates = job.network_targets()?.addresses().len() as u64;
     Ok(format!(
-        "Requested: {} addresses / {} probes · {} unique TCP ports\nCandidates after your exclusions: {candidates} addresses / {} probes\nEffective targets require a route check; eligible targets require neighbour preparation after Start.\nLimits: 2048 candidates, 1024 effective addresses, 1048576 probes, 1000 packets/s.",
+        "Requested: {} addresses / {} probes · {} unique TCP ports\nCandidates after your exclusions: {candidates} addresses / {} probes\nEffective targets require a route check; eligible targets require neighbour preparation after Start.\nWait {} s after the last probe{}\nLimits: 2048 candidates, 1024 effective addresses, 1048576 probes including retries, 1000 packets/s.",
         counts.targets,
         counts.probes,
         counts.ports,
-        candidates * counts.ports
+        candidates * counts.ports * job.probes_per_endpoint(),
+        job.wait_secs,
+        retries_note(job)
     ))
 }
 pub(super) fn readiness(ui: &MainWindow, value: Option<&NetworkReadiness>) {
@@ -108,6 +124,10 @@ pub(super) fn export_coverage(value: &NetworkCoverage) -> ExportCoverage {
             exclusions: value.job.exclusions.clone(),
             seed: value.job.seed.clone(),
             rate: value.job.rate,
+            wait_secs: (value.job.wait_secs != studio_protocol::DEFAULT_WAIT_SECS)
+                .then_some(value.job.wait_secs),
+            retries: (value.job.retries != studio_protocol::DEFAULT_RETRIES)
+                .then_some(value.job.retries),
         },
         original_job_digest: value
             .report
@@ -180,7 +200,7 @@ pub(super) fn coverage(ui: &MainWindow, value: Option<&NetworkCoverage>) -> Opti
         .filter(|(ip, hop)| ip == hop)
         .count();
     let mut details = format!(
-        "Interface {} · source {} · {} direct / {} routed\nOriginal targets ({} selectors): {}\nTCP ports: {} · exclusions: {}\n{}",
+        "Interface {} · source {} · {} direct / {} routed\nOriginal targets ({} selectors): {}\nTCP ports: {} · exclusions: {}\nWait {} s{}\n{}",
         report.interface_name,
         report.source_ipv4,
         direct,
@@ -189,6 +209,8 @@ pub(super) fn coverage(ui: &MainWindow, value: Option<&NetworkCoverage>) -> Opti
         report.original_job.targets,
         report.original_job.ports,
         report.original_job.exclusions,
+        value.job.wait_secs,
+        retries_note(&value.job),
         if value.eligible_targets == 0 {
             "No targets were eligible; no TCP engine started."
         } else {
@@ -232,6 +254,8 @@ pub(super) fn changed_draft(ui: &MainWindow) -> Action {
                 seed: ui.get_job_seed().to_string(),
                 rate: 0,
                 backend: backend(ui.get_backend_index()).unwrap_or(Backend::Archived),
+                wait_secs: studio_protocol::DEFAULT_WAIT_SECS,
+                retries: studio_protocol::DEFAULT_RETRIES,
             };
             ui.set_job_feedback(e.into());
             Action::SetDraft(invalid)

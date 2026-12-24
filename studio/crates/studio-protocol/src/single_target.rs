@@ -67,6 +67,8 @@ impl Intent {
             exclusions: String::new(),
             seed: self.seed.to_string(),
             rate: 1,
+            wait_secs: crate::DEFAULT_WAIT_SECS,
+            retries: crate::DEFAULT_RETRIES,
         }
     }
 }
@@ -341,7 +343,7 @@ mod tests {
         let p = permit();
         let job = p.job();
         assert_eq!(Intent::from_job(&job).unwrap(), p.intent());
-        for kind in 0..10 {
+        for kind in 0..12 {
             let mut bad = job.clone();
             match kind {
                 0 => bad.targets.push_str("/32"),
@@ -353,6 +355,8 @@ mod tests {
                 6 => bad.exclusions = job.targets.clone(),
                 7 => bad.backend = Backend::Simulation,
                 8 => bad.targets = "10.0.0.1".into(),
+                9 => bad.wait_secs = 4,
+                10 => bad.retries = 1,
                 _ => bad.targets = format!("{} ", job.targets),
             };
             assert!(Intent::from_job(&bad).is_err());
@@ -440,6 +444,8 @@ mod tests {
             exclusions: String::new(),
             seed: "18446744073709551615".into(),
             rate: 1,
+            wait_secs: crate::DEFAULT_WAIT_SECS,
+            retries: crate::DEFAULT_RETRIES,
         };
         assert_eq!(p.job(), job);
         assert!(p.admit_job(&job, &c).is_ok());

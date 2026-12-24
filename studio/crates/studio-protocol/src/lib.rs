@@ -15,7 +15,7 @@ use rmasscan_core::{
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 pub const ENGINE_VERSION: u32 = rmasscan_engine::ENGINE_ALGORITHM_VERSION;
 pub const MAX_FRAME: usize = 131_072;
 pub const MAX_QUEUE: usize = 4 * 1024 * 1024;
@@ -92,6 +92,22 @@ pub const RAW_PROFILES: &[&str] = if cfg!(target_os = "macos") {
 } else {
     &[]
 };
+/// Wait and retries used by every job saved before these settings existed.
+pub const DEFAULT_WAIT_SECS: u32 = 3;
+pub const DEFAULT_RETRIES: u32 = 0;
+/// Pause also lasts this long, so the upper bound stays short. With zero the
+/// engine may finish before it has read the last replies.
+pub const MAX_WAIT_SECS: u32 = 60;
+pub const MAX_RETRIES: u32 = 10;
+fn default_wait_secs() -> u32 {
+    DEFAULT_WAIT_SECS
+}
+fn is_default_wait_secs(value: &u32) -> bool {
+    *value == DEFAULT_WAIT_SECS
+}
+fn is_default_retries(value: &u32) -> bool {
+    *value == DEFAULT_RETRIES
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Job {
@@ -101,6 +117,15 @@ pub struct Job {
     pub seed: String,
     pub rate: u32,
     pub backend: Backend,
+    // Omitted at the default: original_digest covers this JSON, so jobs, reports
+    // and checkpoints saved without these fields must keep the same bytes.
+    #[serde(
+        default = "default_wait_secs",
+        skip_serializing_if = "is_default_wait_secs"
+    )]
+    pub wait_secs: u32,
+    #[serde(default, skip_serializing_if = "is_default_retries")]
+    pub retries: u32,
 }
 impl Job {
     pub fn example(backend: Backend) -> Self {
@@ -111,7 +136,23 @@ impl Job {
             seed: "42".into(),
             rate: 100,
             backend,
+            wait_secs: DEFAULT_WAIT_SECS,
+            retries: DEFAULT_RETRIES,
         }
+    }
+    pub(crate) fn validate_timing(&self) -> Result<(), String> {
+        if !(1..=MAX_WAIT_SECS).contains(&self.wait_secs) || self.retries > MAX_RETRIES {
+            return Err(format!(
+                "Wait must be 1–{MAX_WAIT_SECS} seconds; retries must be 0–{MAX_RETRIES}"
+            ));
+        }
+        Ok(())
+    }
+    /// The engine follows masscan here: it makes `retries + 1` passes over the
+    /// endpoints and sends `retries + 1` probes at every step of each pass.
+    pub fn probes_per_endpoint(&self) -> u64 {
+        let sends = u64::from(self.retries) + 1;
+        sends.saturating_mul(sends)
     }
     pub fn prepare(&self) -> Result<ReadyPlan, String> {
         if self.backend.is_network() {
@@ -128,6 +169,7 @@ impl Job {
         if seed == 0 || !(1..=10_000_000).contains(&self.rate) {
             return Err("Seed must be nonzero; rate must be 1–10000000".into());
         }
+        self.validate_timing()?;
         for text in [&self.targets, &self.exclusions, &self.ports] {
             if text.len() >= 65536 {
                 return Err("Input exceeds 65535 UTF-8 bytes".into());
@@ -182,13 +224,14 @@ impl Job {
                 excludes,
                 seed,
                 max_rate: f64::from(self.rate),
-                wait_secs: 3,
+                wait_secs: self.wait_secs,
+                retries: self.retries,
                 ..Default::default()
             },
             Operation::Scan,
         )
         .map_err(|e| e.to_string())?;
-        ReadyPlan::new(
+        ReadyPlan::with_retries(
             eff,
             AdapterBinding {
                 interface_id: if self.backend == Backend::Simulation {
@@ -203,6 +246,7 @@ impl Job {
                 next_hop_mac: [2, 172, 0, 0, 0, 2],
                 source_ports: (40000, 40000),
             },
+            None,
         )
         .map_err(|e| e.to_string())
     }
@@ -386,7 +430,7 @@ pub fn validate_checkpoint(
         || cp.attempt_id != attempt
         || cp.job_digest != rmasscan_engine::job_digest(&plan)
         || cp.next_index != decimal(index)?
-        || cp.next_index >= plan.range()
+        || cp.next_index >= plan.effective_end(0)
     {
         return Err("Checkpoint does not match the saved job/attempt".into());
     }

@@ -902,6 +902,8 @@ impl<H: Host> Ctx<'_, H> {
             rate: 4,
             exclusions: String::new(),
             backend: studio_protocol::Backend::MacFeth,
+            wait_secs: studio_protocol::DEFAULT_WAIT_SECS,
+            retries: studio_protocol::DEFAULT_RETRIES,
         };
         if scan.status != studio_protocol::Status::Paused || scan.job != expected {
             return Err("Resume history does not match the acceptance job".into());
@@ -2198,6 +2200,8 @@ mod tests {
             seed: "1".into(),
             rate: 100,
             backend: Backend::MacFeth,
+            wait_secs: studio_protocol::DEFAULT_WAIT_SECS,
+            retries: studio_protocol::DEFAULT_RETRIES,
         };
         st.begin(scan, attempt, &job, false).unwrap();
         let ev = |n, p| Envelope::new([1; 16], scan, attempt, n, p);

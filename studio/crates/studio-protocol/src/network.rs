@@ -80,6 +80,7 @@ impl Job {
         if decimal(&self.seed)? == 0 || !(1..=1000).contains(&self.rate) {
             return Err("Network seed must be nonzero; rate must be 1–1000".into());
         }
+        self.validate_timing()?;
         if [&self.targets, &self.exclusions, &self.ports]
             .iter()
             .any(|s| s.len() >= 65536)
@@ -140,10 +141,11 @@ impl Job {
         if n == 0
             || n > 1024
             || plan.excluded.len() > 2048 - n
-            || n as u64 * ports(self)?.count() > MAX_NETWORK_PROBES
+            || (n as u64 * ports(self)?.count()).saturating_mul(self.probes_per_endpoint())
+                > MAX_NETWORK_PROBES
         {
             return Err(
-                "Network limit is 1024 effective addresses, 2048 candidates and 1048576 probes"
+                "Network limit is 1024 effective addresses, 2048 candidates and 1048576 probes including retries"
                     .into(),
             );
         }
@@ -211,7 +213,8 @@ impl Job {
                 targets: mass,
                 seed: decimal(&self.seed)?,
                 max_rate: f64::from(self.rate),
-                wait_secs: 3,
+                wait_secs: self.wait_secs,
+                retries: self.retries,
                 ..Default::default()
             },
             Operation::Scan,
@@ -221,7 +224,7 @@ impl Job {
             .routes
             .source_mac
             .ok_or("Missing executable source MAC")?;
-        ReadyPlan::with_destinations(
+        ReadyPlan::with_retries(
             effective,
             AdapterBinding {
                 interface_id: report.routes.interface_name.clone(),
@@ -235,11 +238,13 @@ impl Job {
                     .ok_or("Missing destination MAC")?,
                 source_ports: (40000, 40000),
             },
-            report
-                .destinations
-                .iter()
-                .map(|(ip, mac)| (u32::from(*ip), *mac))
-                .collect(),
+            Some(
+                report
+                    .destinations
+                    .iter()
+                    .map(|(ip, mac)| (u32::from(*ip), *mac))
+                    .collect(),
+            ),
         )
         .map_err(|e| e.to_string())
     }

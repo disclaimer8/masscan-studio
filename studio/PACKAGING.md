@@ -41,7 +41,8 @@ path supplied by the manifest. On macOS it also runs
 that check fails. Older manifests with only selected binaries cannot establish
 complete package coverage; rebuild those packages to use this command. A hash
 manifest establishes consistency with the accompanying manifest, not publisher
-authenticity or native scan acceptance.
+authenticity or native scan acceptance. `verify-package` also requires the
+licence files below, so it rejects packages built before they were added.
 
 ## Platform contents produced by the package command
 
@@ -55,6 +56,34 @@ The Windows build requires `SQLITE3_LIB_DIR` pointing to the verified external
 SQLite DLL/import library. See `scripts/windows-sqlite.ps1`. Building on one host
 does not validate native installation, authorization or packet delivery on the
 other platforms.
+
+## Licence files
+
+Every package contains these files, in the package root on Windows and Linux and
+in `Contents/Resources` on macOS, where they are written before code signing:
+
+| File | Content |
+| --- | --- |
+| `LICENSE` | AGPL-3.0, the licence of Studio and the engine |
+| `NOTICE` | Studio notice: masscan attribution and Slint |
+| `NOTICE-rmasscan` | Copy of `rmasscan/NOTICE` |
+| `THIRD-PARTY-NOTICES.txt` | Crates of the shipped executables with their licence texts |
+| `RUST-STANDARD-LIBRARY-NOTICES.html` | Notices of the standard library, copied from the pinned toolchain |
+| `SOURCE.txt` | Repository and exact commit; warns when the worktree was dirty |
+
+The third-party list follows the normal dependencies that `cargo tree` resolves
+for the package target. The same lockfile, toolchain and target give the same bytes.
+A crate without a licence text stops the build until its text is reviewed and added
+to [licences](licences/README.md). To review a target without packaging it:
+
+```sh
+cargo xtask third-party-notices /tmp/notices.txt x86_64-pc-windows-msvc
+```
+
+**Open:** Slint is offered under GPL-3.0-only, the Slint Royalty-free License 2.0 or
+the Slint Software License 3.0. The project owner has not recorded a choice, and
+`NOTICE` says so. All three texts are included. Record the choice, and meet the
+conditions of the chosen licence, before a public release.
 
 ## Linux baseline release
 

@@ -52,4 +52,6 @@ enforces it (CI workflow `language-guard.yml`, no path filter), and
 ## Licence
 
 `rmasscan/` is AGPL-3.0-only; masscan is copyright Robert David Graham. See
-`rmasscan/LICENSE` and `rmasscan/NOTICE`.
+`rmasscan/LICENSE` and `rmasscan/NOTICE`. `studio/` is AGPL-3.0-only too, with
+[its own notice](studio/NOTICE); `LICENSE` is the same text. Studio packages
+[carry the licence files](studio/PACKAGING.md#licence-files).

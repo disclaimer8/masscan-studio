@@ -39,7 +39,8 @@ and `sqlite3.dll`; keep them together.
 the complete package file inventory, protocol version and enabled profiles.
 `cargo xtask verify-package dist/build-…` checks package integrity; see
 [PACKAGING.md](PACKAGING.md) for optimized builds and signing limits.
-No Npcap or Nmap is bundled.
+No Npcap or Nmap is bundled. Licence texts, notices and the source revision
+accompany every package; see [Licence files](PACKAGING.md#licence-files).
 
 History lives in `~/Library/Application Support/Masscan Studio
 Rust` on macOS, `%LOCALAPPDATA%/Masscan Studio` on Windows, and

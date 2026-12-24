@@ -1,6 +1,10 @@
 # Studio runner authorization
 
-Status: macOS, Linux and Windows session bootstrap implemented; raw scanning open only for the Mac feth profile on macOS, closed on Windows and Linux.
+Status: macOS, Linux and Windows session bootstrap implemented. Each OS enables its
+own ordinary network profile (`MacPhysical`, `LinuxPhysical`, `WindowsPhysical`);
+macOS also has the `MacFeth` and `MacNetwork` fixture profiles. An enabled profile is
+not an accepted one: native packet acceptance is recorded for macOS only, and the open
+items are in the [release checklist](RELEASE-CHECKLIST.md).
 Windows same-account desktop UAC and elevated runner lifetime passed native
 acceptance on 2026-10-26. Trusted installation remains a separate prerequisite.
 See VERIFICATION.md for exact package provenance and acceptance limits.
@@ -71,8 +75,8 @@ proof of process death.
 
 The endpoint is removed when the session closes; removal checks its saved
 device/inode. The protocol has separate version, session/attempt IDs and strictly
-ordered frames. Protocol v3 retains the legacy read-only CheckNetwork command and
-adds job-bound physical route checks and durable preparation-report acknowledgement.
+ordered frames. The protocol retains the legacy read-only CheckNetwork command next to
+job-bound physical route checks and durable preparation-report acknowledgement.
 
 ## macOS installation and launch
 
@@ -119,8 +123,10 @@ After elevation, the runner sets PR_SET_PDEATHSIG(SIGKILL), checking its parent
 PID before and after. The spawning controller thread stays alive for the session.
 Socket closure ends the session; if credentials prevent the UI from killing a
 root child, bounded cleanup delegates only reaping to a waiter. The runner's
-disconnect/UI checks and parent-death signal govern exit. Linux preflight currently
-reports unavailable and keeps raw scanning closed on Linux.
+disconnect/UI checks and parent-death signal govern exit. The legacy CheckNetwork
+command inspects the Mac feth stand and therefore reports unavailable on Linux and
+Windows; `LinuxPhysical` uses the job-bound route check and starts only in the
+authorized root runner.
 
 CI uses a temporary XML policy granting only its exact hash-addressed runner in
 a disposable GitHub VM. It removes the policy after the probe and never bundles
@@ -141,7 +147,8 @@ engine or emits packets.
 Preflight commands have five-second deadlines and two-MiB output limits.
 Socket EOF cancels an outstanding command, kills/reaps it and aborts the check.
 CheckNetwork is a pre-start observation. The active-attempt guard below is
-separate; raw execution and its live drift acceptance are still gated.
+separate; the live drift cases it has passed are listed under "Acceptance still
+required" and in the release checklist.
 
 ## Fixed macOS feth preflight
 
@@ -165,7 +172,7 @@ backwards wall clock, while processing an attempt. This also applies to
 Simulation without reading the host network. It is a conservative interruption
 policy, not a native pre-sleep notification or detection of every short sleep.
 
-The gated Mac feth execution path additionally creates one observer worker per
+The Mac feth execution path additionally creates one observer worker per
 attempt, repeating the full read-only preflight against the original manifest.
 Checks begin immediately, then wait one second between probes. The observation
 and freshness budget is three seconds, measured from the beginning of a complete
@@ -184,22 +191,26 @@ and any later resume requires a new preflight.
 Polling can miss transient changes between observations. OS-tool output is not
 an atomic network snapshot; this does not guarantee zero transmitted packets
 after drift or detect every interface recreation with identical configuration.
-This fixed-stand observer covers Mac feth only. The separately implemented physical
-observer below remains behind a closed execution gate. Linux/Windows raw observers
-and native sleep hooks remain separate work.
+This fixed-stand observer covers Mac feth only. The network profiles on macOS, Linux
+and Windows use the snapshot observer described below. Native sleep hooks remain
+separate work.
 
-## Gated physical macOS preparation
+## Network profile preparation
 
-The visible Mac network profile uses job-specific **Check network** and
+`MacNetwork` and the ordinary `MacPhysical`, `LinuxPhysical` and `WindowsPhysical`
+profiles share this path. `raw_profile_enabled` is a compile-time check per OS: a
+profile runs only on its own OS, and no environment bypass exists. `MacNetwork`
+additionally requires its sealed fixture or single-target policy and never falls back
+to `MacPhysical`. The network profiles use job-specific **Check network** and
 **Authorize session…** actions, preserving legacy feth callers. Settings and route
 checks send no ARP/TCP and never open packet adapters. A successful unprivileged
 route check may include a masked source MAC; it cannot prove executable adapter
-identity, helper authorization, neighbour response or packet access. The compile-time
-physical execution gate stays closed; no environment bypass exists.
+identity, helper authorization, neighbour response or packet access.
 
-For the implemented gated execution path, only explicit Start begins neighbour
-preparation, after independent privileged source/route validation and bounded
-admission. Route observations have a ten-second budget; ARP has a 35-second
+Opening the adapter requires the authorized runner: root on macOS and Linux, an
+elevated process on Windows. Only explicit Start begins neighbour preparation,
+after independent privileged source/route validation and bounded admission.
+Route observations have a ten-second budget; ARP has a 35-second
 total deadline and at most three requests per distinct next hop at 100 frames/s,
 with one-second response windows. Stop, Lock and disconnect cancel observation,
 preparation and report waiting. The immutable report commits to History before
@@ -212,8 +223,11 @@ with a three-second observation/freshness budget, one-second polling and the
 existing five-second scheduling-gap policy. Resume must revalidate the frozen
 report and eligible destination MAC map before packet access. Previously unresolved
 targets cannot silently join Resume. These are implemented constraints covered by
-fake tests, not measured live-network guarantees. Multi-peer/routed sealed-lab,
-physical Wi-Fi/Ethernet and owned remote-server acceptance remain pending.
+fake tests, not measured live-network guarantees. Live evidence so far is macOS only:
+the sealed multi-peer/routed fixture with partial neighbour coverage and an
+interface-down interruption, two direct owned peers, and one routed probe to an owned
+server. The [release checklist](RELEASE-CHECKLIST.md), section 2, names the exact
+builds and what is still open.
 
 ## Acceptance still required
 
@@ -224,13 +238,16 @@ physical Wi-Fi/Ethernet and owned remote-server acceptance remain pending.
   2026-10-26). Restart/resume and live permanent-ARP drift passed the bounded
   2026-10-27 acceptance (`docs/experiments/2026-10-27-studio-restart-guard.md`).
   Still NOT RUN: sleep/wake, VPN and other live drift scenarios.
-- Windows and Linux raw profiles stay closed (`raw_profile_enabled` is false there) until
-  their own live acceptance passes.
+- `LinuxPhysical` and `WindowsPhysical` are enabled on their own OS, but no native packet
+  acceptance is recorded for them: delivery is **NOT RUN** on both.
+- Partial neighbour coverage on the ordinary physical profiles, and network loss,
+  route/VPN changes and sleep/wake on them, remain open.
 - Windows alternate-account UAC refusal still needs a real second-account test;
   Linux desktop session-authorization password prompt/cancellation remains a
   manual acceptance item. The 2026-10-28 Linux setup installation check does not
   cover that separate authorization path.
-- No physical NIC or three-OS raw support follows from this implementation.
+- An enabled profile, CI or Simulation does not establish packet delivery on a given OS,
+  interface or network; each acceptance covers only the build and path it names.
 
 ## Windows simulation session transport
 

@@ -1562,6 +1562,8 @@ fn for_each_probe_nic0(
 /// main-ptrace.c:97: `SENT (%5.4f) TCP  %-21s > %-21s %s` (для ICMP :67-70, UDP :57-59 и SCTP :108-111, см. ниже). Адреса и флаги разбираются из самого кадра, как
 /// `preprocess_frame` в C.
 fn trace_line(secs: f64, frame: &[u8]) -> String {
+    // Тег `--vlan` C снимает в `preprocess_frame`; дальше смещения как у кадра без тега.
+    let frame = &frame[rmasscan_core::receive::vlan_tags_len(frame)..];
     if frame[12..14] == [0x08, 0x06] {
         // main-ptrace.c:44-54 (`FOUND_ARP`): `%s (%5.4f) ARP  %-21s > %-21s %s\n`; из `[ip]:port` убран порт
         // (`*strchr(.., ':') = '\0'`), последнее поле это opcode: `request`, `response` или `unknown(N)`.

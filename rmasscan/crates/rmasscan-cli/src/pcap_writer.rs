@@ -3,7 +3,7 @@
 //! (`rawsock-pcapfile.c:857-932`) и места записи в приёмном потоке (`main.c:829, 935, 943-951`) из masscan
 //! © Robert David Graham (github.com/robertdavidgraham/masscan, HEAD 8e6b3b0).
 //!
-//! Движок отдаёт приёмнику каждый входящий кадр не длиннее 1514 байт до разбора; фильтр "кадр адресован нашему
+//! Движок отдаёт приёмнику каждый входящий кадр не длиннее 1514 байт (без тегов 802.1Q) до разбора; фильтр "кадр адресован нашему
 //! `ip_me` и `port_me`" принадлежит писателю (`is_my_ip` `main.c:829`, `is_my_port` `main.c:935`). Запись идёт до
 //! проверки SYN-cookie и дедупликации (`main.c:943-951`), поэтому SYN-ACK и RST с плохим cookie на наш адрес и порт
 //! оба попадают в файл, а чужой кадр нет. Один писатель под `Mutex` обслуживает все RX-потоки всех адаптеров (в C
@@ -12,10 +12,9 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use rmasscan_core::packet::LinkType;
+use rmasscan_core::receive::{frame_too_long, vlan_tags_len};
 use rmasscan_engine::PcapSink;
-
-/// Самый длинный кадр, который C пишет в захват (`main.c:943`).
-pub const MAX_FRAME: usize = 1514;
 
 /// Заголовок файла: magic LE `d4 c3 b2 a1`, версия 2.4, `snaplen = 65535`, `linktype = 1` (Ethernet)
 /// (`rawsock-pcapfile.c:669-712`: `buf[20] = linktype`).
@@ -72,14 +71,19 @@ impl PcapWriter {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Адресован ли кадр одному из наших адаптеров: Ethernet/IPv4, не фрагмент, TCP, адрес назначения в диапазоне
+    /// Адресован ли кадр (с тегами 802.1Q или без) одному из наших адаптеров: Ethernet/IPv4, не фрагмент, TCP, адрес назначения в диапазоне
     /// `adapter-ip` и порт назначения в `source_ports` (`main.c:829, 935`); либо Ethernet/IPv6 (после необязательного
     /// Hop-by-Hop, как приёмник), TCP, адрес назначения это `source_ipv6` адаптера.
     pub fn is_ours(&self, frame: &[u8]) -> bool {
-        if frame.len() <= MAX_FRAME && frame.get(12..14) == Some(&[0x86, 0xdd][..]) {
+        if frame_too_long(frame, LinkType::Ethernet) {
+            return false;
+        }
+        // Дальше смещения как у кадра без тега; MAC-адреса здесь не читаются.
+        let frame = &frame[vlan_tags_len(frame)..];
+        if frame.get(12..14) == Some(&[0x86, 0xdd][..]) {
             return self.is_ours_v6(frame);
         }
-        if frame.len() > MAX_FRAME || frame.len() < 14 + 20 + 4 || frame[12..14] != [0x08, 0x00] {
+        if frame.len() < 14 + 20 + 4 || frame[12..14] != [0x08, 0x00] {
             return false;
         }
         let ip = &frame[14..];
@@ -192,6 +196,29 @@ mod tests {
     }
 
     const ME: u32 = 0xc612_0005;
+    const MAX_FRAME: usize = rmasscan_core::receive::MAX_FRAME_LEN;
+
+    fn tagged(f: &[u8]) -> Vec<u8> {
+        [&f[..12], &[0x81, 0, 0, 42], &f[12..]].concat()
+    }
+
+    /// Кадр с тегом 802.1Q (Linux возвращает тег на приёме) попадает в захват целиком, с тегом; предел длины тег не
+    /// считает, обрезанный тег не паника.
+    #[test]
+    fn tagged_frames_are_recorded_with_their_tag() {
+        let mem = Mem::default();
+        let w = writer(&mem, one(ME));
+        let f = tagged(&frame(ME, 40000, 60));
+        w.record(&f, 1);
+        w.record(&tagged(&frame(ME + 1, 40000, 60)), 2);
+        w.record(&tagged(&frame(ME, 40000, MAX_FRAME + 1)), 3);
+        w.finish().unwrap();
+        assert_eq!(&mem.0.lock().unwrap()[40..], &f[..]);
+        assert!(w.is_ours(&tagged(&tagged(&frame(ME, 40000, MAX_FRAME)))));
+        for n in 0..42 {
+            assert!(!w.is_ours(&f[..n]), "{n}");
+        }
+    }
 
     /// Ethernet + IPv4 + 20 байт TCP на `dst:port`; остальное нули.
     fn frame(dst: u32, port: u16, len: usize) -> Vec<u8> {
@@ -311,6 +338,8 @@ mod tests {
         let w = writer(&mem, t);
         assert!(w.is_ours(&frame6(ME6, 40000, false)));
         assert!(w.is_ours(&frame6(ME6, 40015, true)));
+        assert!(w.is_ours(&tagged(&frame6(ME6, 40015, true))));
+        assert!(!w.is_ours(&tagged(&frame6(ME6 + 1, 40000, false))));
         assert!(!w.is_ours(&frame6(ME6 + 1, 40000, false)));
         assert!(!w.is_ours(&frame6(ME6, 40016, false)));
         let mut udp = frame6(ME6, 40000, false);

@@ -302,7 +302,7 @@ pub struct Cli {
         help = "Randomize the order of hosts (always on; accepted as a no-op, as in masscan)"
     )]
     pub randomize_hosts: bool,
-    // main-conf.c:3025-3027: тег 802.1Q адаптера; кадры с тегом порт не строит — живой скан отказывает в validate.
+    // main-conf.c:3025-3027: тег 802.1Q адаптера; кадры IPv4 уходят с тегом, шаблон IPv6, как у C, без тега.
     #[arg(
         long,
         alias = "adapter-vlan",

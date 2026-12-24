@@ -25,8 +25,8 @@
 //! # Отличия от C (намеренные, жёстче)
 //! - IHL < 5 и смещение данных TCP < 5 отклоняются (C: `px[12]>>2` без маски
 //!   и без нижней границы).
-//! - VLAN (0x8100/0x88A8/0x9100) возвращает [`ParseError::Unsupported`], а не
-//!   разбирается; в IPv4 не интерпретируется никогда.
+//! - Теги 802.1Q (0x8100, в том числе вложенные) снимаются, как в C, id не
+//!   проверяется; теги 0x88A8 и 0x9100 возвращают [`ParseError::Unsupported`].
 //! - Кадр длиннее 1514 байт это [`ParseError::FrameTooLong`] (C: `continue`).
 //! - Контрольные суммы IPv4/TCP проверяются (C этого не делает, "TODO: verify
 //!   checksum"); политика задаётся [`ChecksumPolicy`], по умолчанию `Verify`.
@@ -253,11 +253,11 @@ pub fn parse_reply_with(
     plan: &ReadyPlan,
     policy: ChecksumPolicy,
 ) -> Result<Option<Reply>, ParseError> {
-    if frame.len() > MAX_FRAME_LEN {
+    if frame_too_long(frame, link) {
         return Err(ParseError::FrameTooLong(frame.len()));
     }
     // ARP-скан: ответ ARP это не IPv4, он разбирается до `locate_ipv4` (main.c:874-906, `FOUND_ARP`).
-    if link == LinkType::Ethernet && be16_at(frame, 12) == Some(0x0806) {
+    if link == LinkType::Ethernet && matches!(ethernet_inner(frame), Ok((0x0806, _))) {
         return Ok(parse_arp_reply(frame, plan));
     }
     let Some(ip) = locate_ipv4(frame, link)? else {
@@ -285,7 +285,7 @@ pub fn parse_reply_with(
 /// (`length = offset + total_length`, `src/proto-preprocess.c:109`, затем `app_length = length - app_offset`, `:173`).
 /// `None`: кадр не UDP (ARP, TCP, ICMP, ...), искажён или длиннее [`MAX_FRAME_LEN`].
 pub fn udp_payload(frame: &[u8], link: LinkType) -> Option<&[u8]> {
-    if frame.len() > MAX_FRAME_LEN {
+    if frame_too_long(frame, link) {
         return None;
     }
     if link == LinkType::Ethernet && be16_at(frame, 12) == Some(0x0806) {
@@ -369,6 +369,23 @@ pub(crate) fn locate_ipv6(frame: &[u8], link: LinkType) -> Result<Option<&[u8]>,
             _ => Ok(None),
         },
     }
+}
+
+/// Сколько байт в Ethernet-кадре занимают теги 802.1Q между MAC-адресами и внутренним EtherType. Кадр без первых
+/// `vlan_tags_len` байт лежит по смещениям кадра без тега, кроме MAC-адресов.
+pub fn vlan_tags_len(frame: &[u8]) -> usize {
+    let (tags, _) = frame.get(12..).unwrap_or_default().as_chunks::<4>();
+    4 * tags.iter().take_while(|t| t[..2] == [0x81, 0x00]).count()
+}
+
+/// Длиннее ли кадр предела [`MAX_FRAME_LEN`]. Теги 802.1Q в предел не входят, иначе полный сегмент (MSS 1460) внутри
+/// VLAN терялся бы. Отличие от C: `length > 1514` (main.c:799) считает и тег, который возвращает libpcap.
+pub fn frame_too_long(frame: &[u8], link: LinkType) -> bool {
+    let tags = match link {
+        LinkType::Ethernet => vlan_tags_len(frame),
+        LinkType::Null | LinkType::Raw => 0,
+    };
+    frame.len() - tags > MAX_FRAME_LEN
 }
 
 /// Внутренний EtherType и полезная нагрузка Ethernet-кадра после снятия тегов 802.1Q
@@ -876,7 +893,7 @@ fn is_our_reply6(plan: &ReadyPlan, (ip_them, port_index): (u128, u32), ip_me: u1
 /// ответе они равны. Дубликаты отсекает `DedupCache` по `(spa, tpa)`, как в C.
 ///
 /// Строже C: кодек [`decode`] принимает только Ethernet/IPv4 с длинами 6 и 4 (C берёт любые длины из заголовка), а
-/// кадр с VLAN-тегом и всё нечитаемое это `None` (в C `continue`). Это не ошибка разбора: чужой ARP на проводе
+/// кадр с тегом 802.1ad и всё нечитаемое это `None` (в C `continue`). Теги 802.1Q снимаются, как у C. Это не ошибка разбора: чужой ARP на проводе
 /// обычное дело.
 fn parse_arp_reply(frame: &[u8], plan: &ReadyPlan) -> Option<Reply> {
     if !plan.is_arp_scan() {
@@ -2038,6 +2055,17 @@ mod tests_udp_payload {
         let over = eth4(&ipv4_udp(5, 0, None, &[0x5a; 1473]));
         assert_eq!(over.len(), MAX_FRAME_LEN + 1);
         assert_eq!(udp_payload(&over, LinkType::Ethernet), None);
+        // Тег 802.1Q предел не съедает: те же 1472 байта проходят в кадре 1518 байт, 1473 нет.
+        let tagged = |f: &[u8]| [&f[..12], &[0x81, 0, 0, 42], &f[12..]].concat();
+        assert_eq!(
+            udp_payload(&tagged(&max), LinkType::Ethernet).map(<[u8]>::len),
+            Some(1472)
+        );
+        assert_eq!(udp_payload(&tagged(&over), LinkType::Ethernet), None);
+        assert_eq!(vlan_tags_len(&tagged(&tagged(&max))), 8);
+        assert_eq!(vlan_tags_len(&[0x81; 13]), 0);
+        // Вне Ethernet байты 12..14 тегом не бывают.
+        assert!(frame_too_long(&tagged(&max), LinkType::Raw));
     }
 
     /// Длина UDP короче IP-пакета: нагрузка идёт до конца IP-пакета, как `app_length` C (`length = offset +

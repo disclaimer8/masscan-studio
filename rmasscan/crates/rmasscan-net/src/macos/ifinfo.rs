@@ -4,15 +4,18 @@
 use crate::network_plan::{InterfaceObservation, Ipv4Prefix, check_observation};
 use std::ffi::{CStr, CString};
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use rmasscan_core::packet::LinkType;
 use rmasscan_core::probe::AdapterBinding;
 
-use super::sys::IFT_ETHER;
+use super::addr6::{In6Ifreq, SIOCGIFAFLAG_IN6, usable_addrs6};
+use super::sys::{IFT_ETHER, ioctl_ptr};
 use super::{Errno, errno_msg};
 use crate::adapter_common::valid_ifname;
 use crate::discover::{DARWIN_MASKED_MAC, Iface};
+use crate::unix_sys::socket;
 use crate::{IfaceReport, NetError};
 
 /// Канальный уровень интерфейса (из AF_LINK).
@@ -247,19 +250,47 @@ impl IfaceInfo for OsIface {
     }
 }
 
-/// Адреса IPv6 интерфейса `name` в порядке `getifaddrs` (без KAME-зоны). Флагов DAD `getifaddrs` не даёт: правило
-/// выбора источника в `discover` берёт первый пригодный не link-local адрес, как C (`rawsock-getip6.c:230-251`).
+// Раскладка `In6Ifreq` сверяется с `libc` на этапе компиляции.
+const _: () = {
+    assert!(size_of::<In6Ifreq>() == size_of::<libc::in6_ifreq>());
+    assert!(align_of::<In6Ifreq>() == align_of::<libc::in6_ifreq>());
+    assert!(
+        std::mem::offset_of!(In6Ifreq, ifru) == std::mem::offset_of!(libc::in6_ifreq, ifr_ifru)
+    );
+};
+
+/// `SIOCGIFAFLAG_IN6`: флаги `IN6_IFF_*` адреса `ip` интерфейса `name`. Без привилегий, состояние ОС не меняет.
+pub(crate) fn addr6_flags(sock: &OwnedFd, name: &str, ip: Ipv6Addr) -> Result<u32, Errno> {
+    let mut req = In6Ifreq::for_addr(name, ip).ok_or(libc::EINVAL)?;
+    // SAFETY: `req` это `#[repr(C)]`-структура только из байтов (любой образ допустим), запрос без указателей внутри;
+    // размер сверяет `ioctl_ptr`.
+    unsafe { ioctl_ptr(sock.as_raw_fd(), SIOCGIFAFLAG_IN6.into(), &mut req) }?;
+    Ok(req.flags6())
+}
+
+/// Датаграммный сокет `AF_INET6` только для запросов [`addr6_flags`].
+pub(crate) fn addr6_socket() -> Result<OwnedFd, Errno> {
+    socket(libc::AF_INET6, libc::SOCK_DGRAM, 0)
+}
+
+/// Адреса IPv6 интерфейса `name` в порядке `getifaddrs` (без KAME-зоны), пригодные как источник: без tentative и
+/// duplicated, deprecated в конце ([`usable_addrs6`]), как у Linux и Windows; C флагов не смотрит
+/// (`rawsock-getip6.c:230-251`). Если ОС не отвечает на запрос флагов, адрес остаётся.
 pub(crate) fn ipv6_addrs(name: &str) -> Result<Vec<Ipv6Addr>, Errno> {
-    Ok(raw_addrs()?
+    let addrs: Vec<Ipv6Addr> = raw_addrs()?
         .into_iter()
         .filter_map(|a| match a.kind {
             AddrKind::V6(ip) if a.name == name => Some(ip),
             _ => None,
         })
-        .collect())
+        .collect();
+    let sock = addr6_socket();
+    Ok(usable_addrs6(addrs, |ip| {
+        addr6_flags(sock.as_ref().map_err(|e| *e)?, name, ip)
+    }))
 }
 
-/// Все адреса IPv6 хоста (любой интерфейс): назначение среди них это адрес самого хоста.
+/// Все адреса IPv6 хоста (любой интерфейс), в любом состоянии DAD: назначение среди них это адрес самого хоста.
 pub(crate) fn all_ipv6_addrs() -> Result<Vec<Ipv6Addr>, Errno> {
     Ok(raw_addrs()?
         .into_iter()

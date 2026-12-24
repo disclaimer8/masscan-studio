@@ -7,7 +7,10 @@ use std::ffi::c_int;
 use std::mem;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 
-use super::{Errno, RX_SOCKET_BUFFER, TX_SOCKET_BUFFER, ioctl_socket, request_rx_buffer};
+use super::{
+    AUX_SPACE, AuxBuf, Errno, NO_MSG, RX_SOCKET_BUFFER, TX_SOCKET_BUFFER, ioctl_socket,
+    request_rx_buffer, restore_tag, stripped_tag,
+};
 // The helper of task 2b moved to the shared Unix primitives; these tests keep its old name.
 use crate::unix_sys::setsockopt_int as set_int_opt;
 
@@ -34,6 +37,61 @@ fn get_int_opt(fd: BorrowedFd<'_>, level: c_int, name: c_int) -> c_int {
     );
     assert_eq!(len as usize, mem::size_of::<c_int>(), "option length");
     value
+}
+
+/// One `PACKET_AUXDATA` record as the kernel writes it, cut to `controllen` bytes.
+fn tag_of(kind: c_int, status: u32, tpid: u16, tci: u16, controllen: usize) -> Option<(u16, u16)> {
+    let mut buf = AuxBuf([0; AUX_SPACE]);
+    let mut msg = NO_MSG.msg_hdr;
+    msg.msg_control = (&raw mut buf).cast();
+    msg.msg_controllen = AUX_SPACE as _;
+    // SAFETY: all-zero is a valid `tpacket_auxdata` (integers only).
+    let mut aux: libc::tpacket_auxdata = unsafe { mem::zeroed() };
+    (aux.tp_status, aux.tp_vlan_tpid, aux.tp_vlan_tci) = (status, tpid, tci);
+    // SAFETY: `buf` has room for one header and one `tpacket_auxdata` (`AUX_SPACE`) and outlives `msg`.
+    unsafe {
+        let c = libc::CMSG_FIRSTHDR(&raw const msg);
+        (*c).cmsg_level = libc::SOL_PACKET;
+        (*c).cmsg_type = kind;
+        (*c).cmsg_len = libc::CMSG_LEN(mem::size_of_val(&aux) as libc::c_uint) as _;
+        libc::CMSG_DATA(c)
+            .cast::<libc::tpacket_auxdata>()
+            .write_unaligned(aux);
+    }
+    msg.msg_controllen = controllen as _;
+    stripped_tag(&msg)
+}
+
+#[test]
+fn a_stripped_tag_is_read_from_the_auxiliary_data() {
+    let (valid, tpid) = (libc::TP_STATUS_VLAN_VALID, libc::TP_STATUS_VLAN_TPID_VALID);
+    let aux = libc::PACKET_AUXDATA;
+    let tag = |status| tag_of(aux, status, 0x88a8, 0x602a, AUX_SPACE);
+    assert_eq!(tag(valid | tpid), Some((0x88a8, 0x602a)));
+    // Before Linux 3.14 the kernel did not report the TPID.
+    assert_eq!(tag(valid), Some((0x8100, 0x602a)));
+    assert_eq!(tag(tpid), None, "no tag");
+    let other = tag_of(aux + 1, valid, 0x8100, 1, AUX_SPACE);
+    assert_eq!(other, None, "another record");
+    assert_eq!(tag_of(aux, valid, 0x8100, 1, 0), None, "no record");
+}
+
+#[test]
+fn a_stripped_tag_goes_back_after_the_macs() {
+    let frame: Vec<u8> = (0..60).collect();
+    let mut buf = [frame.clone(), vec![0xee; 8]].concat();
+    assert_eq!(restore_tag(&mut buf, 60, (0x8100, 0x602a)), 64);
+    assert_eq!(buf[..12], frame[..12]);
+    assert_eq!(buf[12..16], [0x81, 0, 0x60, 0x2a]);
+    assert_eq!(buf[16..64], frame[12..]);
+    assert_eq!(buf[64..], [0xee; 4]);
+    // No room for the tag, a frame the kernel cut, a frame without two MACs: the bytes stay, the length grows.
+    for (room, len) in [(63, 60), (60, 2000), (60, 11)] {
+        let mut buf = [frame.clone(), vec![0xee; 8]].concat();
+        let before = buf.clone();
+        assert_eq!(restore_tag(&mut buf[..room], len, (0x8100, 1)), len + 4);
+        assert_eq!(buf, before, "{room} {len}");
+    }
 }
 
 #[test]

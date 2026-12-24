@@ -16,13 +16,13 @@ there is no vendored second engine. Studio is a Rust/Slint application.
 ## Build and run
 
 Use the Rust version in `rust-toolchain.toml` and a system SQLite development library. SQLite is dynamically
-linked; `bundled` and `buildtime_bindgen` are not enabled. On Windows, run
+linked, except in macOS packages; `bundled` and `buildtime_bindgen` are not enabled. On Windows, run
 `. ./scripts/windows-sqlite.ps1` in PowerShell first. It downloads the pinned
 official SQLite DLL, checks its SHA-256, and creates an MSVC import library.
 On macOS, use Homebrew SQLite (the macOS 14 system library lacks APIs required
 by rusqlite): `brew install sqlite`, then export
 `SQLITE3_LIB_DIR="$(brew --prefix sqlite)/lib"` before the commands below.
-The packager copies that library into the app and fixes its load path before signing.
+`cargo xtask build` and `package` link the macOS app against that library statically, so the app carries no SQLite dylib.
 
 ```sh
 cd studio

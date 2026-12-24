@@ -762,7 +762,7 @@ const FILE_MAP: &[FileFate] = &[
     (
         "stack-tcp-core.c",
         PART,
-        "proto/tcp tcb/table/stack; таймеры без целосекундной сетки, живой провод не сверён",
+        "proto/tcp tcb/table/stack; таймеры без целосекундной сетки; на живом проводе (окно banners) равны C флаги, нагрузка и относительные seq/ack; окно, TTL и опции TCP там не сравнивались",
     ),
     ("stack-tcp-core.h", PART, "proto/tcp tcb/table"),
     (

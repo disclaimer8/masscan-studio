@@ -18,7 +18,7 @@ use crate::cookie::{syn_cookie_ipv4, syn_cookie_ipv6};
 use crate::packet::{LinkType, Tcp6SynTemplate, TcpSynTemplate};
 use crate::probe::ReadyPlan;
 use crate::receive::{
-    FLAG_RST, MAX_FRAME_LEN, PROTO_TCP, Reply, ipv4_packet, ipv6_packet, is_my_ip, is_my_ip6,
+    FLAG_RST, PROTO_TCP, Reply, frame_too_long, ipv4_packet, ipv6_packet, is_my_ip, is_my_ip6,
     is_my_port, locate_ipv4, locate_ipv6, tcp_header, tcp_status,
 };
 use crate::stack::{ConnAddrs, ConnKey, SegmentIn, SegmentOut};
@@ -38,7 +38,7 @@ const MIN_FRAME_LEN: usize = 60;
 /// `is_my_ip` (`src/main.c:829`), `is_my_port` (`:935`) и проверки сумм IPv4 и TCP включительно. Флаги, набор целей
 /// и cookie не проверяются: это дело движка и стека (`src/main.c:962-1043`).
 ///
-/// `None`: кадр длиннее 1514 байт (`src/main.c:799`), не TCP, искажён, адресован не нам или с неверной суммой.
+/// `None`: кадр длиннее 1514 байт без тегов 802.1Q ([`frame_too_long`]), не TCP, искажён, адресован не нам или с неверной суммой.
 /// IPv6 свой, только если у плана есть `source_ipv6` (как у `parse_reply`). `ttl` это TTL IPv4 или hop limit IPv6
 /// (E1.9: C для IPv6 его не заполняет, `src/proto-preprocess.c:127`). Нагрузка кончается с IP-пакетом (полная длина
 /// IPv4, `payload_length` IPv6), без набивки Ethernet и хвоста захвата.
@@ -49,7 +49,7 @@ const MIN_FRAME_LEN: usize = 60;
 /// отбрасывает такой сегмент до стека, как `parse_reply` с политикой по умолчанию `Verify` отбрасывает SYN-ACK с
 /// неверной суммой. Параметра [`crate::receive::ChecksumPolicy`] у функции нет: путь стека проверяет суммы всегда.
 pub fn tcp_segment<'a>(frame: &'a [u8], link: LinkType, plan: &ReadyPlan) -> Option<SegmentIn<'a>> {
-    if frame.len() > MAX_FRAME_LEN {
+    if frame_too_long(frame, link) {
         return None;
     }
     // ARP разбирается до IPv4 и в стек не идёт (main.c:874-906).

@@ -2405,6 +2405,98 @@ fn a_rst_of_rmasscan_under_noreset_fails() {
     );
 }
 
+/// The second `open` record of `198.18.0.<o>:80` in `step`, `late` s after the first one's second.
+fn repeat_open(sim: &mut Sim, step: &str, o: u8, late: u32) {
+    let st = sim.step_mut(step);
+    let mut again = st
+        .recs
+        .iter()
+        .find(|x| matches!(x, SimRec::TcpStatus { ip, port: 80, .. } if peer_of(*ip) == Some(o)))
+        .unwrap()
+        .clone();
+    if let SimRec::TcpStatus { ts, .. } = &mut again {
+        *ts += late;
+    }
+    st.recs.push(again);
+}
+const OWN_WIRE_ORACLE: &str =
+    "oracle-list: the document's status records are the replies on its wire";
+
+/// C's one-entry dedup bucket: the RST of 198.18.0.4:81 evicts the SYN-ACK of 198.18.0.5:80, so its retransmission
+/// a second later is a second record of C's document (three live windows show it).
+#[test]
+fn a_repeat_of_c_after_a_dedup_eviction_is_a_named_deviation() {
+    let bucket = |o, port| {
+        c_dedup_bucket(
+            Ipv4Addr::new(198, 18, 0, o),
+            port,
+            "198.18.0.9".parse().unwrap(),
+            40000,
+        )
+    };
+    assert_eq!(bucket(5, 80), 0x5ac8);
+    assert_eq!(bucket(4, 81), 0x5ac8);
+    assert_eq!((bucket(2, 81), bucket(3, 80)), (0x5ace, 0x5ace));
+    assert_eq!((bucket(3, 81), bucket(4, 80)), (0x5ac9, 0x5ac9));
+
+    let (v, b) = judge_tcp("t06_noreset", |sim| repeat_open(sim, "oracle-list", 5, 1));
+    assert_eq!(v, PASS, "{b:#?}");
+    // One retransmission after one eviction excuses one record.
+    let (v, b) = judge_tcp("t06_noreset", |sim| {
+        repeat_open(sim, "oracle-list", 5, 1);
+        repeat_open(sim, "oracle-list", 5, 1);
+    });
+    assert_eq!(v, INVALID, "{b:#?}");
+    assert!(has(&b, INVALID, OWN_WIRE_ORACLE), "{b:#?}");
+}
+
+#[test]
+fn a_repeated_record_of_c_without_its_cause_on_the_wire_stays_invalid() {
+    // No retransmission of that SYN-ACK on C's wire.
+    let (v, b) = judge_tcp("t06_noreset", |sim| {
+        repeat_open(sim, "oracle-list", 5, 1);
+        let mut seen = false;
+        sim.step_mut("oracle-list").frames.retain(|(_, f)| {
+            let synack = tcp_head(f)
+                .is_some_and(|h| h.flags == 0x12 && h.sp == 80 && peer_of(h.src) == Some(5));
+            !synack || !std::mem::replace(&mut seen, true)
+        });
+    });
+    assert_eq!(v, INVALID, "{b:#?}");
+    assert!(has(&b, INVALID, OWN_WIRE_ORACLE), "{b:#?}");
+    // Retransmitted, but nothing evicted it: 198.18.0.2:80 shares its bucket with no reply of the scan.
+    // The time of no retransmission: 198.18.0.5:80 is repeated 1 s and 3 s after its SYN-ACK.
+    for (o, late) in [(2, 1), (5, 60)] {
+        let (v, b) = judge_tcp("t06_noreset", |sim| {
+            repeat_open(sim, "oracle-list", o, late)
+        });
+        assert_eq!(v, INVALID, "{o}: {b:#?}");
+        assert!(has(&b, INVALID, OWN_WIRE_ORACLE), "{o}: {b:#?}");
+    }
+    // Only the case that has the deviation: with the stateless RST nothing is repeated.
+    let (v, b) = judge_tcp("t05_stateless_rst", |sim| {
+        repeat_open(sim, "oracle-list", 5, 1)
+    });
+    assert_eq!(v, INVALID, "{b:#?}");
+}
+
+#[test]
+fn a_repeated_record_of_rmasscan_fails() {
+    let (v, b) = judge_tcp("t06_noreset", |sim| {
+        repeat_open(sim, "list", 5, 1);
+        repeat_open(sim, "oracle-list", 5, 1);
+    });
+    assert_eq!(v, FAIL, "{b:#?}");
+    assert!(
+        has(
+            &b,
+            FAIL,
+            "list: the document's status records are the replies on its wire"
+        ),
+        "{b:#?}"
+    );
+}
+
 #[test]
 fn banners_with_noreset_still_need_the_lifetime_rst() {
     let (v, b) = judge_tcp("t04_banners_noreset", |sim| {

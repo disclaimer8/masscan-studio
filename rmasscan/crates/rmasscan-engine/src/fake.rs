@@ -591,6 +591,82 @@ pub fn reply_to_syn6(syn: &[u8], flags: u8) -> Option<Vec<u8>> {
     Some(f)
 }
 
+/// Кадр ответа Ethernet/IPv6 (`86dd`, без заголовков расширения) на наш зонд `req`: адреса и MAC меняются местами, hop
+/// limit 64, `next` и готовый сегмент L4 как есть. Верных сумм сегмента ждёт от вызывающего.
+fn reply_frame6(req: &[u8], next: u8, segment: &[u8]) -> Vec<u8> {
+    let mut f = Vec::with_capacity(54 + segment.len());
+    f.extend_from_slice(&req[6..12]);
+    f.extend_from_slice(&req[..6]);
+    f.extend_from_slice(&[0x86, 0xdd, 0x60, 0, 0, 0]);
+    f.extend_from_slice(&(segment.len() as u16).to_be_bytes());
+    f.extend_from_slice(&[next, 64]);
+    f.extend_from_slice(&req[38..54]); // от цели к нам
+    f.extend_from_slice(&req[22..38]);
+    f.extend_from_slice(segment);
+    f
+}
+
+/// Сумма сегмента ответа на `req` по RFC 8200 §8.1; поле суммы сегмента нулевое.
+fn reply_sum6(req: &[u8], next: u8, segment: &[u8]) -> u16 {
+    let mut pseudo = req[22..54].to_vec();
+    pseudo.extend_from_slice(&(segment.len() as u32).to_be_bytes());
+    pseudo.extend_from_slice(&[0, 0, 0, next]);
+    rfc1071(&[&pseudo, segment])
+}
+
+/// Сегмент L4 нашего зонда Ethernet/IPv6 с Next Header `next` и хотя бы `min` байтами; иначе `None`.
+fn probe_segment6(req: &[u8], next: u8, min: usize) -> Option<&[u8]> {
+    (req.get(12..14) == Some(&[0x86, 0xdd]) && req.get(20) == Some(&next))
+        .then(|| req.get(54..))
+        .flatten()
+        .filter(|s| s.len() >= min)
+}
+
+/// [`reply_to_udp`] для зонда UDP поверх IPv6: порты меняются местами, сумма RFC 8200 (0 уходит как `0xFFFF`). `None`,
+/// если вход не Ethernet/IPv6/UDP.
+pub fn reply_to_udp6(probe: &[u8], payload: &[u8]) -> Option<Vec<u8>> {
+    let udp = probe_segment6(probe, 17, 8)?;
+    let mut u = [&udp[2..4], &udp[..2]].concat();
+    u.extend_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+    u.extend_from_slice(&[0, 0]);
+    u.extend_from_slice(payload);
+    let c = match reply_sum6(probe, 17, &u) {
+        0 => 0xffff,
+        c => c,
+    };
+    u[6..8].copy_from_slice(&c.to_be_bytes());
+    Some(reply_frame6(probe, 17, &u))
+}
+
+/// [`reply_to_sctp`] для зонда INIT поверх IPv6: чанк `chunk_type` (2 INIT ACK, 6 ABORT), verification tag это
+/// `initiate_tag` зонда. `None`, если вход не Ethernet/IPv6/SCTP с чанком INIT.
+pub fn reply_to_sctp6(probe: &[u8], chunk_type: u8) -> Option<Vec<u8>> {
+    let sctp = probe_segment6(probe, 132, 32)?;
+    let mut s = [&sctp[2..4], &sctp[..2], &sctp[16..20], &[0; 4]].concat();
+    let body = if chunk_type == 2 { 16 } else { 0 };
+    s.extend_from_slice(&[chunk_type, 0, 0, 4 + body]);
+    s.resize(s.len() + usize::from(body), 0);
+    let crc = rmasscan_core::checksum::sctp_crc32c(&s);
+    s[8..12].copy_from_slice(&crc.to_be_bytes());
+    Some(reply_frame6(probe, 132, &s))
+}
+
+/// [`reply_to_echo`] для зонда ICMPv6 Echo Request: Echo Reply (129) с телом запроса, `[id|seq]` ^ `id_seq_xor`. `None`,
+/// если вход не Ethernet/IPv6/Echo Request.
+pub fn reply_to_echo6(req: &[u8], id_seq_xor: u32) -> Option<Vec<u8>> {
+    let mut m = probe_segment6(req, 58, 8)?.to_vec();
+    if m[0] != 128 {
+        return None;
+    }
+    m[0] = 129;
+    m[2..4].fill(0);
+    let id_seq = u32::from_be_bytes([m[4], m[5], m[6], m[7]]) ^ id_seq_xor;
+    m[4..8].copy_from_slice(&id_seq.to_be_bytes());
+    let c = reply_sum6(req, 58, &m);
+    m[2..4].copy_from_slice(&c.to_be_bytes());
+    Some(reply_frame6(req, 58, &m))
+}
+
 /// Строит Echo Reply (type 0, Ethernet/IPv4/ICMP, верные суммы) на наш Echo Request: адреса и MAC меняются
 /// местами, `[id|seq]` и паттерн копируются (как делает настоящий хост). `id_seq_xor` портит cookie
 /// (0 оставляет верный). `None`, если вход не Ethernet/IPv4/ICMP Echo Request.

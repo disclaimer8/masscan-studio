@@ -26,7 +26,10 @@ use rmasscan_core::packet::LinkType;
 use rmasscan_core::probe::{AdapterBinding, NicBinding, TargetIp, for_each_probe_nic};
 use rmasscan_core::throttle::Clock;
 use rmasscan_engine::AdapterPair;
-use rmasscan_engine::fake::{FakeAdapter, ManualClock, reply_to_syn, reply_to_syn6};
+use rmasscan_engine::fake::{
+    FakeAdapter, ManualClock, reply_to_echo6, reply_to_sctp6, reply_to_syn, reply_to_syn6,
+    reply_to_udp6,
+};
 use rmasscan_net::arp_resolve::ArpPolicy;
 use rmasscan_net::{Iface, Interfaces, NetError, Route, RouteTable, RouteV6};
 use scratch::Scratch;
@@ -258,6 +261,24 @@ fn respond(
                 0x04
             };
             reply_to_syn6(f, flags).into_iter().collect()
+        }
+        // Датаграмма на открытый порт получает ответ, на закрытый молчание.
+        Some([0x86, 0xdd]) if f[20] == 17 => {
+            let (ip, port) = syn6_dst(f);
+            if !open6.contains(&(ip, port)) {
+                return vec![];
+            }
+            reply_to_udp6(f, b"pong").into_iter().collect()
+        }
+        Some([0x86, 0xdd]) if f[20] == 132 => {
+            let (ip, port) = syn6_dst(f);
+            let chunk = if open6.contains(&(ip, port)) { 2 } else { 6 };
+            reply_to_sctp6(f, chunk).into_iter().collect()
+        }
+        // Echo отвечает каждый адрес из `open6`, порт там не важен.
+        Some([0x86, 0xdd]) if f[20] == 58 && f[54] == 128 => {
+            let up = open6.iter().any(|(ip, _)| *ip == syn6_dst(f).0);
+            reply_to_echo6(f, 0).filter(|_| up).into_iter().collect()
         }
         // Только SYN: на RST без состояния (Р8) хост не отвечает.
         Some([0x08, 0x00]) if is_syn4(f) => {
@@ -1290,4 +1311,149 @@ fn ipv6_only_scan_answers_arp_for_a_given_ipv4_adapter_ip() {
 
 fn with<'a>(base: &[&'a str], extra: &[&'a str]) -> Vec<&'a str> {
     base.iter().chain(extra).copied().collect()
+}
+
+/// Живой скан не TCP поверх IPv6 на фиктивной сети: порты и флаги `flags` против `2001:db8:9::1-2`, вывод `-oB` в файл и
+/// чтение его `--readscan` в `-oL`. Возвращает кадры адаптера скана, строки `Discovered`, строки `-oL` и лог.
+fn scan_and_readscan(
+    b: &FakeBackend,
+    name: &str,
+    flags: &[&str],
+) -> (Vec<Vec<u8>>, Vec<String>, Vec<String>, String) {
+    let file = std::env::temp_dir().join(format!("rmasscan-{name}-{}.bin", std::process::id()));
+    let path = file.to_str().unwrap();
+    let args = with(
+        &["2001:db8:9::1-2001:db8:9::2", "--wait", "10", "-oB", path],
+        flags,
+    );
+    let (r, _, log) = cli(b, &args);
+    r.unwrap();
+    let interactive = with(&["2001:db8:9::1-2001:db8:9::2", "--wait", "10"], flags);
+    let (r, out, _) = cli(b, &interactive);
+    r.unwrap();
+    let discovered = sorted(&out);
+    let (r, list, _) = cli(b, &["--readscan", path, "--show", "closed", "-oL", "-"]);
+    let _ = std::fs::remove_file(&file);
+    r.unwrap();
+    let frames = b.opened.lock().unwrap()[1].adapter.sent_frames();
+    (frames, discovered, sorted(&list), log)
+}
+
+fn sorted(text: &str) -> Vec<String> {
+    let mut v: Vec<String> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
+        .collect();
+    v.sort();
+    v
+}
+
+/// UDP поверх IPv6: NDP, зонды 17 на разрешённый MAC, запись `udp` с адресом IPv6 в stdout и через `-oB`.
+#[test]
+fn live_ipv6_udp_scan_writes_records_that_readscan_reads() {
+    let mut b = FakeBackend::new();
+    b.open6 = vec![(v6("2001:db8:9::1"), 53)];
+    let (frames, out, list, log) = scan_and_readscan(&b, "udp6", &["-pU:53"]);
+    assert_eq!(frames.len(), 2);
+    for f in &frames {
+        assert_eq!((&f[..6], f[20]), (&GW6_MAC[..], 17));
+    }
+    assert_eq!(out, ["Discovered open port 53/udp on 2001:db8:9::1"]);
+    assert_eq!(list, [format!("open udp 53 2001:db8:9::1 {UNIX_TIME}")]);
+    assert!(
+        log.contains("finished: Completed, sent 2, replies 1, open 1"),
+        "{log}"
+    );
+}
+
+/// SCTP INIT поверх IPv6 с `--show closed`: INIT ACK и ABORT дают записи `sctp` в stdout и через `-oB`.
+#[test]
+fn live_ipv6_sctp_scan_writes_open_and_closed_records() {
+    let mut b = FakeBackend::new();
+    b.open6 = vec![(v6("2001:db8:9::1"), 9)];
+    let (frames, out, list, _) = scan_and_readscan(&b, "sctp6", &["-pS:9", "--show", "closed"]);
+    assert_eq!(frames.len(), 2);
+    assert!(frames.iter().all(|f| f[20] == 132 && f.len() == 86));
+    assert_eq!(
+        out,
+        [
+            "Discovered closed port 9/sctp on 2001:db8:9::2",
+            "Discovered open port 9/sctp on 2001:db8:9::1",
+        ]
+    );
+    assert_eq!(
+        list,
+        [
+            format!("closed sctp 9 2001:db8:9::2 {UNIX_TIME}"),
+            format!("open sctp 9 2001:db8:9::1 {UNIX_TIME}"),
+        ]
+    );
+}
+
+/// `--ping` поверх IPv6: 110-байтовые Echo Request, запись `icmp` с портом 0 в stdout и через `-oB`.
+#[test]
+fn live_ipv6_ping_scan_writes_records_that_readscan_reads() {
+    let mut b = FakeBackend::new();
+    b.open6 = vec![(v6("2001:db8:9::2"), 0)];
+    let (frames, out, list, _) = scan_and_readscan(&b, "ping6", &["--ping"]);
+    assert_eq!(frames.len(), 2);
+    assert!(
+        frames
+            .iter()
+            .all(|f| (f.len(), f[20], f[54]) == (110, 58, 128))
+    );
+    assert_eq!(out, ["Discovered open port 0/icmp on 2001:db8:9::2"]);
+    assert_eq!(list, [format!("open icmp 0 2001:db8:9::2 {UNIX_TIME}")]);
+}
+
+/// Все виды зондов в одном скане обоих семейств и все текстовые форматы: записи IPv6 несут свой протокол и адрес.
+#[test]
+fn every_text_format_carries_the_non_tcp_ipv6_records() {
+    let mut b = FakeBackend::new();
+    b.open6 = vec![
+        (v6("2001:db8:9::1"), 80),
+        (v6("2001:db8:9::1"), 53),
+        (v6("2001:db8:9::1"), 9),
+    ];
+    let scan = ["2001:db8:9::1", "-p80,U:53,S:9,I:0", "--wait", "10"];
+    for flag in ["-oL", "-oG", "-oJ", "-oX", "-oU"] {
+        let (r, out, _) = cli(&b, &with(&scan, &[flag, "-"]));
+        r.unwrap();
+        for proto in ["tcp", "udp", "sctp", "icmp"] {
+            // `-oU` не пишет SCTP и ICMP отдельным именем: форма строки та же, что у IPv4.
+            if flag != "-oU" {
+                assert!(out.contains(proto), "{flag} {proto}: {out}");
+            }
+        }
+        assert!(out.matches("2001:db8:9::1").count() >= 4, "{flag}: {out}");
+    }
+}
+
+/// `--banners` одного хоста IPv6 по TCP и UDP сразу: баннер UDP идёт за своей записью, баннеры TCP от своего соединения,
+/// и `--readscan` читает обе записи баннеров из `-oB`.
+#[test]
+fn live_fake_ipv6_tcp_and_udp_banners_in_one_scan() {
+    let ip = "2001:db8:9::1";
+    let mut b = FakeBackend::new();
+    b.http6 = Some(b"HTTP/1.0 200 OK\r\nServer: gws\r\n\r\n".to_vec());
+    b.open6 = vec![(v6(ip), 9999)];
+    let file = std::env::temp_dir().join(format!("rmasscan-banner6-{}.bin", std::process::id()));
+    let path = file.to_str().unwrap();
+    let scan = [ip, "-p80,U:9999", "--banners", "--wait", "20", "-oB", path];
+    let (r, _, log) = cli(&b, &scan);
+    r.unwrap();
+    assert!(log.contains("sent 2, replies 2, open 2"), "{log}");
+    let (r, list, _) = cli(&b, &["--readscan", path, "-oL", "-"]);
+    let _ = std::fs::remove_file(&file);
+    r.unwrap();
+    for line in [
+        format!("open tcp 80 {ip} {UNIX_TIME}"),
+        format!("open udp 9999 {ip} {UNIX_TIME}"),
+        format!("banner tcp 80 {ip} {UNIX_TIME} http.server gws"),
+        format!("banner udp 9999 {ip} {UNIX_TIME} unknown pong"),
+    ] {
+        assert!(list.lines().any(|l| l == line), "{line}: {list}");
+    }
 }

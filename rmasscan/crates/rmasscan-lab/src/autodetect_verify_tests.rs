@@ -3381,8 +3381,8 @@ fn every_planned_argv_uses_only_the_spellings_the_argv_readers_understand() {
     for c in crate::protocols_verify::CASES {
         argvs.extend(steps(c.tag, crate::protocols_verify::steps(c.tag).unwrap()));
     }
-    for c in crate::ipv6_verify::CASES {
-        argvs.extend(steps(c.tag, crate::ipv6_verify::steps(c.tag).unwrap()));
+    for tag in crate::ipv6_verify::planned_tags() {
+        argvs.extend(steps(tag, crate::ipv6_verify::steps(tag).unwrap()));
     }
     for tag in crate::banners_verify::planned_tags() {
         argvs.extend(steps(tag, crate::banners_verify::steps(tag).unwrap()));

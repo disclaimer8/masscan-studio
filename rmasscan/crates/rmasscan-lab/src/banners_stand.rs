@@ -912,7 +912,7 @@ pub fn stand_wire(c: &StandCase, fr: &Frames, plan: &rmasscan_core::probe::Ready
         {
             let x = &mut v.conns[i];
             if x.open && h.flags & 0x12 == 0x12 && h.seq == x.iss_them && h.ack == x.reply_ack {
-                x.repeats += 1;
+                x.repeats.push(t);
             } else {
                 x.peer.push(seg);
             }
@@ -953,7 +953,7 @@ pub fn stand_wire(c: &StandCase, fr: &Frames, plan: &rmasscan_core::probe::Ready
                     reply_sums_ok: seg.sums_ok,
                     iss_them: h.seq,
                     iss_me: q.seq,
-                    repeats: 0,
+                    repeats: Vec::new(),
                     scanner: Vec::new(),
                     peer: Vec::new(),
                 });

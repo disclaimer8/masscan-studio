@@ -118,6 +118,13 @@ pub fn icmp_echo_cookie(ip_them: u32, ip_me: u32, entropy: u64) -> u32 {
     syn_cookie_ipv4(ip_them, crate::targets::TEMPL_ICMP_ECHO, ip_me, 0, entropy) as u32
 }
 
+/// Cookie `[id|seq]` ICMPv6 Echo: `syn_cookie_ipv6(ip_them, Templ_ICMP_echo, ip_me, 0, entropy)`, templ-pkt.c:839-852
+/// (передача) и proto-icmp.c:206-211 (приём). Сдвиг порта у [`syn_cookie_ipv6`] 32-битный, как в C, и смещение
+/// `Templ_ICMP_echo` из него выпадает: значение то же, что у порта 0.
+pub fn icmp6_echo_cookie(ip_them: u128, ip_me: u128, entropy: u64) -> u32 {
+    syn_cookie_ipv6(ip_them, crate::targets::TEMPL_ICMP_ECHO, ip_me, 0, entropy) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

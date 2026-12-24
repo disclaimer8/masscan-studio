@@ -143,6 +143,16 @@ pub(crate) trait PairPlan {
     -> Vec<(Self::Rec, f64)>;
     /// A document's record as its own wire is judged against it (time aside, and what the plan masks).
     fn doc_record(x: &Self::Rec, who: Who) -> Self::Rec;
+    /// The document without the records a named deviation of the plan explains by the step's own wire (none unless the
+    /// plan says so); every later check and comparison reads the result. What was left out goes to `r.notes`.
+    fn without_explained(
+        _r: &mut Run,
+        _c: &Self::Case,
+        _s: &Side<Self::View>,
+        d: Doc<Self::Rec>,
+    ) -> Doc<Self::Rec> {
+        d
+    }
     /// The records of a document that its own wire is judged against, in document order: every record through
     /// [`Self::doc_record`] unless the plan judges some kinds of record elsewhere (the banners plan: its banner
     /// records, which no wire reply predicts without a parser; it judges them against the stand's replies and C).
@@ -505,7 +515,7 @@ fn judge<P: PairPlan>(r: &mut Run, c: &P::Case, sides: &[Side<P::View>]) {
             let counts = P::step_wire(r, c, s, v);
             scanner_notes.insert(s.spec.name.into(), Value::Object(counts));
         }
-        let d = doc_of::<P>(r, s);
+        let d = doc_of::<P>(r, s).map(|d| P::without_explained(r, c, s, d));
         match s.spec.who {
             Who::Rmasscan => P::rmasscan_step(r, c, s, d.as_ref()),
             Who::Oracle => {
@@ -1040,14 +1050,22 @@ fn stray_scan<P: PairPlan>(root: &Path, tags: &[&'static str], t: &Tree) -> Vec<
 
 /// `<KEY>-verify --dir DIR [--out FILE]`: 0 PASS, 1 FAIL, 2 INVALID or NOT RUN.
 pub(crate) fn run<P: PairPlan>(args: &[String]) -> Result<i32, String> {
-    let name = format!("{}-verify", P::KEY);
+    run_as(P::KEY, verify_dir::<P>, args)
+}
+/// [`run`] with the judge of the directory given: a command whose directories hold one of several plans.
+pub(crate) fn run_as(
+    key: &str,
+    verify_dir: fn(&Path) -> Value,
+    args: &[String],
+) -> Result<i32, String> {
+    let name = format!("{key}-verify");
     let o = crate::windows_suite::options_for(&name, args, &["dir", "out"])?;
     if o.contains_key("help") {
         println!("{name} --dir DIR [--out FILE]  (exit 0 PASS, 1 FAIL, 2 INVALID or NOT RUN)");
         return Ok(0);
     }
     let dir = crate::windows_suite::required(&o, "dir")?;
-    let res = verify_dir::<P>(Path::new(&dir));
+    let res = verify_dir(Path::new(&dir));
     if let Some(out) = o.get("out").and_then(|v| v.first()) {
         fs::write(
             out,

@@ -42,7 +42,8 @@
 //! oracle never finishes a live scan on this stand (`[-] Passed the wait window but still running, forcing exit...`):
 //! its file without the footer is expected with that line on its stderr.
 //!
-//! UDP over IPv6 is not in this window (the IPv6 stage refuses it, its R3); IPv6 banners come over TCP (R16).
+//! UDP over IPv6 is not in this window (its UDP scenarios are IPv4 only; case `v04` of the `ipv6` suite judges the UDP
+//! scan over IPv6, without banners); IPv6 banners come over TCP (R16).
 //!
 //! Sub-stage 4b adds nine TCP cases ([`TCP_CASES`]): TCP banners through the user-mode stack over IPv4 and IPv6, the
 //! end-of-scan flush, `--banners --noreset`, the stateless RST and `--noreset` without `--banners` (R8), two cases
@@ -62,10 +63,10 @@
 //! step); then, before any comparison with C, C's forced exit and the deviations' conditions; then rmasscan against C:
 //! the records as a multiset and every connection's scanner segments (flags, payload, relative seq and ack) in order.
 //! The window's differences are E1's (`ipv6-ttl`, `ipv4-stack-checksum`, `memcached-tcp-past-segment`,
-//! `no-frame-from-destroyed-tcb`, `minecraft-unsplit`), 4a's `udp-raw-past-datagram`, and the protocols stage's
-//! `udp-checksum-ffff` and `rx-checksum-verify` ([`DEVIATIONS`]). The 4a UDP cases also judge M1 and M2 (rmasscan's
-//! `-oL` text of the raw banner on 1900 and 11211 is the datagram's `normalize_string`, by the verifier's own escaper
-//! [`c_normalize_string`]).
+//! `no-frame-from-destroyed-tcb`, `minecraft-unsplit`), C's reply dedup (`c-dedup-one-entry-bucket`, `t06_noreset`
+//! only), 4a's `udp-raw-past-datagram`, and the protocols stage's `udp-checksum-ffff` and `rx-checksum-verify`
+//! ([`DEVIATIONS`]). The 4a UDP cases also judge M1 and M2 (rmasscan's `-oL` text of the raw banner on
+//! 1900 and 11211 is the datagram's `normalize_string`, by the verifier's own escaper [`c_normalize_string`]).
 //!
 //! Layout of an evidence directory: `manifest.json` (key `banners`: `linux`), `teardown.json`, `runs/<tag>/` per
 //! case: `expect.json` ([`BannerExpect`]), `isolation.json`, `isolation-post.json`, `peer-stack.json`,
@@ -387,6 +388,15 @@ const V6_SHORT: &[&str] = &[
     "ipv6-ttl",
     "no-frame-from-destroyed-tcb",
 ];
+/// `--noreset` without `--banners`: nobody acknowledges a SYN-ACK, so the peer kernel repeats it.
+const V4_REPEATS: &[&str] = &[
+    "rx-checksum-verify",
+    "ipv4-stack-checksum",
+    "no-frame-from-destroyed-tcb",
+    C_DEDUP,
+];
+/// The name of the deviation [`without_c_dedup_repeats`] applies.
+const C_DEDUP: &str = "c-dedup-one-entry-bucket";
 /// The quiet control has no C step: only the condition on the peer's segments.
 const QUIET: &[&str] = &["rx-checksum-verify"];
 pub const TCP_CASES: [TcpCase; 13] = [
@@ -483,7 +493,7 @@ pub const TCP_CASES: [TcpCase; 13] = [
         connection_timeout: None,
         wait: 3,
         outs: &[Out::List],
-        deviations: V4_SHORT,
+        deviations: V4_REPEATS,
         quiet: false,
     },
     TcpCase {
@@ -2168,8 +2178,8 @@ pub struct Conn {
     /// The peer's initial sequence number (its SYN-ACK's, or the RST's sequence number).
     pub iss_them: u32,
     pub iss_me: u32,
-    /// Repeats of the reply (the peer kernel retransmits a SYN-ACK nobody answered).
-    pub repeats: usize,
+    /// Times of the repeats of the reply (the peer kernel retransmits a SYN-ACK nobody answered).
+    pub repeats: Vec<f64>,
     pub scanner: Vec<Seg>,
     pub peer: Vec<Seg>,
 }
@@ -2641,7 +2651,7 @@ pub fn tcp_view(c: &TcpCase, fr: &Frames, st: &Stand) -> TcpView {
         if let Some(i) = v.conn_of(h.src, h.sp, h.dp) {
             let c = &mut v.conns[i];
             if c.open && h.flags & 0x12 == 0x12 && h.seq == c.iss_them && h.ack == c.reply_ack {
-                c.repeats += 1;
+                c.repeats.push(t);
             } else {
                 c.peer.push(seg);
             }
@@ -2668,7 +2678,7 @@ pub fn tcp_view(c: &TcpCase, fr: &Frames, st: &Stand) -> TcpView {
                     reply_sums_ok: seg.sums_ok,
                     iss_them: h.seq,
                     iss_me: p.seq,
-                    repeats: 0,
+                    repeats: Vec::new(),
                     scanner: Vec::new(),
                     peer: Vec::new(),
                 });
@@ -3141,7 +3151,7 @@ pub fn mask_raw_past_datagram(recs: &[Rec]) -> (Vec<Rec>, usize) {
 // ------------------------------------------------------------------ checks
 
 /// The documented differences from C, by name, and the rule each applies.
-pub const DEVIATIONS: [(&str, &str); 9] = [
+pub const DEVIATIONS: [(&str, &str); 10] = [
     (
         "udp-checksum-ffff",
         "R12: a UDP checksum that computes to 0 goes out as 0xFFFF from rmasscan (RFC 768) and as 0x0000 from C; two probes that differ only there are the same probe",
@@ -3178,7 +3188,76 @@ pub const DEVIATIONS: [(&str, &str); 9] = [
         "minecraft-unsplit",
         "E1.13, E2.7: C's Minecraft parser loses and zeroes bytes when a reply spans segments (src/proto-mc.c:68-89), rmasscan keeps the unsplit stream; the condition is that every Minecraft reply of the peer came in one segment",
     ),
+    (
+        C_DEDUP,
+        "a bucket of C's reply dedup holds one entry, not four: the insertion's memmove shifts the wrong way and overwrites the newest one (src/main-dedup.c:279), so a reply of another connection in the same bucket evicts a SYN-ACK and C writes its retransmission as a second record; rmasscan writes one record per reply. A record of C's document equal to an earlier one but for the time is left out only if its peer capture holds a retransmission of that SYN-ACK at that time (its second or the one before: C's clock is a time(0) cached by its status line, src/main.c:1079, src/main-status.c:136) with a reply of the same bucket between it and the previous copy, one record per retransmission; any other repeated record stays and fails the document's own wire check, and rmasscan's document is never touched",
+    ),
 ];
+/// C's IPv4 dedup bucket (`dedup_is_duplicate_ipv4`, src/main-dedup.c:243-244).
+fn c_dedup_bucket(them: Ipv4Addr, port_them: u16, me: Ipv4Addr, port_me: u16) -> u32 {
+    let (them, me) = (u32::from(them), u32::from(me));
+    (them.wrapping_add(u32::from(port_them))
+        ^ me.wrapping_add(them >> 16)
+        ^ (them >> 24)
+        ^ u32::from(port_me))
+        & 0xffff
+}
+/// The retransmissions of SYN-ACKs that C takes for new replies ([`C_DEDUP`]): connection (its index) and time.
+fn c_dedup_misses(v: &TcpView, me: IpAddr) -> Vec<(usize, f64)> {
+    let IpAddr::V4(me) = me else {
+        return Vec::new();
+    };
+    let bucket = |x: &Conn| match x.ip {
+        IpAddr::V4(them) => Some(c_dedup_bucket(them, x.port, me, x.sport)),
+        IpAddr::V6(_) => None,
+    };
+    let copies = |x: &Conn| [&[x.reply_t][..], &x.repeats].concat();
+    let mut out = Vec::new();
+    for (i, x) in v.conns.iter().enumerate().filter(|(_, x)| x.open) {
+        let Some(b) = bucket(x) else { continue };
+        let evicting: Vec<f64> = v
+            .conns
+            .iter()
+            .enumerate()
+            .filter(|(j, y)| *j != i && bucket(y) == Some(b))
+            .flat_map(|(_, y)| copies(y))
+            .collect();
+        for w in copies(x).windows(2) {
+            if evicting.iter().any(|t| w[0] < *t && *t < w[1]) {
+                out.push((i, w[1]));
+            }
+        }
+    }
+    out
+}
+/// Whether C may stamp a reply captured at `t` with `ts`: the second of `t` (the capture may be up to 0.1 s ahead of the
+/// scanner) or the one before it (`global_now` is a `time(0)` the status line refreshes every 0.75 s).
+fn c_record_time(ts: u64, t: f64) -> bool {
+    let ts = ts as f64;
+    t.floor() - 1.0 <= ts && ts <= (t + 0.1).floor()
+}
+/// C's document without the records [`C_DEDUP`] explains, and those records.
+fn without_c_dedup_repeats(v: &TcpView, me: IpAddr, d: Document) -> (Document, Vec<Rec>) {
+    let mut misses = c_dedup_misses(v, me);
+    let mut kept: Vec<Rec> = Vec::new();
+    let mut dropped = Vec::new();
+    for x in d.records {
+        let again = !x.is_banner() && kept.iter().any(|y| y.bare() == x.bare());
+        let miss = misses.iter().position(|(i, t)| {
+            let y = &v.conns[*i];
+            (y.ip, y.port) == (x.ip, x.port) && x.ts.is_some_and(|ts| c_record_time(ts, *t))
+        });
+        match miss {
+            Some(k) if again => {
+                misses.remove(k);
+                dropped.push(x);
+            }
+            _ => kept.push(x),
+        }
+    }
+    let d = Document { records: kept, ..d };
+    (d, dropped)
+}
 /// Why rmasscan's document and the oracle's are compared as multisets.
 pub const RECORD_ORDER_VS_C: &str = "each scanner writes a reply's status record and then its banners in the order the replies arrive on its own wire (judged per step); the two runs of a document do not get the same reply order from the stand (one responder thread per UDP socket), so rmasscan's status and banner records must equal C's field for field but the time in any order: the set of banners per (address, port, application) is C's; a TCP connection's banners come when it is destroyed, in an order its scenario's timing decides, so the same rule holds for them";
 
@@ -4703,6 +4782,7 @@ fn tcp_deviations(
         .iter()
         .filter_map(|s| tcp_of(s).map(|v| (s, v)))
         .collect();
+    let repeated = r.notes.get(C_DEDUP).cloned().unwrap_or(json!({}));
     named_deviations(r, c.deviations, &DEVIATIONS, |name| match name {
         "rx-checksum-verify" => {
             // The replies (SYN-ACK, RST) and every later segment of the peer.
@@ -4846,6 +4926,10 @@ fn tcp_deviations(
                 ),
             )
         }
+        C_DEDUP => (
+            true,
+            format!("records left out of C's documents, by step: {repeated}"),
+        ),
         _ => (false, "unknown deviation".into()),
     });
 }
@@ -5296,6 +5380,18 @@ impl PairPlan for Banners {
             (Case::Tcp(_), BView::Tcp(v)) => tcp_wire_records(v, who, out),
             _ => Vec::new(),
         }
+    }
+    fn without_explained(r: &mut Run, c: &Case, s: &Side<BView>, d: Document) -> Document {
+        let (Case::Tcp(t), Some(v), Who::Oracle) = (c, tcp_of(s), s.spec.who) else {
+            return d;
+        };
+        if !t.deviations.contains(&C_DEDUP) {
+            return d;
+        }
+        let (d, dropped) = without_c_dedup_repeats(v, t.source(), d);
+        let texts: Vec<String> = dropped.iter().map(Rec::show).collect();
+        r.notes.insert(C_DEDUP.into(), json!({s.spec.name: texts}));
+        d
     }
     fn doc_record(x: &Rec, who: Who) -> Rec {
         if who == Who::Oracle {

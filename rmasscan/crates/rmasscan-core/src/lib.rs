@@ -12,6 +12,8 @@ pub mod checksum;
 pub mod config;
 pub mod cookie;
 pub mod fxhash;
+#[cfg(test)]
+mod ipv6_c_vectors;
 pub mod massip;
 pub mod ndp;
 pub mod packet;

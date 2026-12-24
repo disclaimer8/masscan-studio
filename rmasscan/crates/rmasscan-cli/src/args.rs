@@ -44,7 +44,7 @@ const FORMAT_NAMES: &str = "list, json, ndjson, grepable, xml, binary, hostonly,
     version,
     about = "Rust port of masscan: TCP SYN scan with adapter and gateway auto-detection, masscan output formats, --readscan, --offline, -sL, --echo and --iflist",
     disable_help_subcommand = true,
-    after_help = "Examples:\n  sudo rmasscan 198.51.100.0/24 -p80,443\n  rmasscan --offline 198.51.100.0/24 -p80 --seed 1\n  rmasscan --iflist\n  rmasscan -sL 10.0.0.0/24 -p80,443 --seed 1\n  rmasscan --echo 10.0.0.0/24 -p80 --seed 1\n  rmasscan --offline --packet-trace 10.0.0.0/30 -p80 --seed 1 \\\n    --adapter-ip 10.255.0.1 --adapter-mac 00-11-22-33-44-55 --source-port 40000-40003\n  sudo rmasscan 198.51.100.0/24 -p80 -oB scan.bin\n  rmasscan -p80 --readscan scan.bin -oJ scan.json\n  sudo rmasscan 198.51.100.0/24 --banners -p80 -oB tcp.bin\n  sudo rmasscan 198.51.100.0/24 --banners -p443\n  sudo rmasscan 198.51.100.0/24 -pU:53,123,161 --banners -oB udp.bin\n\nOutput (scan and --readscan only): -oL list, -oJ json, -oD ndjson, -oG grepable, -oX xml, -oB binary,\n-oH hostonly, -oU unicornscan, each followed by FILE (- is stdout); --output-format certs\n--output-filename FILE prints banners as PEM certificates on stdout. With a file format stdout is silent\nunless --interactive is given. --banners adds banner records: UDP replies, and TCP connections through a\nuser-mode TCP stack (give --adapter-ip an address the OS does not own, or the kernel resets them).\nTCP banner options whose name carries a port or a field (not in the list above):\n  --hello-string[PORT] BASE64  the hello sent on TCP port PORT (base64)\n  --hello-file[PORT] FILE      the same from a file (alias: --hello-filename[PORT])\n  --http-header NAME:VALUE     a field of the HTTP banner request, also --http-header[NAME] VALUE (at most 16)\n\nWithout an operation flag rmasscan scans: it picks the interface that routes to the targets, its first IPv4\naddress and MAC, resolves the next hop with ARP (unless --router-mac is given) and needs root/Administrator\nonly to open the adapter. IPv6 targets (TCP only) take the source address and next hop of the IPv6 route,\nresolved with an NDP neighbor solicitation (unless --router-mac-ipv6 is given). Detection, --offline and\n--iflist only read the OS and never transmit.\nOperations: -sL, --echo, --echo-all, --offline [--packet-trace], --iflist, --readscan (mutually exclusive).\n--seed is required (and must be non-zero) for -sL, --echo and --offline; a live scan without --seed uses\nOS entropy and prints it. [+] lines go to stderr. Any other masscan option is an error."
+    after_help = "Examples:\n  sudo rmasscan 198.51.100.0/24 -p80,443\n  rmasscan --offline 198.51.100.0/24 -p80 --seed 1\n  rmasscan --iflist\n  rmasscan -sL 10.0.0.0/24 -p80,443 --seed 1\n  rmasscan --echo 10.0.0.0/24 -p80 --seed 1\n  rmasscan --offline --packet-trace 10.0.0.0/30 -p80 --seed 1 \\\n    --adapter-ip 10.255.0.1 --adapter-mac 00-11-22-33-44-55 --source-port 40000-40003\n  sudo rmasscan 198.51.100.0/24 -p80 -oB scan.bin\n  rmasscan -p80 --readscan scan.bin -oJ scan.json\n  sudo rmasscan 198.51.100.0/24 --banners -p80 -oB tcp.bin\n  sudo rmasscan 198.51.100.0/24 --banners -p443\n  sudo rmasscan 198.51.100.0/24 -pU:53,123,161 --banners -oB udp.bin\n\nOutput (scan and --readscan only): -oL list, -oJ json, -oD ndjson, -oG grepable, -oX xml, -oB binary,\n-oH hostonly, -oU unicornscan, each followed by FILE (- is stdout); --output-format certs\n--output-filename FILE prints banners as PEM certificates on stdout. With a file format stdout is silent\nunless --interactive is given. --banners adds banner records: UDP replies, and TCP connections through a\nuser-mode TCP stack (give --adapter-ip an address the OS does not own, or the kernel resets them).\nTCP banner options whose name carries a port or a field (not in the list above):\n  --hello-string[PORT] BASE64  the hello sent on TCP port PORT (base64)\n  --hello-file[PORT] FILE      the same from a file (alias: --hello-filename[PORT])\n  --http-header NAME:VALUE     a field of the HTTP banner request, also --http-header[NAME] VALUE (at most 16)\n\nWithout an operation flag rmasscan scans: it picks the interface that routes to the targets, its first IPv4\naddress and MAC, resolves the next hop with ARP (unless --router-mac is given) and needs root/Administrator\nonly to open the adapter. IPv6 targets (TCP, UDP, SCTP, --ping) take the source address and next hop of the IPv6 route,\nresolved with an NDP neighbor solicitation (unless --router-mac-ipv6 is given). Detection, --offline and\n--iflist only read the OS and never transmit.\nOperations: -sL, --echo, --echo-all, --offline [--packet-trace], --iflist, --readscan (mutually exclusive).\n--seed is required (and must be non-zero) for -sL, --echo and --offline; a live scan without --seed uses\nOS entropy and prints it. [+] lines go to stderr. Any other masscan option is an error."
 )]
 pub struct Cli {
     // Цели: IP, CIDR, `a.b.c.d-e.f.g.h`, списки через запятую.
@@ -2664,7 +2664,7 @@ pub fn seed_policy(cli: &Cli) -> SeedPolicy {
 /// [`crate::conf::parse_include_text`].
 fn read_include_file(cfg: &mut ScanConfig, path: &str) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    crate::conf::parse_include_text(&bytes, path, cfg.targets.ipv4_mut())
+    crate::conf::parse_include_text(&bytes, path, &mut cfg.targets)
 }
 
 fn read_exclude_file(cfg: &mut ScanConfig, path: &str) -> Result<(), String> {
@@ -3216,6 +3216,25 @@ mod tests {
             seed_policy(&parse(&["--readscan", "f"]).unwrap()),
             SeedPolicy::Entropy
         );
+    }
+
+    /// Векторы `mainconf_selftest` (main-conf.c:3946-3975). `trim(" test 1 ")` это `"test 1"`; `--readscan` находится
+    /// среди слов `argv`, а `--nothing` нет (`masscan_conf_contains`, по нему `main.c:1615` включает чтение файла). В
+    /// векторе C последнее слово `--something`; здесь неизвестная опция это ошибка, поэтому вместо него `--open`.
+    #[test]
+    fn mainconf_selftest_vectors() {
+        assert_eq!(
+            rmasscan_core::config::conf_line_kv("name = test 1 "),
+            Some(("name", "test 1"))
+        );
+        let argv = ["foo", "bar", "-ddd", "--readscan", "xxx", "--open"];
+        assert_eq!(parse(&argv).unwrap().readscan, ["xxx"]);
+        let without: Vec<&str> = argv.into_iter().filter(|a| *a != "--readscan").collect();
+        assert!(parse(&without).unwrap().readscan.is_empty());
+        // Совпадает только слово целиком, а не его часть (`strcmp`).
+        assert!(parse(&["foo", "readscan"]).unwrap().readscan.is_empty());
+        assert!(parse(&["foo", "--nothing"]).is_err());
+        assert!(parse(&["foo", "--something"]).is_err());
     }
 
     /// main-conf.c:3321-3324: `-6` (any single-dash word starting `-6`) is

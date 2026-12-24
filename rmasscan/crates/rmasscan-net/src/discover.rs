@@ -273,6 +273,19 @@ pub enum DetectError {
         ROUTER_HINTS
     )]
     NoGateway { ifname: String },
+    /// `--router-ip` вне unicast (или `router-ip` из файла): ARP-запрос о таком адресе не имеет смысла. C шлёт его и
+    /// ждёт до истечения срока.
+    #[error(
+        "FAIL: router IP {0} is not a unicast address{hints}",
+        hints = ROUTER_HINTS
+    )]
+    BadRouterIp(Ipv4Addr),
+    #[error(
+        "FAIL: router IP {} is not a unicast address{}",
+        bracket6(.0),
+        ROUTER_HINTS6
+    )]
+    BadRouterIp6(Ipv6Addr),
     #[error(
         "FAIL: route doesn't match interface: {ip} is routed via {route_ifname}, not \"{adapter}\"{}",
         ROUTER_HINTS
@@ -523,6 +536,10 @@ fn next_hop(
         return Ok(NextHop::Mac(m, Source::Given));
     }
     if let Some(ip) = ov.router_ip {
+        let v = u32::from(ip);
+        if !UNICAST_SEGMENTS.iter().any(|&(a, b)| (a..=b).contains(&v)) {
+            return Err(DetectError::BadRouterIp(ip));
+        }
         return Ok(NextHop::Resolve {
             ip,
             why: NextHopWhy::Given,
@@ -764,6 +781,10 @@ fn next_hop_v6(
         return Ok(NextHop6::Mac(m, Source::Given));
     }
     if let Some(ip) = ov.router_ipv6 {
+        let (a, b) = UNICAST6_SEGMENT;
+        if !(a..=b).contains(&u128::from(ip)) {
+            return Err(DetectError::BadRouterIp6(ip));
+        }
         return Ok(NextHop6::Resolve {
             ip,
             why: NextHopWhy::Given,

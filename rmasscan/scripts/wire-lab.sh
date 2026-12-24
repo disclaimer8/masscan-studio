@@ -43,6 +43,8 @@
 # fe80::aa:ff:fe00:2 and permanent IPv6 neighbours for the peers and the peer's link-local, in the peer namespace the
 # scanner and its link-local as permanent neighbours (a learnt link-local entry is probed by NUD, live 7b r1), and a
 # settle wait so that the kernels' MLD reports for the new groups are over before any capture.
+# Its UDP and SCTP cases are answered by the suite's own responder on the IPv6 addresses; it refuses the
+# SCTP case when the host kernel has SCTP (unload the sctp module first), as suite protocols does.
 # Every setting dies with the namespaces; the seal is `capture isolation --mode ipv6`.
 #
 # Suite banners runs rmasscan-lab banners-suite linux on the IPv6 stand (the ipv6 suite's: the autodetect stand with
@@ -561,7 +563,8 @@ elif [ "$SUITE" = banners ]; then
   stop_suite_group
   log "suite $SUITE finished rc=$SUITE_RC (see $OUT/suite.log)"
 elif [ "$SUITE" = ipv6 ]; then
-  # ---- ipv6 suite: the same driver on the same stand with IPv6 on its veth pair, TCP SYN over IPv6 of both scanners
+  # ---- ipv6 suite: the same driver on the same stand with IPv6 on its veth pair, TCP SYN, UDP, SCTP INIT and
+  # ICMPv6 Echo over IPv6 of both scanners
   note_cmd "rmasscan-lab ipv6-suite linux ...   # runs everything through ip netns exec \$NS_A / \$NS_B"
   start_suite_group "$OUT/suite.log" "$LAB_BIN" ipv6-suite linux --out "$OUT" --work "$WORK" \
     --ns-a "$NS_A" --ns-b "$NS_B" --iface-a "$IF_A" --iface-b "$IF_B" --mac-a "$MAC_A" --mac-b "$MAC_B" \

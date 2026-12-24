@@ -94,12 +94,15 @@ fn is_hello_refusal(msg: &str) -> bool {
         || msg == "[FAILED] could not read hello file"
 }
 
-/// R3: поверх IPv6 только TCP SYN. Живой скан и `--offline --packet-trace` с целью IPv6 и портом не TCP (`U:`, `S:`,
-/// `I:`, `O:`, `--arp`) отказывают до обнаружения адаптера и до кадра (C шлёт их и по IPv6; здесь отложено). `-sL`,
-/// `--echo`/`--echo-all`, `--iflist`, `--readscan` и `--offline` без трассировки ничего не строят и принимают любые
-/// порты. TCP поверх IPv6 идёт живым путём и трассировкой (R7 снят в T5); план CLI повторяет эту проверку
+/// Порт, для которого зонда IPv6 нет (`I:1` и выше, `O:`, `--arp`), вместе с целью IPv6: живой скан и `--offline
+/// --packet-trace` отказывают до обнаружения адаптера и до кадра. `-sL`, `--echo`/`--echo-all`, `--iflist`, `--readscan`
+/// и `--offline` без трассировки ничего не строят и принимают любые порты. План CLI повторяет эту проверку
 /// (`PlanError::Ipv6PortNotTcp`).
-fn refuse_ipv6_non_tcp(cli: &Cli, cfg: &ScanConfig, benchmark: bool) -> Result<(), String> {
+fn refuse_ports_without_ipv6_probe(
+    cli: &Cli,
+    cfg: &ScanConfig,
+    benchmark: bool,
+) -> Result<(), String> {
     if !cfg.targets.has_ipv6_targets() {
         return Ok(());
     }
@@ -107,17 +110,11 @@ fn refuse_ipv6_non_tcp(cli: &Cli, cfg: &ScanConfig, benchmark: bool) -> Result<(
     if listing || (cli.offline && !cli.packet_trace) || !cli.readscan.is_empty() {
         return Ok(());
     }
-    let non_tcp = cfg
-        .targets
-        .ports()
-        .as_slice()
-        .iter()
-        .any(|r| r.end > u32::from(u16::MAX));
-    if non_tcp {
+    if rmasscan_core::probe::first_port_without_ipv6_probe(cfg.targets.ports()).is_some() {
         return Err(
-            "IPv6 targets support only TCP ports: U:, S:, I:, O: and --arp ports cannot be \
-             scanned over IPv6 yet (they are accepted with IPv6 targets only for -sL, --echo and \
-             --offline without --packet-trace)"
+            "IPv6 targets support TCP, UDP and SCTP ports and ICMP Echo (I:0) only: I:1 and above, O: \
+             and --arp cannot be scanned over IPv6 (they are accepted with IPv6 targets only for \
+             -sL, --echo and --offline without --packet-trace)"
                 .into(),
         );
     }
@@ -344,7 +341,7 @@ pub fn run(
     }
     let cfg = cli.to_config()?;
     let full = cli.resolve()?;
-    refuse_ipv6_non_tcp(cli, &cfg, cli.benchmark || full.benchmark)?;
+    refuse_ports_without_ipv6_probe(cli, &cfg, cli.benchmark || full.benchmark)?;
     // Р2, main-conf.c:3625-3627: в конце разбора командной строки, для любой операции, `--shard` с `OF > 1` и seed 0
     // (не задан ни в argv, ни в файле) печатает предупреждение: каждый процесс шарда взял бы свою энтропию.
     if cfg.shard.of > 1 && cfg.seed == 0 {
@@ -2639,7 +2636,7 @@ mod tests {
         assert!(e.contains("--seed"), "{e}");
     }
 
-    // ---- IPv6 stage, Task 2 (R7, R3) -------------------------------------------------------------
+    // ---- IPv6 stage, Task 2 (R7) -----------------------------------------------------------------
 
     /// C binary 8e6b3b0: `masscan -sL --seed 42 2001:db8::/126 192.0.2.0/30 -p80,443`
     /// (main-listscan.c:53-62, `massip_pick` order).
@@ -2856,35 +2853,70 @@ mod tests {
         );
     }
 
-    /// R3: a non-TCP port with an IPv6 target gets its own message on live and `--packet-trace`.
+    /// `--packet-trace` of the other IPv6 probes: the lines C's `packet_trace` prints for the same frames
+    /// (`main-ptrace.c:57-70`, `:108-111`), one per target and port.
     #[test]
-    fn non_tcp_ports_with_ipv6_target_are_refused_with_a_specific_message() {
-        for ports in ["-pU:53", "-pS:80", "-pI:0", "-p80,U:53", "-pO:47"] {
+    fn packet_trace_prints_non_tcp_ipv6_probes_like_c() {
+        let trace = |ports: &str| {
+            let mut a = TRACE6;
+            (a[3], a[4]) = ("2001:db8::1", ports);
+            let out = run_args(&a).unwrap();
+            let (_, line) = out.split_once(") ").unwrap();
+            line.to_owned()
+        };
+        assert_eq!(
+            trace("-pU:53"),
+            "UDP  [fd00::5:0:0:0:1]:40000 > [2001:db8::1]:53      \n"
+        );
+        assert_eq!(
+            trace("-pS:2905"),
+            "UNK  [fd00::5:0:0:0:1]:40000 > [2001:db8::1]:2905    [7]\n"
+        );
+        // Type and code stand in the port fields.
+        assert_eq!(
+            trace("-pI:0"),
+            "ICMP [fd00::5:0:0:0:1]:128 > [2001:db8::1]:0       \n"
+        );
+    }
+
+    /// A port without an IPv6 probe gets its own message on live and `--packet-trace`; UDP, SCTP and ICMP Echo pass
+    /// the check.
+    #[test]
+    fn ports_without_an_ipv6_probe_are_refused_with_a_specific_message() {
+        for ports in ["-p80,U:53,S:9,I:0", "--ping"] {
             let e = ipv6_refusal(&["rmasscan", "2001:db8::10", ports, "--seed", "1"]);
             assert!(
-                e.contains("IPv6 targets support only TCP ports"),
+                e.starts_with("[-] FAIL: could not determine default interface"),
+                "{ports}: {e}"
+            );
+        }
+        for ports in ["-pI:1", "-p80,I:0-1", "-pO:47"] {
+            let e = ipv6_refusal(&["rmasscan", "2001:db8::10", ports, "--seed", "1"]);
+            assert!(
+                e.contains("IPv6 targets support TCP, UDP and SCTP ports and ICMP Echo"),
                 "{ports}: {e}"
             );
             let mut a = trace_args(&[ports]);
             a[3] = "2001:db8::10";
             let e = ipv6_refusal(&a);
             assert!(
-                e.contains("IPv6 targets support only TCP ports"),
+                e.contains("IPv6 targets support TCP, UDP and SCTP ports and ICMP Echo"),
                 "{ports}: {e}"
             );
         }
         let e = ipv6_refusal(&["rmasscan", "2001:db8::10", "--arp", "--seed", "1"]);
-        assert!(e.contains("IPv6 targets support only TCP ports"), "{e}");
-        let e = ipv6_refusal(&["rmasscan", "2001:db8::10", "--ping", "--seed", "1"]);
-        assert!(e.contains("IPv6 targets support only TCP ports"), "{e}");
+        assert!(
+            e.contains("IPv6 targets support TCP, UDP and SCTP ports and ICMP Echo"),
+            "{e}"
+        );
         // -sL and --echo keep working with such ports (they transmit nothing)
-        assert!(run_args(&["rmasscan", "-sL", "2001:db8::10", "-pU:53", "--seed", "1"]).is_ok());
+        assert!(run_args(&["rmasscan", "-sL", "2001:db8::10", "-pO:47", "--seed", "1"]).is_ok());
         assert!(
             run_args(&[
                 "rmasscan",
                 "--echo",
                 "2001:db8::10",
-                "-pU:53",
+                "-pO:47",
                 "--seed",
                 "1"
             ])
@@ -2966,25 +2998,30 @@ mod tests {
         assert!(e.contains("scan range too large"), "{e}");
     }
 
-    /// `-iL` still takes IPv4 only (its own grammar, main-conf.c:2825-2836): an IPv6 entry is
-    /// an error, not a skipped line.
+    /// `-iL` takes IPv6 and IPv4 entries from one file (main-conf.c:2825-2836, `massip_parse_file`); a bad entry is an
+    /// error with the file, line and column of C, not a skipped line.
     #[test]
-    fn includefile_with_ipv6_is_still_an_error() {
+    fn includefile_mixes_ipv6_and_ipv4_targets() {
         let scratch = Scratch::new();
-        let f = scratch.write("inc.txt", b"2001:db8::1\n");
-        let e = run_args(&[
-            "rmasscan",
-            "-sL",
-            "-iL",
-            f.to_str().unwrap(),
-            "-p80",
-            "--seed",
-            "1",
-        ])
-        .unwrap_err();
-        // main-conf.c:2825-2836: `-iL` keeps its IPv4-only grammar; the error names the file, line and column.
+        let list = |name: &str, text: &[u8]| {
+            let f = scratch.write(name, text);
+            run_args(&[
+                "rmasscan",
+                "-sL",
+                "-iL",
+                f.to_str().unwrap(),
+                "-p80",
+                "--seed",
+                "1",
+            ])
+        };
+        let out = list("inc.txt", b"2001:db8::1\n198.18.0.1 [::5]-[::6]\n").unwrap();
+        let mut lines: Vec<&str> = out.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["198.18.0.1", "2001:db8::1", "::5", "::6"]);
+        let e = list("bad.txt", b"198.18.0.1\n2001:db8::1x\n").unwrap_err();
         assert!(
-            e.ends_with("inc.txt:1:4: invalid IP address on line #1"),
+            e.ends_with("bad.txt:2:12: invalid IP address on line #2"),
             "{e}"
         );
     }

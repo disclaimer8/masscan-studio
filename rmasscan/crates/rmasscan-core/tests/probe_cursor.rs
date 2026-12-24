@@ -670,26 +670,22 @@ fn sent_until_failure(plan: &ReadyPlan, batch: usize) -> (usize, u64, Option<Pla
 }
 
 /// Review Focus 2: an IPv6 target without `source_ipv6` (and a port without a builder) in the middle of a pass. The
-/// scan stops on the same probe, with the same error and position as on the base (the base facts that
-/// `native_digests.rs` also pins). The position depends on the batch size: with batch 1 the failure happens in the
-/// `preload` after the last `advance_sent_n` and the position stays on the failing index; with batch 64 the
-/// `advance_sent_n` after the failure sets it to the next index. The batch sizes are not compared with each other.
+/// scan stops on the same probe, with the same error, and the position stays on the failing index for every batch
+/// size, so a resume retries that index. (The base moved it to the next index when the failure was found by the
+/// `preload` of a batch that also held sendable probes: 38 and 2 with batch 64.)
 #[test]
-fn failure_position_matches_base() {
+fn failure_position_is_the_failing_index_for_every_batch() {
     let one = || vec![cli_nic("test0", IP_ME, (40000, 40000))];
     let e = cli_eff("198.18.0.0/26,2001:db8::10", "80,443", |c| c.seed = 13);
     let plan = ReadyPlan::new_cli(e, one()).unwrap();
     let no_src6 = Some(PlanError::ProbeBuild(Box::new(PlanError::NoSourceIpv6)));
-    assert_eq!(
-        sent_until_failure(&plan, 1),
-        (37, 37, no_src6.clone()),
-        "v46_no_src6 preload(1)"
-    );
-    assert_eq!(
-        sent_until_failure(&plan, 64),
-        (37, 38, no_src6),
-        "v46_no_src6 preload(64)"
-    );
+    for batch in [1, 2, 37, 38, 64] {
+        assert_eq!(
+            sent_until_failure(&plan, batch),
+            (37, 37, no_src6.clone()),
+            "v46_no_src6 preload({batch})"
+        );
+    }
 
     let e = cli_eff("198.18.0.0/26", "80,O:6", |_| {});
     let plan = ReadyPlan::new_cli_without_port_checks(e, one()).unwrap();
@@ -697,16 +693,13 @@ fn failure_position_matches_base() {
         port_them: 196870,
         port_me: 40000,
     })));
-    assert_eq!(
-        sent_until_failure(&plan, 1),
-        (1, 1, oproto.clone()),
-        "bad_oproto preload(1)"
-    );
-    assert_eq!(
-        sent_until_failure(&plan, 64),
-        (1, 2, oproto),
-        "bad_oproto preload(64)"
-    );
+    for batch in [1, 2, 64] {
+        assert_eq!(
+            sent_until_failure(&plan, batch),
+            (1, 1, oproto.clone()),
+            "bad_oproto preload({batch})"
+        );
+    }
 }
 
 /// Review Focus 3: `--infinite` at the end of a pass. Confirming one probe at a time, `advance_pass()` refuses while

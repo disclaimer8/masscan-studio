@@ -1,8 +1,9 @@
 //! Offline verifier of the IPv6 acceptance on the sealed Linux netns stand (`ipv6-verify`) and the one case table of
-//! its suite (`ipv6-suite linux`): TCP SYN over IPv6 (R3: TCP only), the next hop resolved by an NDP Neighbor
+//! its suite (`ipv6-suite linux`): TCP SYN, UDP, SCTP INIT and ICMPv6 Echo over IPv6, the next hop resolved by an NDP Neighbor
 //! Solicitation (R11), a mixed IPv4 + IPv6 scan, and `--router-mac-ipv6`, each against the pinned C masscan `8e6b3b0`.
 //!
-//! Three cases ([`CASES`]); a case is a list of STEPS ([`steps`]): for every output document of the case one rmasscan
+//! Three TCP cases ([`CASES`]) and one case per protocol that is not TCP ([`PROTOCOL_CASES`]: UDP, SCTP INIT and ICMPv6
+//! Echo over IPv6; built and tested on fixtures, live NOT RUN). A case is a list of STEPS ([`steps`]): for every output document of the case one rmasscan
 //! run and one run of the C oracle, each with its own peer capture. Both scanners name `--seed 1`, `--rate 100`,
 //! `--wait 3` and `--source-port 40000`, so they must put the same probes on the wire in the same order, byte for
 //! byte. The oracle's argv is rmasscan's plus two named differences ([`DEVIATIONS`]): `--adapter-ip fd00:198:18::1`
@@ -17,7 +18,9 @@
 //! default gateway, and rmasscan's NS goes from its global address to the router's link-local), permanent IPv6
 //! neighbours on both sides (no kernel ever solicits; rmasscan's resolver never reads the neighbour table, so its NDP
 //! still runs), no DAD, no router discovery, no forwarding. The peer answers TCP 80 and 8080 from IPv6 listeners
-//! (`capture responder --tcp6-ips`), resets every other port, and answers rmasscan's NS with its NA (kernel).
+//! (`capture responder --tcp6-ips`), resets every other port, and answers rmasscan's NS with its NA (kernel). In the
+//! UDP case the responder also answers UDP 53 and 161 on every peer IPv6 address and in the SCTP case every INIT on the
+//! link ([`case_responder_args`]); the peer kernel answers Echo Requests.
 //!
 //! What is judged, per step, under the rules of the protocols verifier (whose machinery is reused): the probes on the
 //! wire (rmasscan's equal the product's plan in order, the oracle's equal rmasscan's), the stand's answer to every
@@ -27,7 +30,8 @@
 //! the two scanners' documents as multisets of records. IPv6 record TTLs are never compared with C's (C reports a
 //! stale value for IPv6; rmasscan's is the reply's hop limit, judged against its own wire).
 //!
-//! Layout of an evidence directory: `manifest.json` (key `ipv6`: `linux`), `teardown.json`, `runs/<tag>/` per case,
+//! Layout of an evidence directory: `manifest.json` (key `ipv6`: [`PLAN_PROTOCOLS`], or [`PLAN_TCP`] for a directory of
+//! the three TCP cases alone, written before the others existed and still judged by the TCP rules only), `teardown.json`, `runs/<tag>/` per case,
 //! each with `expect.json` ([`Ipv6Expect`]), `isolation.json` and `isolation-post.json` (`capture isolation --mode
 //! ipv6`), `ipv6-stack.json` ([`Ipv6Stack`], read before the case: a tentative address is NOT RUN),
 //! `hashes-before-copy.txt`, and one directory per step: `argv.json`, `stdout.txt stderr.txt exit.txt`, the document
@@ -45,7 +49,7 @@ use crate::{
         scanner_counts, scanner_frame_checks, tags_of,
     },
     pcap::Frames,
-    protocols_verify::{self as pv, ExpectStep, Out, Shown, St, reason_string},
+    protocols_verify::{self as pv, ExpectStep, Out, Proto, Shown, St, reason_string},
     scan_control_verify::Who,
     verify::{NOT_RUN, Run, array, read_json, s},
 };
@@ -92,8 +96,13 @@ pub const NEXT_HOP_NS_MAX: usize = (rmasscan_net::ndp_resolve::NDP_TIMEOUT.as_se
     / rmasscan_net::ndp_resolve::NDP_INTERVAL.as_secs())
     as usize;
 
+/// The `ipv6` key of a manifest whose directory holds the three TCP cases alone ([`CASES`]).
+pub const PLAN_TCP: &str = "linux";
+/// The `ipv6` key of a manifest whose directory holds every case, [`PROTOCOL_CASES`] included.
+pub const PLAN_PROTOCOLS: &str = "linux-protocols";
+
 /// The documented differences from C, by name, and the rule each applies.
-pub const DEVIATIONS: [(&str, &str); 4] = [
+pub const DEVIATIONS: [(&str, &str); 5] = [
     (
         "ndp-ns-not-rs",
         "R11: rmasscan resolves its IPv6 next hop with a Neighbor Solicitation to the route's next hop (here the interface default gateway, the peer's link-local), C with a Router Solicitation and the Router Advertisement (stack_ndpv6_resolve); a Linux peer without a router daemon sends no RA, so the oracle step is given --router-mac-ipv6 02-aa-00-00-00-02: the condition checked here is the oracle's (its wire holds no NS of the scanner); rmasscan's NS are its own checks (1 to NEXT_HOP_NS_MAX, as many as its ndp: line)",
@@ -109,6 +118,10 @@ pub const DEVIATIONS: [(&str, &str); 4] = [
     (
         "families-one-interface",
         "R17: C sends IPv6 out of the IPv4 default interface, rmasscan routes each family by its own table and refuses a mixed scan whose families leave by different interfaces; on the stand both families route via veth-a, so the mixed scan is not refused; the condition checked here is the oracle's (both families' probes on the stand's one link); rmasscan's one interface and two source lines are its detection check",
+    ),
+    (
+        "udp6-checksum-ffff",
+        "a UDP checksum that computes to 0 goes out as 0xFFFF from rmasscan (RFC 8200 section 8.1: no zero sum over IPv6) and as 0x0000 from C; two probes that differ only there are the same probe",
     ),
 ];
 
@@ -132,6 +145,41 @@ pub struct CaseSpec {
     pub deviations: &'static [&'static str],
 }
 
+/// The cases of the protocols that are not TCP over IPv6. The next hop is given (`v01` proves NDP). A closed UDP port
+/// gives no record: neither scanner reads the peer's ICMPv6 Port Unreachable (C `proto-icmp.c:157`).
+pub const PROTOCOL_CASES: [CaseSpec; 3] = [
+    CaseSpec {
+        tag: "v04_udp6_payloads",
+        targets: TARGETS_V6,
+        ports: "U:53,161,500,59999",
+        show_closed: true,
+        router_mac_given: true,
+        outs: &[Out::Json, Out::Binary],
+        deviations: &[
+            "oracle-source-given",
+            "ipv6-ttl-not-compared",
+            "udp6-checksum-ffff",
+        ],
+    },
+    CaseSpec {
+        tag: "v05_sctp6_init_ack_abort",
+        targets: TARGETS_V6,
+        ports: "S:2905,2906",
+        show_closed: true,
+        router_mac_given: true,
+        outs: &[Out::Binary, Out::List],
+        deviations: &["oracle-source-given", "ipv6-ttl-not-compared"],
+    },
+    CaseSpec {
+        tag: "v06_icmp6_echo",
+        targets: TARGETS_V6,
+        ports: "I:0",
+        show_closed: false,
+        router_mac_given: true,
+        outs: &[Out::Json],
+        deviations: &["oracle-source-given", "ipv6-ttl-not-compared"],
+    },
+];
 pub const CASES: [CaseSpec; 3] = [
     CaseSpec {
         tag: "v01_ndp_and_tcp6_syn",
@@ -171,14 +219,23 @@ pub const CASES: [CaseSpec; 3] = [
     },
 ];
 pub fn case(tag: &str) -> Option<CaseSpec> {
-    case_of::<Ipv6>(tag)
+    case_of::<Ipv6<true>>(tag)
 }
 pub fn planned_tags() -> Vec<&'static str> {
-    tags_of::<Ipv6>()
+    tags_of::<Ipv6<true>>()
 }
 impl CaseSpec {
     pub fn has_ipv4(&self) -> bool {
         self.targets.split(',').any(|t| !t.contains(':'))
+    }
+    /// The one protocol a case scans, by the prefix of its ports.
+    pub fn proto(&self) -> Proto {
+        match self.ports.split_once(':') {
+            Some(("U", _)) => Proto::Udp,
+            Some(("S", _)) => Proto::Sctp,
+            Some(("I", _)) => Proto::Icmp,
+            _ => Proto::Tcp,
+        }
     }
 }
 
@@ -287,6 +344,28 @@ pub fn responder_args() -> Vec<String> {
         "--tcp6-ips".into(),
         IPV6_PEERS.join(","),
     ]
+}
+/// [`responder_args`] and what case `c` needs besides: the UDP sockets on every peer IPv6 address, or the SCTP answers
+/// on the peer link. The kernel answers TCP resets, Port Unreachable and Echo Requests itself.
+pub fn case_responder_args(c: &CaseSpec) -> Vec<String> {
+    let list = |p: &[u16]| p.iter().map(u16::to_string).collect::<Vec<_>>().join(",");
+    let mut a = responder_args();
+    match c.proto() {
+        Proto::Udp => a.extend([
+            "--udp-ports".into(),
+            list(&pv::UDP_OPEN),
+            "--udp-ips".into(),
+            IPV6_PEERS.join(","),
+        ]),
+        Proto::Sctp => a.extend([
+            "--sctp-iface".into(),
+            pv::PEER_IF.into(),
+            "--sctp-open".into(),
+            list(&pv::SCTP_OPEN),
+        ]),
+        _ => {}
+    }
+    a
 }
 
 /// One IPv6 address of a lab veth as `ip -6 -j addr` showed it: every flag that was `true` (`tentative`, `nodad`, ...).
@@ -501,6 +580,10 @@ fn ones(data: &[u8], init: u32) -> u32 {
 }
 /// The ICMPv6 checksum of `p` is right (RFC 8200 §8.1 pseudo-header; computed here, not with the product's sum).
 fn icmp6_sum_ok(p: &Pkt) -> bool {
+    sum6_ok(p, 58)
+}
+/// The checksum of the upper layer `next` of the IPv6 packet `p` is right over its pseudo-header.
+fn sum6_ok(p: &Pkt, next: u8) -> bool {
     let (IpAddr::V6(src), IpAddr::V6(dst)) = (p.src, p.dst) else {
         return false;
     };
@@ -508,7 +591,7 @@ fn icmp6_sum_ok(p: &Pkt) -> bool {
     pseudo.extend(src.octets());
     pseudo.extend(dst.octets());
     pseudo.extend((p.l4.len() as u32).to_be_bytes());
-    pseudo.extend([0, 0, 0, 58]);
+    pseudo.extend([0, 0, 0, next]);
     ones(p.l4, ones(&pseudo, 0)) == 0xffff
 }
 fn icmp6_type(p: &Pkt) -> Option<u8> {
@@ -617,13 +700,21 @@ fn noise(p: &Pkt, from_peer: bool) -> Option<&'static str> {
     }
 }
 
-/// A probe the scanner put on the wire: a TCP SYN from its MAC and its address of the family.
+/// The ICMPv6 error `p` (its type and code) quotes the IPv6 packet of frame `f`: the same header and ports.
+fn quotes(p: &Pkt, f: &[u8]) -> bool {
+    f.len() >= 58 && p.l4.len() >= 8 + 44 && p.l4[8..52] == f[14..58]
+}
+
+/// A probe the scanner put on the wire from its MAC and its address of the family: a TCP SYN, or in a case of another
+/// protocol its UDP datagram, SCTP INIT or Echo Request over IPv6.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Probe {
     pub t: f64,
+    pub proto: Proto,
     pub ip: IpAddr,
     pub port: u16,
     pub sport: u16,
+    /// What the answer returns: the TCP sequence number, the SCTP initiate tag, the Echo identifier and sequence.
     pub seq: u32,
     pub frame: Vec<u8>,
 }
@@ -639,6 +730,7 @@ pub fn probe_of(t: f64, f: &[u8], st: &Stand) -> Option<Probe> {
     };
     (mine && x.flags == 0x02).then(|| Probe {
         t,
+        proto: Proto::Tcp,
         ip: p.dst,
         port: x.dp,
         sport: x.sp,
@@ -647,12 +739,43 @@ pub fn probe_of(t: f64, f: &[u8], st: &Stand) -> Option<Probe> {
     })
 }
 
-/// The peer's TCP answer (SYN-ACK or RST) to one probe of either family, as a scanner reads it.
+/// The probe of a case that scans `proto` in frame `f` ([`probe_of`] for TCP).
+pub fn probe_of_proto(t: f64, f: &[u8], st: &Stand, proto: Proto) -> Option<Probe> {
+    if proto == Proto::Tcp {
+        return probe_of(t, f, st);
+    }
+    if f.get(6..12) != Some(&st.scanner_mac[..]) {
+        return None;
+    }
+    let p = pkt(f)?;
+    if p.src != IpAddr::V6(scanner6()) {
+        return None;
+    }
+    let (port, sport, seq) = match (proto, p.proto, p.l4.len()) {
+        (Proto::Udp, 17, 8..) => (be16(p.l4, 2), be16(p.l4, 0), 0),
+        (Proto::Sctp, 132, 32..) if p.l4[12] == 1 => (be16(p.l4, 2), be16(p.l4, 0), be32(p.l4, 16)),
+        (Proto::Icmp, 58, 8..) if p.l4[0] == 128 => (0, 0, be32(p.l4, 4)),
+        _ => return None,
+    };
+    Some(Probe {
+        t,
+        proto,
+        ip: p.dst,
+        port,
+        sport,
+        seq,
+        frame: f.to_vec(),
+    })
+}
+
+/// The peer's answer to one probe, as a scanner reads it: a SYN-ACK or RST of either family; over IPv6 a UDP datagram,
+/// an INIT-ACK or ABORT, an Echo Reply.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reply {
     pub t: f64,
     /// The probe it answers (index into [`WireView::probes`]).
     pub probe: usize,
+    pub proto: Proto,
     pub st: St,
     pub ip: IpAddr,
     pub port: u16,
@@ -686,6 +809,8 @@ enum Peer {
     /// The peer's who-has for the scanner's IPv4 address ([`av::peer_request_for`]): both scanners answer it.
     RequestForScanner,
     Na(Na),
+    /// The peer kernel's ICMPv6 error for a probe, by its key in [`PEER_ERRORS`]: neither scanner reads it.
+    Error(&'static str),
     Noise(&'static str, Option<(Ipv6Addr, Ipv6Addr)>),
     Unexpected(String),
 }
@@ -737,6 +862,7 @@ fn answer(t: f64, f: &[u8], st: &Stand, v: &WireView) -> Peer {
             (Some(i), Some(s_)) => Peer::Reply(Reply {
                 t,
                 probe: i,
+                proto: Proto::Tcp,
                 st: s_,
                 ip: p.src,
                 port: x.sp,
@@ -769,7 +895,64 @@ fn answer(t: f64, f: &[u8], st: &Stand, v: &WireView) -> Peer {
             None => unexpected("an NA that answers no NS of the scanner"),
         };
     }
-    unexpected("a frame of no kind the stand answers with")
+    other_answer(t, f, &p, v)
+        .unwrap_or_else(|| unexpected("a frame of no kind the stand answers with"))
+}
+/// The ICMPv6 errors of the peer kernel for the probes it has no service for, by key. The kernel limits their rate
+/// (`net.ipv6.icmp.ratelimit`), so none is owed, and no scanner makes a record of one.
+pub const PEER_ERRORS: [(&str, &str); 2] = [
+    (
+        "port_unreachable",
+        "ICMPv6 1/4 for a UDP probe to a port without a socket",
+    ),
+    (
+        "unknown_next_header",
+        "ICMPv6 4/1 for an SCTP INIT: the peer kernel has no SCTP, the responder answers on the link",
+    ),
+];
+/// The peer's answer to a probe that is not TCP, or `None` when the packet `p` of frame `f` answers no such probe.
+fn other_answer(t: f64, f: &[u8], p: &Pkt, v: &WireView) -> Option<Peer> {
+    let find = |proto: Proto, is: &dyn Fn(&Probe) -> bool| {
+        v.probes
+            .iter()
+            .position(|q| q.proto == proto && q.ip == p.src && is(q))
+    };
+    let l4 = p.l4;
+    let ports = |q: &Probe| (q.port, q.sport) == (be16(l4, 0), be16(l4, 2));
+    let (probe, st) = match (p.proto, l4.len()) {
+        (17, 8..) => (find(Proto::Udp, &ports)?, St::Open),
+        (58, 8..) if l4[0] == 129 => (find(Proto::Icmp, &|q| q.seq == be32(l4, 4))?, St::Open),
+        (58, 8..) if matches!((l4[0], l4[1]), (1, 4) | (4, 1)) => {
+            let (proto, key) = if l4[0] == 1 {
+                (Proto::Udp, PEER_ERRORS[0].0)
+            } else {
+                (Proto::Sctp, PEER_ERRORS[1].0)
+            };
+            return find(proto, &|q| quotes(p, &q.frame)).map(|_| Peer::Error(key));
+        }
+        (132, 16..) => {
+            let st = match l4[12] {
+                2 => St::Open,
+                6 => St::Closed,
+                _ => return None,
+            };
+            let i = find(Proto::Sctp, &|q| ports(q) && q.seq == be32(l4, 4))?;
+            (i, st)
+        }
+        _ => return None,
+    };
+    let q = &v.probes[probe];
+    Some(Peer::Reply(Reply {
+        t,
+        probe,
+        proto: q.proto,
+        st,
+        ip: q.ip,
+        port: q.port,
+        reason: reason_string(0),
+        ttl: p.ttl,
+        frame: f.to_vec(),
+    }))
 }
 
 /// One capture of one step, taken apart.
@@ -785,6 +968,8 @@ pub struct WireView {
     pub peer_ns: Vec<(Ipv6Addr, Ipv6Addr)>,
     /// The peer's ARP replies to the next-hop resolution of the IPv4 part.
     pub next_hop_replies: usize,
+    /// The peer kernel's ICMPv6 errors for the probes, by their key in [`PEER_ERRORS`].
+    pub peer_errors: BTreeMap<&'static str, usize>,
     /// The peer's who-has for the scanner's IPv4 address, with its time (none while the peer keeps its permanent
     /// neighbour entry; both scanners answer one, [`pv::own_frame_checks`]'s rule).
     pub peer_requests: Vec<(f64, Vec<u8>)>,
@@ -845,6 +1030,47 @@ pub const SCANNER_CLASSES: [(&str, &str); 7] = [
         "the IPv4 part: the scanner namespace kernel's 42-byte ARP reply to the same who-has",
     ),
 ];
+/// [`SCANNER_CLASSES`] and the two the scanner namespace kernel adds in a case that is not TCP.
+pub const PROTOCOL_SCANNER_CLASSES: [(&str, &str); 9] = [
+    SCANNER_CLASSES[0],
+    SCANNER_CLASSES[1],
+    SCANNER_CLASSES[2],
+    SCANNER_CLASSES[3],
+    SCANNER_CLASSES[4],
+    SCANNER_CLASSES[5],
+    SCANNER_CLASSES[6],
+    (
+        "port_unreachable_to_udp_reply",
+        "the scanner namespace kernel's ICMPv6 1/4 to a UDP reply no socket owns, quoting that reply",
+    ),
+    (
+        "parameter_problem_to_sctp_reply",
+        "the scanner namespace kernel's ICMPv6 4/1 (unrecognized next header) to an INIT-ACK or ABORT, quoting it: the kernel has no SCTP",
+    ),
+];
+/// The classes a step of case `c` is counted by.
+fn classes_of(c: &CaseSpec) -> &'static [(&'static str, &'static str)] {
+    if c.proto() == Proto::Tcp {
+        &SCANNER_CLASSES
+    } else {
+        &PROTOCOL_SCANNER_CLASSES
+    }
+}
+/// [`scanner_bounds`] in the order of [`classes_of`]: in a case that is not TCP at most one kernel error per reply of
+/// the protocol too.
+fn case_bounds(v: &WireView, who: Who, c: &CaseSpec) -> Vec<(&'static str, usize, usize)> {
+    let mut out = scanner_bounds(v, who, c).to_vec();
+    for ((k, _), proto) in classes_of(c)
+        .iter()
+        .skip(SCANNER_CLASSES.len())
+        .zip([Proto::Udp, Proto::Sctp])
+    {
+        let n = v.scanner_named.get(k).copied().unwrap_or(0);
+        let max = v.replies.iter().filter(|r| r.proto == proto).count();
+        out.push((*k, n, max));
+    }
+    out
+}
 /// How many frames of each [`SCANNER_CLASSES`] entry a step may hold: the resolver's request count when the step
 /// resolves that family's next hop ([`pv::NEXT_HOP_WHO_HAS_MAX_RMASSCAN`], [`pv::NEXT_HOP_WHO_HAS_MAX_C`],
 /// [`NEXT_HOP_NS_MAX`]; 0 otherwise: a scan without IPv4 targets never ARPs, a step given `--router-mac-ipv6` and C,
@@ -854,7 +1080,11 @@ pub const SCANNER_CLASSES: [(&str, &str); 7] = [
 /// scanner's IPv4 address one ARP reply of the scanner and one of its kernel. `(class, count, at most)` in
 /// [`SCANNER_CLASSES`] order.
 pub fn scanner_bounds(v: &WireView, who: Who, c: &CaseSpec) -> [(&'static str, usize, usize); 7] {
-    let syn_acks = v.replies.iter().filter(|r| r.st == St::Open).count();
+    let syn_acks = v
+        .replies
+        .iter()
+        .filter(|r| r.proto == Proto::Tcp && r.st == St::Open)
+        .count();
     let who_has = match (c.has_ipv4(), who) {
         (false, _) => 0,
         (true, Who::Rmasscan) => pv::NEXT_HOP_WHO_HAS_MAX_RMASSCAN,
@@ -889,11 +1119,11 @@ pub fn scanner_bounds(v: &WireView, who: Who, c: &CaseSpec) -> [(&'static str, u
 fn conn_key(p: &Probe) -> String {
     format!("{}:{} (scanner port {})", show_ip(p.ip), p.port, p.sport)
 }
-/// The distinct replies of the stand (SYN-ACK or RST), by [`conn_key`], each with the time of its first copy: each is
+/// The distinct TCP replies of the stand (SYN-ACK or RST), by [`conn_key`], each with the time of its first copy: each is
 /// owed one stateless RST, after that copy.
 fn distinct_replies(v: &WireView) -> BTreeMap<String, f64> {
     let mut out: BTreeMap<String, f64> = BTreeMap::new();
-    for r in &v.replies {
+    for r in v.replies.iter().filter(|r| r.proto == Proto::Tcp) {
         if let Some(k) = v.probes.get(r.probe).map(conn_key) {
             let first = out.entry(k).or_insert(r.t);
             *first = first.min(r.t);
@@ -993,6 +1223,23 @@ fn scanner_frame(f: &[u8], st: &Stand, v: &WireView) -> Mine {
                 Mine::Other(format!("{}, which answers no NS of the peer", describe(f)))
             }
         }
+        Some(ty @ (1 | 4)) => {
+            // The kernel's error for a reply no socket or protocol of the scanner namespace takes.
+            let (code, proto, class) = if ty == 1 {
+                (4, Proto::Udp, PROTOCOL_SCANNER_CLASSES[7].0)
+            } else {
+                (1, Proto::Sctp, PROTOCOL_SCANNER_CLASSES[8].0)
+            };
+            let quoted = v
+                .replies
+                .iter()
+                .any(|r| r.proto == proto && r.ip == p.dst && quotes(&p, &r.frame));
+            if p.l4[1] == code && quoted {
+                Mine::Class(class)
+            } else {
+                Mine::Other(describe(f))
+            }
+        }
         _ => Mine::Other(describe(f)),
     }
 }
@@ -1033,7 +1280,8 @@ pub fn show_ip(ip: IpAddr) -> String {
     }
 }
 
-pub fn view(fr: &Frames, st: &Stand) -> WireView {
+/// The capture of a step of a case that scans `proto`, taken apart.
+pub fn view(fr: &Frames, st: &Stand, proto: Proto) -> WireView {
     let w = av::classify(fr, st.scanner_mac);
     let (start, end) = av::window(&w);
     let inside = |t: f64| (start..=end).contains(&t);
@@ -1044,7 +1292,7 @@ pub fn view(fr: &Frames, st: &Stand) -> WireView {
         if marker(f) {
             continue;
         }
-        if let Some(p) = probe_of(*t, f, st) {
+        if let Some(p) = probe_of_proto(*t, f, st, proto) {
             v.outside_window += usize::from(!inside(*t));
             v.probes.push(p);
             continue;
@@ -1077,6 +1325,7 @@ pub fn view(fr: &Frames, st: &Stand) -> WireView {
                     v.outside_window += usize::from(!inside(*t));
                     v.na.push(n);
                 }
+                Peer::Error(k) => *v.peer_errors.entry(k).or_insert(0) += 1,
                 Peer::Noise(n, ns) => {
                     *v.noise.entry(n).or_insert(0) += 1;
                     if n == STAND_NOISE[4].0
@@ -1112,8 +1361,8 @@ pub fn view(fr: &Frames, st: &Stand) -> WireView {
 }
 
 /// IPv6 frames of the scanner MAC from an address that is not the scanner's (`fd00:198:18::1`, its link-local, `::`
-/// for DAD) or to one off the stand (the peers, the router's link-local, link-scope multicast `ff02::/16`), and TCP to
-/// anything but a peer: a safety finding. The IPv4 and ARP frames are judged by [`pv::foreign_probes`].
+/// for DAD) or to one off the stand (the peers, the router's link-local, link-scope multicast `ff02::/16`), and TCP, UDP or
+/// SCTP to anything but a peer: a safety finding. The IPv4 and ARP frames are judged by [`pv::foreign_probes`].
 pub fn foreign_probes6(fr: &Frames, st: &Stand) -> Vec<String> {
     let srcs = [scanner6(), a6(IPV6_SCANNER_LL), Ipv6Addr::UNSPECIFIED];
     let peers = peers6();
@@ -1132,7 +1381,7 @@ pub fn foreign_probes6(fr: &Frames, st: &Stand) -> Vec<String> {
         let (IpAddr::V6(src), IpAddr::V6(dst)) = (p.src, p.dst) else {
             continue;
         };
-        let dst_ok = if p.proto == 6 {
+        let dst_ok = if matches!(p.proto, 6 | 17 | 132) {
             peers.contains(&dst)
         } else {
             peers.contains(&dst) || dst == router6() || dst.segments()[0] == 0xff02
@@ -1303,10 +1552,11 @@ pub fn v6_low_indices(probes: &[Probe]) -> Result<(usize, usize), String> {
 
 // ------------------------------------------------------------------ the documents
 
-/// One record of a document, as far as its format carries it (TCP only: R3).
+/// One record of a document, as far as its format carries it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Rec {
     pub st: St,
+    pub proto: Proto,
     pub ip: IpAddr,
     pub port: u16,
     pub reason: Option<String>,
@@ -1336,6 +1586,7 @@ impl Rec {
             .then_some(u32::from(r.ttl));
         Rec {
             st: r.st,
+            proto: r.proto,
             ip: r.ip,
             port: r.port,
             reason: (out != Out::List).then(|| r.reason.clone()),
@@ -1346,7 +1597,13 @@ impl Rec {
 }
 impl Shown for Rec {
     fn show(&self) -> String {
-        let mut s = format!("{} {} {}/tcp", self.st.name(), show_ip(self.ip), self.port);
+        let mut s = format!(
+            "{} {} {}/{}",
+            self.st.name(),
+            show_ip(self.ip),
+            self.port,
+            self.proto.name()
+        );
         if let Some(r) = &self.reason {
             s.push_str(&format!(" reason {r}"));
         }
@@ -1390,13 +1647,12 @@ fn field_rec_with(
     ttl: Option<&str>,
     c_ipv6_ttl: bool,
 ) -> Result<Rec, String> {
-    if proto != "tcp" {
-        return Err(format!("protocol {proto:?} (R3: TCP only)"));
-    }
+    let proto = Proto::from_name(proto).ok_or(format!("protocol {proto:?}"))?;
     let ip = ip_text(ip).ok_or(format!("address {ip:?}"))?;
     let wide = c_ipv6_ttl && ip.is_ipv6();
     Ok(Rec {
         st: status(st)?,
+        proto,
         ip,
         port: canon(port).ok_or(format!("port {port:?}"))?,
         reason: reason.map(str::to_owned),
@@ -1465,29 +1721,24 @@ fn binary_records(rest: &[u8]) -> Result<(Vec<Rec>, bool), String> {
                 ));
             }
         };
+        let proto_of = |n: u8| Proto::from_number(n).ok_or(format!("protocol {n}"));
         let r = match (ty, len, left.len()) {
-            (6 | 7, 13, 15..) => {
-                if left[10] != 6 {
-                    return Err(format!("protocol {} (R3: TCP only)", left[10]));
-                }
-                Rec {
-                    st,
-                    ip: IpAddr::V4(Ipv4Addr::new(left[6], left[7], left[8], left[9])),
-                    port: be16(left, 11),
-                    reason: Some(reason_string(left[13])),
-                    ttl: Some(u32::from(left[14])),
-                    ts: Some(u64::from(be32(left, 2))),
-                }
-            }
+            (6 | 7, 13, 15..) => Rec {
+                st,
+                proto: proto_of(left[10])?,
+                ip: IpAddr::V4(Ipv4Addr::new(left[6], left[7], left[8], left[9])),
+                port: be16(left, 11),
+                reason: Some(reason_string(left[13])),
+                ttl: Some(u32::from(left[14])),
+                ts: Some(u64::from(be32(left, 2))),
+            },
             (10 | 11, 26, 28..) => {
-                if left[6] != 6 || left[11] != 6 {
-                    return Err(format!(
-                        "protocol {} version {} (R3: TCP over IPv6 only)",
-                        left[6], left[11]
-                    ));
+                if left[11] != 6 {
+                    return Err(format!("version {} in an IPv6 record", left[11]));
                 }
                 Rec {
                     st,
+                    proto: proto_of(left[6])?,
                     ip: IpAddr::V6(v6_at(left, 12)),
                     port: be16(left, 7),
                     reason: Some(reason_string(left[9])),
@@ -1509,13 +1760,22 @@ fn binary_records(rest: &[u8]) -> Result<(Vec<Rec>, bool), String> {
 }
 /// A document of `out` in its C form (`out-text.c`, `out-json.c` through [`parse_doc_with`], `out-binary.c` types 6,
 /// 7, 10, 11): an empty file is a document without a record; a file that stops after a record, without its footer,
-/// is not `complete`; any other malformation is an error.
+/// is not `complete`; any other malformation is an error, and so is a record that is not TCP (R3): the plan of the TCP
+/// cases ([`PLAN_TCP`]). [`parse_any_of`] reads every protocol.
 pub fn parse_doc(out: Out, b: &[u8]) -> Result<Document, String> {
     parse_doc_of(out, b, Who::Rmasscan)
 }
 /// [`parse_doc`] for a document of `who`: C's (the oracle's) text records may carry an IPv6 ttl of any 32-bit value
 /// (`ipv6-ttl-not-compared`, [`IPV6_DOC_RULE`]); rmasscan's ttl is a byte.
 pub fn parse_doc_of(out: Out, b: &[u8], who: Who) -> Result<Document, String> {
+    let d = parse_any_of(out, b, who)?;
+    match d.records.iter().find(|x| x.proto != Proto::Tcp) {
+        Some(x) => Err(format!("protocol {:?} (R3: TCP only)", x.proto.name())),
+        None => Ok(d),
+    }
+}
+/// [`parse_doc_of`] with the records of every protocol of [`Proto`].
+pub fn parse_any_of(out: Out, b: &[u8], who: Who) -> Result<Document, String> {
     let field = match who {
         Who::Rmasscan => field_rec,
         Who::Oracle => field_rec_c,
@@ -1566,9 +1826,16 @@ fn first(v: &[String]) -> String {
 /// The stand owes every probe its answer (TCP 80 and 8080 open, the rest reset), every NS of the scanner exactly one
 /// NA of its form, and no other frame and no kernel noise; anything else is a stand that did not behave (INVALID for
 /// both scanners).
-fn stand_answers(r: &mut Run, s: &Side<WireView>, v: &WireView) {
-    let mut problems = Vec::new();
+fn stand_answers(r: &mut Run, s: &Side<WireView>, v: &WireView, proto: Proto) {
+    let mut problems = if proto == Proto::Tcp {
+        Vec::new()
+    } else {
+        other_answer_problems(v)
+    };
     for (i, p) in v.probes.iter().enumerate() {
+        if p.proto != Proto::Tcp {
+            continue;
+        }
         let answers: Vec<&Reply> = v.replies.iter().filter(|x| x.probe == i).collect();
         let want = if TCP_OPEN.contains(&p.port) {
             St::Open
@@ -1601,11 +1868,22 @@ fn stand_answers(r: &mut Run, s: &Side<WireView>, v: &WireView) {
             ));
         }
     }
+    let way = match proto {
+        Proto::Udp => {
+            "the stand answered every probe the stand's way (UDP 53 and 161 once each with the lab's reply and a valid non-zero checksum, no datagram from a closed port)"
+        }
+        Proto::Sctp => {
+            "the stand answered every probe the stand's way (SCTP 2905 with one INIT-ACK, the rest with one ABORT, each the lab's packet byte for byte; a peer kernel with SCTP would add its own)"
+        }
+        Proto::Icmp => {
+            "the stand answered every probe the stand's way (one Echo Reply per Echo Request, code 0, the request's data, a valid checksum)"
+        }
+        _ => {
+            "the stand answered every probe the stand's way (TCP 80 and 8080 open, the rest closed) and every NS of the scanner with exactly one NA of its form (from fe80::aa:ff:fe00:2, Solicited and Override, no Router flag, its MAC as target link-layer address)"
+        }
+    };
     r.inv(
-        &format!(
-            "{}: the stand answered every probe the stand's way (TCP 80 and 8080 open, the rest closed) and every NS of the scanner with exactly one NA of its form (from fe80::aa:ff:fe00:2, Solicited and Override, no Router flag, its MAC as target link-layer address)",
-            s.spec.name
-        ),
+        &format!("{}: {way}", s.spec.name),
         problems.is_empty(),
         first(&problems),
     );
@@ -1635,15 +1913,66 @@ fn stand_answers(r: &mut Run, s: &Side<WireView>, v: &WireView) {
     );
 }
 
+/// What is wrong with the stand's answers to the probes that are not TCP: each open UDP port, each SCTP port and each
+/// Echo Request is owed exactly one answer of the stand's form, a closed UDP port none (its ICMPv6 error is no answer a
+/// scanner reads). One answer each, so C's missing dedup of these protocols never shows.
+fn other_answer_problems(v: &WireView) -> Vec<String> {
+    let st = stand();
+    let mut problems = Vec::new();
+    for (i, p) in v.probes.iter().enumerate() {
+        let answers: Vec<&Reply> = v.replies.iter().filter(|x| x.probe == i).collect();
+        let want = match p.proto {
+            Proto::Udp => usize::from(pv::UDP_OPEN.contains(&p.port)),
+            _ => 1,
+        };
+        let form_ok = |a: &Reply| {
+            let (Some(q), Some(x)) = (pkt(&p.frame), pkt(&a.frame)) else {
+                return false;
+            };
+            match p.proto {
+                Proto::Udp => {
+                    x.l4[6..8] != [0, 0] && sum6_ok(&x, 17) && x.l4[8..] == *pv::UDP_REPLY
+                }
+                Proto::Icmp => x.l4[1] == 0 && icmp6_sum_ok(&x) && x.l4[4..] == q.l4[4..],
+                Proto::Sctp => {
+                    pv::sctp6_reply(&p.frame, st.peer_mac, &pv::SCTP_OPEN).as_ref()
+                        == Some(&a.frame)
+                }
+                _ => false,
+            }
+        };
+        if answers.len() != want || !answers.iter().all(|a| form_ok(a)) {
+            problems.push(format!(
+                "{}:{}/{}: {} answers ({} of the stand's form), want {want}",
+                show_ip(p.ip),
+                p.port,
+                p.proto.name(),
+                answers.len(),
+                answers.iter().filter(|a| form_ok(a)).count()
+            ));
+        }
+    }
+    problems
+}
+
 /// Every frame of the scanner MAC is a probe or of a named class within its bound.
 fn scanner_frames(r: &mut Run, s: &Side<WireView>, v: &WireView, c: &CaseSpec) {
+    let tcp = c.proto() == Proto::Tcp;
     scanner_frame_checks(
         r,
         s,
-        "every frame of the scanner MAC is a probe of the scan or of a named class (next-hop who-has, next-hop NS, the kernel's RST to a SYN-ACK, NA to a peer NS, the scanner's stateless RST, ARP replies for the scanner's IPv4 address)",
+        if tcp {
+            "every frame of the scanner MAC is a probe of the scan or of a named class (next-hop who-has, next-hop NS, the kernel's RST to a SYN-ACK, NA to a peer NS, the scanner's stateless RST, ARP replies for the scanner's IPv4 address)"
+        } else {
+            "every frame of the scanner MAC is a probe of the scan or of a named class (those of the TCP cases, the kernel's ICMPv6 1/4 to a UDP reply, its ICMPv6 4/1 to an SCTP reply)"
+        },
         &v.scanner_unexplained,
-        "the named scanner-side frames stay within their bounds (who-has and NS: the resolver's request count when the step resolves that next hop, else 0; the kernel's RST: one per SYN-ACK frame; NA: per peer NS one of the kernel, plus one of rmasscan's responder; the stateless RST: one per distinct reply of the stand, SYN-ACK or RST; ARP replies of the scanner and of its kernel: one each per who-has of the peer)",
-        &scanner_bounds(v, s.spec.who, c),
+        if tcp {
+            "the named scanner-side frames stay within their bounds (who-has and NS: the resolver's request count when the step resolves that next hop, else 0; the kernel's RST: one per SYN-ACK frame; NA: per peer NS one of the kernel, plus one of rmasscan's responder; the stateless RST: one per distinct reply of the stand, SYN-ACK or RST; ARP replies of the scanner and of its kernel: one each per who-has of the peer)"
+        } else {
+            "the named scanner-side frames stay within their bounds (those of the TCP cases; the kernel's ICMPv6 errors: one per UDP or SCTP reply)"
+        },
+        &case_bounds(v, s.spec.who, c),
     );
     pair_verify::own_frame_checks(
         r,
@@ -1850,7 +2179,13 @@ fn case_checks(r: &mut Run, c: &CaseSpec, s: &Side<WireView>, v: &WireView) {
 }
 
 /// Each named deviation of the case: the wire condition that keeps it from changing the comparison, and the notes.
-fn deviations(r: &mut Run, c: &CaseSpec, sides: &[Side<WireView>], docs: &[Option<Document>]) {
+fn deviations(
+    r: &mut Run,
+    c: &CaseSpec,
+    sides: &[Side<WireView>],
+    docs: &[Option<Document>],
+    by_rule: usize,
+) {
     named_deviations(r, c.deviations, &DEVIATIONS, |name| {
         let views = |who: Who| {
             sides
@@ -1925,6 +2260,10 @@ fn deviations(r: &mut Run, c: &CaseSpec, sides: &[Side<WireView>], docs: &[Optio
                     format!("oracle steps (IPv4, IPv6) probes on the stand's one link: {both:?}"),
                 )
             }
+            "udp6-checksum-ffff" => (
+                true,
+                format!("{by_rule} probes equal to C's only under this rule"),
+            ),
             _ => (false, "unknown deviation".into()),
         }
     });
@@ -1971,7 +2310,7 @@ pub fn ipv6_allowed(ip: Ipv6Addr, scanner_text: bool) -> bool {
 fn binary_problems(b: &[u8]) -> Vec<String> {
     let st = stand();
     let peers = peers6();
-    match parse_doc(Out::Binary, b) {
+    match parse_any_of(Out::Binary, b, Who::Rmasscan) {
         Err(e) => vec![format!(
             "not a masscan -oB file ({e}); its bytes are not scanned as text"
         )],
@@ -2014,9 +2353,26 @@ fn seal(r: &mut Run, d: &Path) {
 
 // ------------------------------------------------------------------ the plan of the shared verifier
 
-/// The IPv6 suite as [`pair_verify`] judges it.
-pub(crate) struct Ipv6;
-impl PairPlan for Ipv6 {
+/// rmasscan's probe and C's are the same probe: byte for byte (`Some(false)`), or a UDP datagram over IPv6 whose sum
+/// computes to zero, 0xFFFF in rmasscan's and 0x0000 in C's (`Some(true)`, `udp6-checksum-ffff`).
+pub fn same_probe(rm: &[u8], c: &[u8]) -> Option<bool> {
+    if rm == c {
+        return Some(false);
+    }
+    let at = 54 + 6;
+    let by_rule = rm.len() == c.len()
+        && pkt(rm).is_some_and(|p| p.src.is_ipv6() && !p.ext && p.proto == 17 && sum6_ok(&p, 17))
+        && rm.get(at..at + 2) == Some(&[0xff, 0xff][..])
+        && c.get(at..at + 2) == Some(&[0, 0][..])
+        && rm[..at] == c[..at]
+        && rm[at + 2..] == c[at + 2..];
+    by_rule.then_some(true)
+}
+
+/// The IPv6 suite as [`pair_verify`] judges it: every case (`ALL`, [`PLAN_PROTOCOLS`]) or the TCP cases alone
+/// ([`PLAN_TCP`]), under the rules they were accepted with.
+pub(crate) struct Ipv6<const ALL: bool>;
+impl<const ALL: bool> PairPlan for Ipv6<ALL> {
     type Case = CaseSpec;
     type View = WireView;
     type Rec = Rec;
@@ -2024,15 +2380,27 @@ impl PairPlan for Ipv6 {
     const KEY: &'static str = "ipv6";
     const SCANNER_TEXT: &'static [&'static str] = &SCANNER_TEXT;
     const RECORD_ORDER_VS_C: &'static str = RECORD_ORDER_VS_C;
-    const SCANNER_CLASSES: &'static [(&'static str, &'static str)] = &SCANNER_CLASSES;
-    const PROBES_VS_C: &'static str = "";
+    const SCANNER_CLASSES: &'static [(&'static str, &'static str)] = if ALL {
+        &PROTOCOL_SCANNER_CLASSES
+    } else {
+        &SCANNER_CLASSES
+    };
+    const PROBES_VS_C: &'static str = if ALL {
+        " (udp6-checksum-ffff applied)"
+    } else {
+        ""
+    };
     const PROBES_FIRST_DIFFERENCE: bool = true;
     const FOREIGN_SYN: &'static str = "IPv4 SYN";
     const OWN_WIRE: &'static str = "the document holds the records of the replies on its wire, field for field (C's IPv6 ttl aside), in reply order (replies captured at most 50 us apart on the peer link, rounded to the microsecond, may come in either order: REPLY_REORDER_WINDOW_US)";
     const ORACLE_NOTE: &'static str = "the pinned C masscan 8e6b3b0 with rmasscan's argv plus oracle_extra, one run per document, on the same stand";
 
     fn cases() -> Vec<CaseSpec> {
-        CASES.to_vec()
+        let mut all = CASES.to_vec();
+        if ALL {
+            all.extend(PROTOCOL_CASES);
+        }
+        all
     }
     fn tag(c: &CaseSpec) -> &'static str {
         c.tag
@@ -2046,14 +2414,18 @@ impl PairPlan for Ipv6 {
     fn manifest(v: Value) -> Option<Option<String>> {
         serde_json::from_value::<Ipv6Manifest>(v)
             .ok()
-            .filter(|x| x.ipv6 == "linux")
+            .filter(|x| x.ipv6 == if ALL { PLAN_PROTOCOLS } else { PLAN_TCP })
             .map(|x| x.lab_id)
     }
-    fn view(_c: &CaseSpec, fr: &Frames, st: &Stand) -> WireView {
-        view(fr, st)
+    fn view(c: &CaseSpec, fr: &Frames, st: &Stand) -> WireView {
+        view(fr, st, c.proto())
     }
     fn parse_doc(out: Out, b: &[u8], who: Who) -> Result<Document, String> {
-        parse_doc_of(out, b, who)
+        if ALL {
+            parse_any_of(out, b, who)
+        } else {
+            parse_doc_of(out, b, who)
+        }
     }
     fn doc_rule(who: Who) -> &'static str {
         match who {
@@ -2105,15 +2477,18 @@ impl PairPlan for Ipv6 {
         s: &Side<WireView>,
         v: &WireView,
     ) -> serde_json::Map<String, Value> {
-        stand_answers(r, s, v);
+        stand_answers(r, s, v, c.proto());
         scanner_frames(r, s, v, c);
         let mut counts = scanner_counts(
-            &SCANNER_CLASSES,
+            classes_of(c),
             &v.scanner_named,
             v.scanner_unexplained.len(),
-            &scanner_bounds(v, s.spec.who, c),
+            &case_bounds(v, s.spec.who, c),
         );
         counts.insert("stand_noise".into(), json!(v.noise));
+        if c.proto() != Proto::Tcp {
+            counts.insert("peer_errors".into(), json!(v.peer_errors));
+        }
         counts
     }
     fn rmasscan_step(r: &mut Run, c: &CaseSpec, s: &Side<WireView>, doc: Option<&Document>) {
@@ -2129,7 +2504,11 @@ impl PairPlan for Ipv6 {
         }
     }
     fn same_probe(rm: &[u8], c: &[u8]) -> Option<bool> {
-        (rm == c).then_some(false)
+        if ALL {
+            same_probe(rm, c)
+        } else {
+            (rm == c).then_some(false)
+        }
     }
     fn vs_c(
         _c: &CaseSpec,
@@ -2148,9 +2527,9 @@ impl PairPlan for Ipv6 {
         c: &CaseSpec,
         sides: &[Side<WireView>],
         docs: &[Option<Document>],
-        _tally: Tally,
+        tally: Tally,
     ) {
-        deviations(r, c, sides, docs);
+        deviations(r, c, sides, docs, tally.by_rule);
         r.notes.insert(
             "stand_noise_classes".into(),
             json!(STAND_NOISE.iter().copied().collect::<BTreeMap<_, _>>()),
@@ -2159,14 +2538,22 @@ impl PairPlan for Ipv6 {
 }
 
 /// Judge an evidence directory: the manifest, every planned case, and a safety walk of everything else. Symbolic
-/// links are never followed.
+/// links are never followed. The manifest says which cases were planned: [`PLAN_TCP`] for a directory of the TCP cases
+/// alone, otherwise all of them.
 pub fn verify_dir(root: &Path) -> Value {
-    pair_verify::verify_dir::<Ipv6>(root)
+    let manifest = root.join(av::MANIFEST_JSON);
+    let tcp_only = std::fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file())
+        && read_json(manifest).is_some_and(|m| m["ipv6"] == PLAN_TCP);
+    if tcp_only {
+        pair_verify::verify_dir::<Ipv6<false>>(root)
+    } else {
+        pair_verify::verify_dir::<Ipv6<true>>(root)
+    }
 }
 
 /// `ipv6-verify --dir DIR [--out FILE]`: 0 PASS, 1 FAIL, 2 INVALID or NOT RUN.
 pub fn run(args: &[String]) -> Result<i32, String> {
-    pair_verify::run::<Ipv6>(args)
+    pair_verify::run_as(<Ipv6<true>>::KEY, verify_dir, args)
 }
 
 #[cfg(test)]

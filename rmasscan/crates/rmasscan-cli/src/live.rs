@@ -9,7 +9,7 @@
 //! интерфейсами), MAC следующего хопа IPv6 резолвит Neighbor Solicitation (R11) с такого же короткоживущего адаптера,
 //! как ARP; `source_ipv6` у адаптера есть только при целях IPv6 (по нему включается ответчик NS движка). Строки
 //! IPv4 и ARP только при целях IPv4 (C `main-initadapter.c:122, 212`). Пробный план (next hop ещё нулевой)
-//! проверяет ограничения плана (rounds, shard, `resume-index` за пределом, R3) до ARP, чтобы отклонённый engine скан
+//! проверяет ограничения плана (rounds, shard, `resume-index` за пределом, порт без зонда IPv6) до ARP, чтобы отклонённый engine скан
 //! не стоил ни одного кадра; настоящий план строится после ARP и NDP, потому что binding неизменяем. Всё состояние
 //! ОС приходит через шов [`Backend`]; обнаружение, `--offline` и `--iflist` ничего не открывают. Единственные кадры до
 //! engine это ARP-запрос и Neighbor Solicitation резолверов, каждый с отдельного короткоживущего адаптера, закрытого
@@ -588,7 +588,7 @@ fn overrides(eff: &EffectiveConfig, k: usize) -> Overrides {
             .filter(|&ip| ip != 0)
             .map(Ipv4Addr::from),
         adapter_mac: nonzero_mac(n.adapter_mac),
-        router_ip: n.router_ip.map(Ipv4Addr::from),
+        router_ip: n.router_ip.filter(|&ip| ip != 0).map(Ipv4Addr::from),
         router_mac: nonzero_mac(n.router_mac_ipv4),
         adapter_ipv6: n
             .adapter_ipv6
@@ -713,7 +713,7 @@ fn print_nic_detection(p: &Prepared, k: usize, log: &mut dyn Write) -> Result<()
     let given_router_ip = if k == 0 {
         p.eff.router_ip()
     } else {
-        p.eff.nics()[k].router_ip
+        p.eff.nics()[k].router_ip.filter(|&ip| ip != 0)
     };
     let offline = p.eff.offline();
     let iface =
@@ -1153,7 +1153,7 @@ pub fn run_live_conf(
     } else {
         None
     };
-    // Ограничения плана (rounds, shard, `resume-index` за пределом, ширина портов, R3) до ARP и NDP: отказ плана не
+    // Ограничения плана (rounds, shard, `resume-index` за пределом, ширина портов, порт без зонда IPv6) до ARP и NDP: отказ плана не
     // стоит кадра. Next hop в binding тут ещё нулевой; настоящий план строится после ARP/NDP (binding неизменяем).
     cli_plan(&p.eff, &p.bindings(), &p.ipv6_bindings(), &p.payloads)?;
     print_detection(&p, log)?;
@@ -1579,73 +1579,49 @@ fn trace_line(secs: f64, frame: &[u8]) -> String {
             format!("[{}]", ip_at(38))
         );
     }
-    if frame[12..14] == [0x86, 0xdd] {
-        // main-ptrace.c:37-41, 97: тот же формат `TCP  %-21s > %-21s SYN`, адрес `ipaddress_fmt` версии 6
-        // (`ipv6address_fmt` в скобках). Зонды IPv6 только TCP SYN без заголовков расширения (R3, templ-pkt.c:1110).
-        let at = |i: usize| u128::from_be_bytes(frame[i..i + 16].try_into().expect("16 bytes"));
-        let (src, dst) = (at(22), at(38));
-        let sport = u16::from_be_bytes([frame[54], frame[55]]);
-        let dport = u16::from_be_bytes([frame[56], frame[57]]);
-        let flags = match frame[67] {
-            0x02 => "SYN".to_string(),
-            other => format!("flags-{other:#04x}"),
+    // main-ptrace.c:37-41: адрес печатает `ipaddress_fmt`, версия 6 (`ipv6address_fmt`) в тех же скобках. Зонды IPv6 идут
+    // без заголовков расширения (templ-pkt.c:1110).
+    let (src, dst, proto, l4) = if frame[12..14] == [0x86, 0xdd] {
+        let at = |i: usize| {
+            format_ipv6_c(u128::from_be_bytes(
+                frame[i..i + 16].try_into().expect("16 bytes"),
+            ))
         };
-        return format!(
-            "SENT ({secs:5.4}) TCP  {:<21} > {:<21} {flags}\n",
-            format!("[{}]:{sport}", format_ipv6_c(src)),
-            format!("[{}]:{dport}", format_ipv6_c(dst))
-        );
-    }
-    let (ip, tcp) = (14, 34);
-    let src = Ipv4Addr::new(
-        frame[ip + 12],
-        frame[ip + 13],
-        frame[ip + 14],
-        frame[ip + 15],
-    );
-    let dst = Ipv4Addr::new(
-        frame[ip + 16],
-        frame[ip + 17],
-        frame[ip + 18],
-        frame[ip + 19],
-    );
-    if frame[ip + 9] == 1 {
+        (at(22), at(38), frame[20], 54)
+    } else {
+        let at = |i: usize| {
+            Ipv4Addr::new(frame[i], frame[i + 1], frame[i + 2], frame[i + 3]).to_string()
+        };
+        (at(26), at(30), frame[23], 34)
+    };
+    if proto == 1 || proto == 58 {
         // main-ptrace.c:67-70: ICMP печатает `type` в поле порта источника и `code` в поле порта получателя
-        // (proto-preprocess.c:184-187), после второго адреса остаётся пробел (формат `%-21s \n`).
+        // (proto-preprocess.c:184-187, у ICMPv6 :323-324), после второго адреса остаётся пробел (формат `%-21s \n`).
         return format!(
             "SENT ({secs:5.4}) ICMP {:<21} > {:<21} \n",
-            format!("[{src}]:{}", frame[tcp]),
-            format!("[{dst}]:{}", frame[tcp + 1])
+            format!("[{src}]:{}", frame[l4]),
+            format!("[{dst}]:{}", frame[l4 + 1])
         );
     }
-    let sport = u16::from_be_bytes([frame[tcp], frame[tcp + 1]]);
-    let dport = u16::from_be_bytes([frame[tcp + 2], frame[tcp + 3]]);
-    if frame[ip + 9] == 17 {
+    let src = format!("[{src}]:{}", u16::from_be_bytes([frame[l4], frame[l4 + 1]]));
+    let dst = format!(
+        "[{dst}]:{}",
+        u16::from_be_bytes([frame[l4 + 2], frame[l4 + 3]])
+    );
+    if proto == 17 {
         // main-ptrace.c:57-59 (`FOUND_UDP`, `FOUND_DNS`): `%s (%5.4f) UDP  %-21s > %-21s \n`, без флагов и числа байт.
-        return format!(
-            "SENT ({secs:5.4}) UDP  {:<21} > {:<21} \n",
-            format!("[{src}]:{sport}"),
-            format!("[{dst}]:{dport}")
-        );
+        return format!("SENT ({secs:5.4}) UDP  {src:<21} > {dst:<21} \n");
     }
-    if frame[ip + 9] == 132 {
+    if proto == 132 {
         // main-ptrace.c:108-111: у C нет ветки `FOUND_SCTP`, и `packet_trace()` печатает `default`: `UNK  %-21s > %-21s
         // [%u]\n` с номером `FOUND_SCTP` (7, proto-preprocess.h:15); трейлинг-пробела UDP/ICMP здесь нет.
-        return format!(
-            "SENT ({secs:5.4}) UNK  {:<21} > {:<21} [7]\n",
-            format!("[{src}]:{sport}"),
-            format!("[{dst}]:{dport}")
-        );
+        return format!("SENT ({secs:5.4}) UNK  {src:<21} > {dst:<21} [7]\n");
     }
-    let flags = match frame[tcp + 13] {
+    let flags = match frame[l4 + 13] {
         0x02 => "SYN".to_string(),
         other => format!("flags-{other:#04x}"),
     };
-    format!(
-        "SENT ({secs:5.4}) TCP  {:<21} > {:<21} {flags}\n",
-        format!("[{src}]:{sport}"),
-        format!("[{dst}]:{dport}")
-    )
+    format!("SENT ({secs:5.4}) TCP  {src:<21} > {dst:<21} {flags}\n")
 }
 
 /// `--offline`: обнаружение только чтением (`detect_offline`, следующий хоп не ищется, MAC шлюза фиктивный), строки

@@ -80,10 +80,11 @@ to [licences](licences/README.md). To review a target without packaging it:
 cargo xtask third-party-notices /tmp/notices.txt x86_64-pc-windows-msvc
 ```
 
-**Open:** Slint is offered under GPL-3.0-only, the Slint Royalty-free License 2.0 or
-the Slint Software License 3.0. The project owner has not recorded a choice, and
-`NOTICE` says so. All three texts are included. Record the choice, and meet the
-conditions of the chosen licence, before a public release.
+Slint is offered under GPL-3.0-only, the Slint Royalty-free License 2.0 or the Slint
+Software License 3.0. The project owner chose GPL-3.0-only on 2026-12-24, and `NOTICE`
+records it. Section 13 of the GPL-3.0 and of the AGPL-3.0 permits the combination with
+this project. A published package must come with access to its complete corresponding
+source: publish the revision named in `SOURCE.txt` next to it.
 
 ## Linux baseline release
 

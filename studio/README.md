@@ -39,7 +39,8 @@ and `sqlite3.dll`; keep them together.
 the complete package file inventory, protocol version and enabled profiles.
 `cargo xtask verify-package dist/build-…` checks package integrity; see
 [PACKAGING.md](PACKAGING.md) for optimized builds and signing limits.
-No Npcap or Nmap is bundled.
+No Npcap or Nmap is bundled. Licence texts, notices and the source revision
+accompany every package; see [Licence files](PACKAGING.md#licence-files).
 
 History lives in `~/Library/Application Support/Masscan Studio
 Rust` on macOS, `%LOCALAPPDATA%/Masscan Studio` on Windows, and
@@ -329,7 +330,16 @@ this smoke); Windows needs an interactive desktop for UI evidence.
 `--smoke-feth` drives the Mac feth profile through the same actions on a sealed `feth` stand; it is run by
 `cargo xtask feth-acceptance` (macOS only, user-run, see `rmasscan/docs/macos-feth-lab.md`, "Studio acceptance").
 
-These checks do not measure displayed-frame latency or replace manual keyboard,
+`--bench` measures the results table in a release build: 100,000 synthetic rows, 100 fixed
+filters while idle and 100 during a 1,000 events/s stream lasting 60 seconds (about 70 seconds
+in total). It opens no database, runner or socket. It prints JSON with p50/p95/max up to the
+submitted frame, resident memory per phase (Linux and macOS) and the OpenGL renderer; set
+`STUDIO_BENCH_COMMIT` to record the source. It needs `SLINT_BACKEND=winit-femtovg` (the
+default) because the software renderer has no frame notifications. Only an incomplete workload
+is an error: the 100 ms and 512 MiB goals are printed, not enforced, and a result is valid only
+for its own machine and renderer.
+
+The smoke checks do not measure displayed-frame latency, and none of these modes replace manual keyboard,
 screen reader, clipboard and context-menu acceptance.
 
 `cargo test -p studio-ui table_controls::tests` exercises the generated Slint UI

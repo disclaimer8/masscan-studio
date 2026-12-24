@@ -26,6 +26,7 @@ mod smoke_network;
 mod smoke_session;
 mod smoke_single;
 mod table_controls;
+mod ui_bench;
 slint::include_modules!();
 
 struct Rows {
@@ -462,6 +463,7 @@ fn save_screenshot(ui: &MainWindow) {
     }
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bench = ui_bench::requested(&std::env::args().collect::<Vec<_>>())?;
     let mut history_driver = smoke_history::Driver::prepare(&std::env::args().collect::<Vec<_>>())?;
     let history_active = history_driver.is_some();
     let smoke = std::env::args().any(|s| s == "--smoke");
@@ -489,6 +491,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .select()?;
+    }
+    // Before any controller or data directory exists.
+    if bench {
+        return ui_bench::run();
     }
     let runner = std::env::current_exe()?
         .with_file_name(format!("studio-runner{}", std::env::consts::EXE_SUFFIX));

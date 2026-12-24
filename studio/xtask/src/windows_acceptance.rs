@@ -423,3 +423,54 @@ pub fn guard_probe(root: &Path) -> Result<()> {
     println!("PASS: elevated stdio and ordinary pipe entry points refused");
     Ok(())
 }
+
+/// Run the Simulation smokes of an extracted package. The elevated CI account
+/// starts them through the restricted token, because Studio needs an ordinary owner.
+pub fn package_smoke() -> Result<()> {
+    use std::time::{Duration, Instant};
+    let dist = PathBuf::from(
+        std::env::args_os()
+            .nth(2)
+            .ok_or("Usage: cargo xtask smoke-windows-package ABSOLUTE_PACKAGE_DIR")?,
+    );
+    if !dist.is_absolute() {
+        return Err("The package directory must be absolute".into());
+    }
+    if studio_platform::windows::Process::open(std::process::id())?
+        .elevation()?
+        .elevated
+    {
+        return limited(&[
+            "smoke-windows-package",
+            dist.to_str().ok_or("Package directory is not Unicode")?,
+        ]);
+    }
+    for mode in ["smoke", "smoke-pause", "smoke-stop-race"] {
+        let data = std::env::temp_dir().join(format!(
+            "studio-{mode}-{}",
+            studio_protocol::id_text(studio_protocol::new_id()?)
+        ));
+        let mut ui = Command::new(dist.join("studio-ui.exe"))
+            .arg(format!("--{mode}"))
+            .env("STUDIO_DATA_DIR", data)
+            .env("SLINT_BACKEND", "winit-software")
+            .spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(75);
+        let status = loop {
+            if let Some(status) = ui.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                ui.kill()?;
+                ui.wait()?;
+                return Err(format!("{mode} timed out").into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        if !status.success() {
+            return Err(format!("{mode} failed: {status}").into());
+        }
+        println!("PASS {mode}");
+    }
+    Ok(())
+}

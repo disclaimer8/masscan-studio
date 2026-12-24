@@ -51,19 +51,24 @@ fn refuse_acl(file: &File) -> std::io::Result<()> {
     Ok(())
 }
 
+/// FAT и часть подключённых дисков владельца и режим не хранят: chown и chmod там не помогут.
+#[cfg(unix)]
+const NO_OWNERS: &str =
+    " (on a filesystem without owners and modes, such as FAT, copy it to one that has them)";
+
 #[cfg(unix)]
 fn check_trusted(file: &File, euid: u32) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
     let m = file.metadata().map_err(|e| e.to_string())?;
     if m.uid() != euid && m.uid() != 0 {
         return Err(format!(
-            "refusing a resume file owned by uid {}; check it, then chown it to the user that runs the scan",
+            "refusing a resume file owned by uid {}; check it, then chown it to the user that runs the scan{NO_OWNERS}",
             m.uid()
         ));
     }
     if m.mode() & 0o022 != 0 {
         return Err(format!(
-            "refusing a resume file that other users can write (mode {:04o}); check it, then chmod 600",
+            "refusing a resume file that other users can write (mode {:04o}); check it, then chmod 600{NO_OWNERS}",
             m.mode() & 0o7777
         ));
     }
@@ -165,6 +170,7 @@ mod tests {
         if me != 0 {
             let e = read(&conf, me + 1).unwrap_err();
             assert!(e.contains(&format!("owned by uid {me}")), "{e}");
+            assert!(e.contains("copy it to one that has them"), "{e}");
         }
     }
 }

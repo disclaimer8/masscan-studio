@@ -42,7 +42,8 @@
 //! oracle never finishes a live scan on this stand (`[-] Passed the wait window but still running, forcing exit...`):
 //! its file without the footer is expected with that line on its stderr.
 //!
-//! UDP over IPv6 is not in this window (the IPv6 stage refuses it, its R3); IPv6 banners come over TCP (R16).
+//! UDP over IPv6 is not in this window (its UDP scenarios are IPv4 only; case `v04` of the `ipv6` suite judges the UDP
+//! scan over IPv6, without banners); IPv6 banners come over TCP (R16).
 //!
 //! Sub-stage 4b adds nine TCP cases ([`TCP_CASES`]): TCP banners through the user-mode stack over IPv4 and IPv6, the
 //! end-of-scan flush, `--banners --noreset`, the stateless RST and `--noreset` without `--banners` (R8), two cases

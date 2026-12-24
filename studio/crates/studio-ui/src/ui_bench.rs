@@ -242,6 +242,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }));
                 }
                 Some(Step::Finish) => {
+                    // A slow machine may still have a queued batch: it must not reach the table that `finish` clears.
+                    RUN.set(None);
                     let result = finish(&ui, &m, &mut r.borrow_mut());
                     r.borrow_mut().result = Some(result);
                     let _ = slint::quit_event_loop();

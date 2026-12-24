@@ -20,9 +20,10 @@ use crate::{
     capture::{self, IPV6_PREFIX, IPV6_SYSCTLS},
     ipv6_verify::{self as iv, CaseSpec, Ipv6Stack, SideStack, StepSpec},
     protocols_suite::{
-        CAT, SuiteDef, linux_entry_def, linux_with_def, run_cases, run_def, selected_of, step,
-        write_step_argv,
+        CAT, PROTOCOLS, SuiteDef, linux_entry_def, linux_with_def, run_cases, run_def, selected_of,
+        step, write_step_argv,
     },
+    protocols_verify as pv,
     windows_suite::{SuiteError, read_json},
 };
 use serde_json::json;
@@ -141,6 +142,7 @@ fn linux_run(
         plan,
         iv::verify_dir,
     )?;
+    refuse_sctp_in_kernel(&suite, &tags)?;
     // The stand's IPv6 before anything starts: a tentative address (DAD still running) or any other state that is not
     // the stand's refuses every case now.
     let stack = ipv6_stack(&suite).map_err(|e| {
@@ -159,6 +161,41 @@ fn linux_run(
         };
         one(&suite, &c, &specs, base, run, t)
     })
+}
+
+/// An SCTP case on a host whose kernel has SCTP (`/proc/net/protocols` read in the peer namespace) is NOT RUN, and so is the
+/// whole selection, before anything starts: the peer kernel would answer every INIT beside the lab responder.
+fn refuse_sctp_in_kernel(l: &Linux, tags: &[&'static str]) -> Result<(), SuiteError> {
+    let Some(tag) = tags
+        .iter()
+        .find(|t| iv::case(t).is_some_and(|c| c.proto() == pv::Proto::Sctp))
+    else {
+        return Ok(());
+    };
+    let o = l
+        .host
+        .exec(
+            &l.ns(&l.ns_b, [CAT.to_owned(), PROTOCOLS.to_owned()]),
+            ad::EXEC_TIMEOUT,
+        )
+        .and_then(|o| {
+            if o.rc == 0 {
+                Ok(o.stdout)
+            } else {
+                Err(format!("exit {}: {}", o.rc, o.stderr.trim()))
+            }
+        })
+        .map_err(|e| {
+            not_run(format!(
+                "{tag}: {PROTOCOLS} could not be read ({e}); nothing was started"
+            ))
+        })?;
+    if pv::lists_sctp(&o) {
+        return Err(not_run(format!(
+            "{tag}: the host kernel has SCTP ({PROTOCOLS} lists it): the peer kernel would answer every INIT with its own ABORT beside the lab responder; unload the sctp module or run on a host without it; nothing was started"
+        )));
+    }
+    Ok(())
 }
 
 /// The stand's IPv6, read in each namespace: the lab veth's [`IPV6_SYSCTLS`] (one `cat` of their `/proc` files) and

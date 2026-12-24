@@ -1,5 +1,5 @@
 //! Offline verifier of the IPv6 acceptance on the sealed Linux netns stand (`ipv6-verify`) and the one case table of
-//! its suite (`ipv6-suite linux`): TCP SYN over IPv6 (R3: TCP only), the next hop resolved by an NDP Neighbor
+//! its suite (`ipv6-suite linux`): TCP SYN, UDP, SCTP INIT and ICMPv6 Echo over IPv6, the next hop resolved by an NDP Neighbor
 //! Solicitation (R11), a mixed IPv4 + IPv6 scan, and `--router-mac-ipv6`, each against the pinned C masscan `8e6b3b0`.
 //!
 //! Three TCP cases ([`CASES`]) and one case per protocol that is not TCP ([`PROTOCOL_CASES`]: UDP, SCTP INIT and ICMPv6

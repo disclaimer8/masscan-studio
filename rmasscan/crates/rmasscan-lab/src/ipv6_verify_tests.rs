@@ -1941,16 +1941,14 @@ fn a_probe_of_another_protocol_that_differs_from_the_oracle_fails() {
 fn only_a_zero_udp_sum_is_equated_and_only_ffff_against_0000() {
     let p = plan_stream(&case("v04_udp6_payloads").unwrap())
         .unwrap()
-        .remove(0);
+        .into_iter()
+        .find(|p| p.len() > 64)
+        .expect("a probe with a payload");
     assert_eq!(same_probe(&p, &p), Some(false));
     // A datagram whose sum computes to zero: the payload's first word absorbs the field.
     let field = be16(&p, 60);
     let mut l4 = p[54..].to_vec();
     l4[6..8].fill(0);
-    if l4.len() == 8 {
-        l4.extend([0, 0]);
-        l4[5] = 10;
-    }
     let word = ones(&field.to_be_bytes(), u32::from(be16(&l4, 8))) as u16;
     l4[8..10].copy_from_slice(&word.to_be_bytes());
     let mut c = p[..54].to_vec();
@@ -1958,12 +1956,10 @@ fn only_a_zero_udp_sum_is_equated_and_only_ffff_against_0000() {
     c.extend(&l4);
     let mut rm = c.clone();
     rm[60..62].fill(0xff);
-    if p.len() > 62 {
-        assert_eq!(same_probe(&rm, &c), Some(true));
-        let mut other = c.clone();
-        other[62] ^= 1;
-        assert_eq!(same_probe(&rm, &other), None);
-    }
+    assert_eq!(same_probe(&rm, &c), Some(true));
+    let mut other = c.clone();
+    other[62] ^= 1;
+    assert_eq!(same_probe(&rm, &other), None);
     assert_eq!(same_probe(&c, &rm), None, "the other way round");
     // FFFF where the sum is not zero is a wrong sum, not the rule
     let mut wrong = p.clone();

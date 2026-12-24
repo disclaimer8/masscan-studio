@@ -43,8 +43,8 @@
 # fe80::aa:ff:fe00:2 and permanent IPv6 neighbours for the peers and the peer's link-local, in the peer namespace the
 # scanner and its link-local as permanent neighbours (a learnt link-local entry is probed by NUD, live 7b r1), and a
 # settle wait so that the kernels' MLD reports for the new groups are over before any capture.
-# Its UDP and SCTP cases are answered by the suite's own responder on the IPv6 addresses; with SCTP in the host kernel
-# the peer adds its own ABORT and the verifier calls the SCTP case INVALID.
+# Its UDP and SCTP cases are answered by the suite's own responder on the IPv6 addresses; it refuses the
+# SCTP case when the host kernel has SCTP (unload the sctp module first), as suite protocols does.
 # Every setting dies with the namespaces; the seal is `capture isolation --mode ipv6`.
 #
 # Suite banners runs rmasscan-lab banners-suite linux on the IPv6 stand (the ipv6 suite's: the autodetect stand with

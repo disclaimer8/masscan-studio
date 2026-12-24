@@ -114,7 +114,21 @@ fn the_gateway_of_a_tagged_segment_is_resolved_by_arp() {
         let open: Vec<&str> = list.lines().filter(|l| l.starts_with("open")).collect();
         assert_eq!(open.len(), 1, "{list}");
         assert!(open[0].starts_with("open tcp 80 203.0.113.7 "), "{list}");
-        judge(&frames, source_mac(&err)).unwrap();
+        let scanner = source_mac(&err);
+        judge(&frames, scanner).unwrap();
+        // The gateway asks for the scanner's address in a tagged frame: like C, the scanner stays silent.
+        let seen: Vec<Frame> = frames.iter().filter_map(|f| Frame::parse(f)).collect();
+        assert!(
+            seen.iter()
+                .any(|f| f.src == GATEWAY.mac && f.arp_request_for([198, 18, 0, 1])),
+            "the gateway asks"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|f| f.src == scanner && f.ethertype == 0x0806 && f.body[7] == 2),
+            "a tagged ARP request got a reply"
+        );
 
         let (code, list, err, frames) = run(&[]);
         assert_eq!(code, Some(1));

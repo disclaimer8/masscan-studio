@@ -179,10 +179,9 @@ extracted ZIP. The only exception is the DLL extracted in the same run from the
 reviewed SQLite archive. The ZIP, its checksum and the source commit are a CI
 artifact, not a published release.
 
-The workflow also tries the three Simulation smokes with the software renderer from a
-restricted token. Their result is recorded in `evidence/smoke.txt` and does not decide
-the job, because a hosted runner may not provide a usable desktop. UAC, packet delivery
-and publisher signing are outside this workflow.
+The workflow also runs the three Simulation smokes with the software renderer from a
+restricted token. They must pass; their output is kept in `evidence/smoke.txt`. UAC,
+packet delivery and publisher signing are outside this workflow.
 
 ## Public macOS distribution
 

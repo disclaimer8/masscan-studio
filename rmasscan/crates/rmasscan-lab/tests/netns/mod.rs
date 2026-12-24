@@ -314,6 +314,21 @@ impl Gateway {
         out.resize(out.len().max(60), 0);
         Some(out)
     }
+
+    /// The question of a gateway with a VLAN about the sender of a SYN, tagged as its answers are.
+    pub fn who_has_scanner(&self, frame: &[u8]) -> Option<Vec<u8>> {
+        let f = Frame::parse(frame)?;
+        let vlan = self.vlan?;
+        if f.vlan != Some(vlan) || !f.is_syn() {
+            return None;
+        }
+        let target = u32::from_be_bytes(f.body[12..16].try_into().unwrap());
+        let me = u32::from_be_bytes(self.ip);
+        Some(
+            rmasscan_core::arp::encode_request_vlan(self.mac, me, target, Some(vlan.into()))
+                .to_vec(),
+        )
+    }
 }
 
 /// The Internet checksum of an even-length buffer.
@@ -407,8 +422,8 @@ fn responder_role() {
         source_ports: (0, 0),
     };
     let mut tx = open_explicit_visible_to_taps(&binding).unwrap().io.tx;
-    // Frames are read from `tcpdump`, not from the adapter: Linux strips the 802.1Q tag before an AF_PACKET socket
-    // sees the frame, and libpcap puts it back from the packet's auxiliary data.
+    // Frames are read from `tcpdump`, not from the adapter, so that the stand judges tags independently of the
+    // adapter code under test.
     let argv = dump::tcpdump_argv(gateway.iface, "-");
     let mut tap = Command::new(&argv[0])
         .args(&argv[1..])
@@ -435,6 +450,9 @@ fn responder_role() {
         frames.read_exact(&mut frame).unwrap();
         if let Some(reply) = gateway.answer(&frame) {
             link::send_blocking(&mut *tx, &reply, STEP_LIMIT, &|| false).unwrap();
+        }
+        if let Some(ask) = gateway.who_has_scanner(&frame) {
+            link::send_blocking(&mut *tx, &ask, STEP_LIMIT, &|| false).unwrap();
         }
     }
     // The capture ended: the interface went down or the test is over.

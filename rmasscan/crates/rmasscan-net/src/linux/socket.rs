@@ -100,6 +100,64 @@ enum RecvInto<'a> {
     One(&'a mut [u8]),
 }
 
+/// Место для управляющих данных одного сообщения: одна запись `PACKET_AUXDATA`, с выравниванием `cmsghdr`.
+#[derive(Clone, Copy)]
+#[repr(C, align(8))]
+struct AuxBuf([u8; AUX_SPACE]);
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the size of tpacket_auxdata is 20 bytes"
+)]
+// SAFETY: CMSG_SPACE only computes a length.
+const AUX_SPACE: usize =
+    unsafe { libc::CMSG_SPACE(mem::size_of::<libc::tpacket_auxdata>() as libc::c_uint) } as usize;
+
+/// Тег 802.1Q, который ядро сняло с кадра до AF_PACKET: TPID и TCI из `PACKET_AUXDATA`. `None`: кадр пришёл без тега
+/// или ядро не отдало данные.
+fn stripped_tag(msg: &libc::msghdr) -> Option<(u16, u16)> {
+    // SAFETY: `msg` заполнило ядро; `msg_control` указывает на живой `AuxBuf`, `msg_controllen` не больше его размера.
+    let c = unsafe { libc::CMSG_FIRSTHDR(msg).as_ref() }?;
+    // SAFETY: CMSG_LEN только считает длину.
+    let need = unsafe { libc::CMSG_LEN(socklen_of::<libc::tpacket_auxdata>()) };
+    if (c.cmsg_level, c.cmsg_type) != (libc::SOL_PACKET, libc::PACKET_AUXDATA)
+        || c.cmsg_len < usize::try_from(need).ok()?
+    {
+        return None;
+    }
+    // SAFETY: длина записи (проверена выше) вмещает `tpacket_auxdata`, данные лежат в том же `AuxBuf`; чтение без
+    // требований к выравниванию.
+    let aux = unsafe {
+        libc::CMSG_DATA(ptr::from_ref(c))
+            .cast::<libc::tpacket_auxdata>()
+            .read_unaligned()
+    };
+    if aux.tp_status & libc::TP_STATUS_VLAN_VALID == 0 {
+        return None;
+    }
+    let tpid = if aux.tp_status & libc::TP_STATUS_VLAN_TPID_VALID == 0 {
+        0x8100
+    } else {
+        aux.tp_vlan_tpid
+    };
+    Some((tpid, aux.tp_vlan_tci))
+}
+
+/// Возвращает снятый тег на место (после двух MAC), как libpcap, и отдаёт новую истинную длину. Если кадр с тегом не
+/// помещается в `buf`, буфер не меняется: по длине больше буфера вызывающий отбросит кадр как усечённый.
+fn restore_tag(buf: &mut [u8], len: usize, (tpid, tci): (u16, u16)) -> usize {
+    const MACS: usize = 12;
+    let full = len.saturating_add(4);
+    if len >= MACS
+        && let Some(frame) = buf.get_mut(..full)
+    {
+        frame.copy_within(MACS..len, MACS + 4);
+        frame[MACS..MACS + 2].copy_from_slice(&tpid.to_be_bytes());
+        frame[MACS + 2..MACS + 4].copy_from_slice(&tci.to_be_bytes());
+    }
+    full
+}
+
 /// `iovec` без буфера: запись массива за пределами `vlen` вызова; ядро её не читает.
 const NO_IOV: libc::iovec = libc::iovec {
     iov_base: ptr::null_mut(),
@@ -175,6 +233,10 @@ impl PacketFd {
                 libc::PACKET_IGNORE_OUTGOING,
                 1,
             );
+            // Тег 802.1Q ядро снимает до AF_PACKET и отдаёт отдельно; `recv_msgs` возвращает его в кадр. Без тега
+            // rmasscan ответил бы на ARP-запрос чужого VLAN. PACKET_AUXDATA есть с Linux 2.6.21; при отказе кадры
+            // приходят без тега, как раньше.
+            let _ = setsockopt_int(fd.as_fd(), libc::SOL_PACKET, libc::PACKET_AUXDATA, 1);
         } else {
             // Только TX-сокет (protocol 0), P3 по решению пользователя: буфер передачи 4 MiB. Отказ безвреден, как
             // выше: сокет остаётся с буфером по умолчанию (`net.core.wmem_default`).
@@ -197,14 +259,19 @@ impl PacketFd {
 
     /// Единственный приём сокета: `recvmmsg` (MSG_TRUNC, таймаут NULL) до `batch_len` сообщений в слоты кольца или
     /// одного сообщения в буфер вызывающего. `Ok(n)`, n ≥ 1: `metas[..n]` заполнены; пусто — `Err(EAGAIN)`.
-    /// Метаданные: длина — `msg_len` (истинная при MSG_TRUNC, может быть больше буфера), `pkttype` и `ifindex` — из
+    /// Снятый ядром тег 802.1Q возвращается в кадр ([`restore_tag`]).
+    /// Метаданные: длина — `msg_len` (истинная при MSG_TRUNC, с возвращённым тегом; может быть больше буфера), `pkttype` и `ifindex` — из
     /// адреса; `msg_namelen` выставляется перед вызовом и проверяется после: адрес короче `SLL_MIN_LEN` даёт
     /// `Err(EPROTO)` в слоте (без `pkttype` свой исходящий кадр не отличить). Ошибка не-EAGAIN после принятого
     /// префикса: ядро отдаёт префикс, а ошибку — следующим вызовом; исход тот же, что у покадрового пути, на вызов
     /// позже.
-    fn recv_msgs(&mut self, into: RecvInto<'_>, metas: &mut [SlotMeta]) -> Result<usize, Errno> {
+    fn recv_msgs(
+        &mut self,
+        mut into: RecvInto<'_>,
+        metas: &mut [SlotMeta],
+    ) -> Result<usize, Errno> {
         let mut iov = [NO_IOV; RX_BATCH];
-        let n = match into {
+        let n = match &mut into {
             RecvInto::Slots(slots) => {
                 let n = batch_len(slots.len(), metas.len())?;
                 for (v, slot) in iov.iter_mut().zip(slots.iter_mut()).take(n) {
@@ -225,11 +292,13 @@ impl PacketFd {
             }
         };
         let mut addrs = [sockaddr_ll(0, 0, 0); RX_BATCH];
+        let mut aux = [AuxBuf([0; AUX_SPACE]); RX_BATCH];
         let mut msgs = [NO_MSG; RX_BATCH];
-        for ((m, addr), v) in msgs
+        for (((m, addr), v), a) in msgs
             .iter_mut()
             .zip(addrs.iter_mut())
             .zip(iov.iter_mut())
+            .zip(aux.iter_mut())
             .take(n)
         {
             *m = libc::mmsghdr {
@@ -238,8 +307,8 @@ impl PacketFd {
                     msg_namelen: socklen_of::<libc::sockaddr_ll>(),
                     msg_iov: &raw mut *v,
                     msg_iovlen: 1,
-                    msg_control: ptr::null_mut(),
-                    msg_controllen: 0,
+                    msg_control: (&raw mut *a).cast::<libc::c_void>(),
+                    msg_controllen: AUX_SPACE as _,
                     msg_flags: 0,
                 },
                 msg_len: 0,
@@ -247,11 +316,11 @@ impl PacketFd {
         }
         let vlen = libc::c_uint::try_from(n).map_err(|_| libc::EINVAL)?;
         // SAFETY: ядру передаются первые `vlen` = n записей `msgs`, n = `batch_len(..)` ≤ RX_BATCH = длине `msgs`,
-        // `addrs` и `iov` (проверено выше). У каждой из этих записей `msg_iov` указывает на свой живой `iovec`
+        // `addrs`, `iov` и `aux` (проверено выше). У каждой из этих записей `msg_iov` указывает на свой живой `iovec`
         // (`msg_iovlen` 1), а тот — на свой слот `slots[i]` (i < n ≤ `slots.len()`) длиной ровно RX_SLOT или на буфер
         // вызывающего с его длиной: ядро пишет в буфер не больше `iov_len` байт. `msg_name` указывает на свой живой
-        // `sockaddr_ll`, `msg_namelen` — его размер, ядро пишет не больше. Управляющих данных нет (NULL, 0), таймаут
-        // NULL. Массивы и буферы живут до конца вызова и не перемещаются; fd валиден (владеет OwnedFd).
+        // `sockaddr_ll`, `msg_namelen` — его размер, ядро пишет не больше. `msg_control` указывает на свой живой
+        // `AuxBuf`, `msg_controllen` — его размер. Таймаут NULL. Массивы и буферы живут до конца вызова и не перемещаются; fd валиден (владеет OwnedFd).
         let rc = unsafe {
             libc::recvmmsg(
                 self.fd.as_raw_fd(),
@@ -267,13 +336,27 @@ impl PacketFd {
         if got == 0 {
             return Err(libc::EAGAIN);
         }
-        for ((meta, m), addr) in metas.iter_mut().zip(&msgs).zip(&addrs).take(got) {
+        for (i, ((meta, m), addr)) in metas
+            .iter_mut()
+            .zip(&msgs)
+            .zip(&addrs)
+            .take(got)
+            .enumerate()
+        {
             *meta = if usize::try_from(m.msg_hdr.msg_namelen).unwrap_or(usize::MAX) < SLL_MIN_LEN {
                 // Без pkttype нельзя отличить исходящий кадр: не выдаём его.
                 Err(libc::EPROTO)
             } else {
+                let mut len = usize::try_from(m.msg_len).unwrap_or(usize::MAX);
+                if let Some(tag) = stripped_tag(&m.msg_hdr) {
+                    let buf: &mut [u8] = match &mut into {
+                        RecvInto::Slots(slots) => &mut slots[i],
+                        RecvInto::One(buf) => buf,
+                    };
+                    len = restore_tag(buf, len, tag);
+                }
                 Ok(RecvMeta {
-                    len: usize::try_from(m.msg_len).unwrap_or(usize::MAX),
+                    len,
                     pkttype: addr.sll_pkttype,
                     ifindex: addr.sll_ifindex,
                 })

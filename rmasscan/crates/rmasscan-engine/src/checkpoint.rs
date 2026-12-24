@@ -38,7 +38,7 @@ pub enum CheckpointError {
     #[error("a resumed run must have a fresh attempt_id, not the checkpoint's")]
     AttemptIdReused,
     #[error(
-        "checkpoint next_index {0} equals the range: the scan already completed, nothing to resume"
+        "checkpoint next_index {0} is the end of the scan sequence: the scan already completed, nothing to resume"
     )]
     AlreadyCompleted(u64),
 }

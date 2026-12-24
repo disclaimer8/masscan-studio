@@ -1,6 +1,6 @@
 # Path to a usable release
 
-Updated 2026-12-06. This development branch has ordinary IPv4/TCP profiles for
+Updated 2026-12-24. This development branch has ordinary IPv4/TCP profiles for
 macOS, Linux and Windows, with IPC v5 and matching packaged helpers. It is not
 fixture-only. The separate macOS fixture profiles keep their admission checks.
 The engine includes the IPv4 CLI protocol work merged in PR #55. Studio's
@@ -88,6 +88,10 @@ accepted; do not generalize an isolated fixture or direct peer to routed network
 - [x] Verify Developer ID signing, notarization, stapling and Gatekeeper on the
   extracted macOS arm64 archive for `6d64cabc`.
 - [ ] Obtain and verify publisher signing for the Windows distribution package.
+- [ ] Record the owner's licensing decisions before distributing packages: the terms of
+  the combined Studio and AGPL engine binary, the Slint licence option for the pinned
+  version, and the third-party notices shipped with each package. The questions are
+  listed in the [readiness record](../docs/experiments/2026-10-24-rmasscan-readiness.md), section 4.3.
 - [ ] Complete the remaining native/distribution acceptance before publishing a
   release. Repository integration is authorized separately and does not establish
   installation, publisher-signing or untested physical-network acceptance.

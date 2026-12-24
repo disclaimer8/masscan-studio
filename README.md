@@ -16,7 +16,7 @@ commit that contains it is `5b2f88bc949d6cdfa1a75d7122074aa22581d513`
 
 | Path | Content |
 | --- | --- |
-| `rmasscan/` | Cargo workspace: `rmasscan-core`, `rmasscan-engine`, `rmasscan-net`, `rmasscan-cli`, `rmasscan-lab` |
+| `rmasscan/` | Cargo workspace: `rmasscan-core`, `rmasscan-proto`, `rmasscan-engine`, `rmasscan-net`, `rmasscan-cli`, `rmasscan-lab` |
 | `studio/` | Separate Cargo workspace: Slint UI, protocol, store, app controller, runner and packaging |
 | `rmasscan/README.md` | The port: commands, deliberate differences from masscan, the no-C-in-build check |
 | `rmasscan/docs/rust-lab.md` | Rust laboratory tools (evidence verifier, packet comparator, suites) |

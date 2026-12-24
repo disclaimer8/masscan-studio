@@ -855,7 +855,8 @@ Ctrl-C выходит сразу с кодом 1, `paused.conf` к этому м
 - Туннели (VPN, `DLT_NULL`) не поддержаны; VLAN поддержан для IPv4-сканов: шаблоны IPv4 и стековые кадры
   получают тег 802.1Q (`template_set_vlan`), теги снимаются на приёме перед IPv4/IPv6/ARP/NDP, запросы
   резолверов ARP/NDP тегируются; шаблон IPv6, как у C, без тега. Живое окно на netns-стенде:
-  `../docs/experiments/2026-12-03-rmasscan-vlan-live-r1-acceptance.md`.
+  `../docs/experiments/2026-12-03-rmasscan-vlan-live-r1-acceptance.md`; ARP шлюза в теге:
+  `../docs/experiments/2026-12-24-rmasscan-vlan-gateway-arp-r1-acceptance.md` (NDP в теге, macOS и Windows NOT RUN).
 - Linux: RX-сокет AF_PACKET просит буфер приёма 4 MiB (`SO_RCVBUFFORCE`; без `CAP_NET_ADMIN` — `SO_RCVBUF` до предела
   `net.core.rmem_max`; отказ не мешает открытию, TX-сокет как прежде). С буфером по умолчанию (`net.core.rmem_default`,
   около 208 KiB) пауза потока RX в несколько миллисекунд при десятках тысяч ответов в секунду теряла кадры в ядре, и

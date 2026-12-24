@@ -1691,6 +1691,11 @@ mod tests_ipv6 {
             let trust = ChecksumPolicy::TrustHardware;
             assert!(parse_reply_with(&p, LinkType::Raw, &plan, trust).is_ok_and(|r| r.is_some()));
         }
+        // Сумма, получившаяся 0, приходит как 0xFFFF и верна: первое слово нагрузки поглощает прежнюю сумму.
+        let word = udp_seg(THEM, ME, 53, 40000, &[0, 0]);
+        let seg = udp_seg(THEM, ME, 53, 40000, &word[6..8]);
+        assert_eq!(seg[6..8], [0xff, 0xff]);
+        assert!(rx(&packet(THEM, ME, 17, &seg)).is_ok_and(|r| r.is_some()));
         // Длина UDP меньше заголовка и за концом пакета; обрезанный заголовок.
         for len in [7u16, 14] {
             let mut seg = good.clone();

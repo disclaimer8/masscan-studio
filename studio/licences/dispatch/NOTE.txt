@@ -1,0 +1,4 @@
+The dispatch crate and its repository (https://github.com/SSheldon/rust-dispatch)
+declare the MIT licence and name Steven Sheldon as the author, but contain no
+licence file. The MIT text published by the same author in the objc crates is
+reproduced for it.

@@ -2664,7 +2664,7 @@ pub fn seed_policy(cli: &Cli) -> SeedPolicy {
 /// [`crate::conf::parse_include_text`].
 fn read_include_file(cfg: &mut ScanConfig, path: &str) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    crate::conf::parse_include_text(&bytes, path, cfg.targets.ipv4_mut())
+    crate::conf::parse_include_text(&bytes, path, &mut cfg.targets)
 }
 
 fn read_exclude_file(cfg: &mut ScanConfig, path: &str) -> Result<(), String> {

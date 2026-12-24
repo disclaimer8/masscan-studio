@@ -12,7 +12,8 @@ use rmasscan_core::config::{
     ConfLineBuffer, ConfigError, EchoExtras, ScanConfig, apply_core_conf_kv, apply_core_kv,
     echo_with, normalize_key, parse_bool,
 };
-use rmasscan_core::ranges::RangeList;
+use rmasscan_core::massip::MassIp;
+use rmasscan_core::ranges6::{Ipv6Range, parse_ipv6_record_at};
 use rmasscan_core::targets::{TEMPL_OPROTO_FIRST, TEMPL_TCP, TEMPL_UDP, parse_ports_with};
 
 use crate::output::Format;
@@ -274,7 +275,7 @@ pub fn apply_conf_key(
         "includefile" => {
             // main-conf.c:2825-2836, `massip_parse_file`.
             let text = load(include_loader, value)?;
-            parse_include_text(text.as_bytes(), value, base.scan.targets.ipv4_mut())?;
+            parse_include_text(text.as_bytes(), value, &mut base.scan.targets)?;
         }
         // main-conf.c:2663–2674: порты без префикса получают префикс типа скана, заданного левее файла
         // (`FullConf::port_default`), а не всегда TCP.
@@ -447,12 +448,15 @@ fn include_error(file: &str, line: u64, col: u64) -> String {
 /// `_parser_next` :171-770): записи разделяются пробелом, табуляцией, `\r`, `\n` и запятой; в начале записи
 /// `#`, `;`, `/` и `-` начинают комментарий до конца строки; запись это `a.b.c.d`, `a.b.c.d-e.f.g.h` (дефис, байт
 /// `0x96` или юникодные тире U+2010-2015) или `a.b.c.d/n`; октет не длиннее трёх цифр и не больше 255, префикс
-/// не больше 32. Последняя запись без `\n` принимается (C дописывает `\n` сам, :925-950).
+/// не больше 32. Запись, начатая шестнадцатеричной буквой, `:`, `[` или числом, которое не помещается в октет либо
+/// продолжается буквой или `:` (`_switch_to_ipv6`, :150-165), это IPv6: `a`, `a-b` или `a/n`, со скобками или без
+/// ([`parse_ipv6_record_at`]). Последняя запись без `\n` принимается (C дописывает `\n` сам, :925-950).
 ///
-/// Уже, чем C (Р1 стиля `--excludefile`, README): IPv6 отказывает (rmasscan сканирует только IPv4), пустой октет
+/// Уже, чем C (Р1 стиля `--excludefile`, README): пустой октет
 /// (`1..2.3`), завершающая точка (`1.2.3.`), пустой префикс (`1.2.3.4/`) и перевёрнутый диапазон отказывают, а C
-/// молча читает их как `1.0.2.3`, `1.2.3.0` и `/0`. Файл `-` (stdin) не поддерживается.
-pub fn parse_include_text(text: &[u8], file: &str, out: &mut RangeList) -> Result<(), String> {
+/// молча читает их как `1.0.2.3`, `1.2.3.0` и `/0`; смешанная запись
+/// `1.2.3.4-abcd::` и девять групп IPv6 отказывают, как в `--range`. Файл `-` (stdin) не поддерживается.
+pub fn parse_include_text(text: &[u8], file: &str, out: &mut MassIp) -> Result<(), String> {
     let mut p = Include {
         b: text,
         i: 0,
@@ -473,11 +477,14 @@ pub fn parse_include_text(text: &[u8], file: &str, out: &mut RangeList) -> Resul
                     p.bump();
                 }
             }
-            b'0'..=b'9' => {
+            b'0'..=b'9' if !p.is_ipv6() => {
                 let (begin, end) = p.record()?;
-                out.add_range(begin, end);
+                out.ipv4_mut().add_range(begin, end);
             }
-            // Шестнадцатеричная буква, `:` и `[` начинают IPv6 в C.
+            b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' | b':' | b'[' => {
+                let r = p.record6()?;
+                out.ipv6_mut().add(r.begin, r.end);
+            }
             _ => return Err(p.fail()),
         }
     }
@@ -511,6 +518,37 @@ impl Include<'_> {
     /// Ошибка на следующем (ещё не прочитанном) байте; в конце файла это дописанный `\n`.
     fn fail(&self) -> String {
         include_error(self.file, self.line, self.col + 1)
+    }
+
+    /// Запись, начатая цифрой, это IPv6 (состояние `NUMBER0`, :643-670 и :745): число длиннее трёх цифр или больше
+    /// 255, либо за ним шестнадцатеричная буква или `:`. Смотрит вперёд не дальше четырёх цифр.
+    fn is_ipv6(&self) -> bool {
+        let (mut v, mut digits) = (0u32, 0);
+        for &c in &self.b[self.i..] {
+            match c {
+                b'0'..=b'9' => {
+                    v = v * 10 + u32::from(c - b'0');
+                    digits += 1;
+                    if digits > 3 || v > 255 {
+                        return true;
+                    }
+                }
+                b'a'..=b'f' | b'A'..=b'F' | b':' => return true,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Запись IPv6 вместе с разделителем.
+    fn record6(&mut self) -> Result<Ipv6Range, String> {
+        let r = parse_ipv6_record_at(self.b, &mut self.i, &mut self.col)
+            .map_err(|_| include_error(self.file, self.line, self.col))?;
+        if self.b[self.i - 1] == b'\n' {
+            self.line += 1;
+            self.col = 0;
+        }
+        Ok(r)
     }
 
     /// Десятичный октет: 1..=3 цифры, значение не больше 255.
@@ -857,7 +895,7 @@ adapter-port = 41234-41250\n\
     fn includefile_grammar_follows_massip_parse_file() {
         let parse = |text: &str| -> Result<Vec<(u32, u32)>, String> {
             let mut base = FullConf::default();
-            parse_include_text(text.as_bytes(), "t.txt", base.scan.targets.ipv4_mut())?;
+            parse_include_text(text.as_bytes(), "t.txt", &mut base.scan.targets)?;
             let mut v: Vec<(u32, u32)> = base
                 .scan
                 .targets
@@ -917,11 +955,8 @@ adapter-port = 41234-41250\n\
                 "{text:?}"
             );
         }
-        // Осознанно уже C: IPv6, пустой октет, завершающая точка, пустой префикс, перевёрнутый диапазон.
+        // Осознанно уже C: пустой октет, завершающая точка, пустой префикс, перевёрнутый диапазон.
         for text in [
-            "abc\n",
-            "::1\n",
-            "[2001:db8::1]\n",
             "1..2.3\n",
             "1.2.3.\n",
             "1.2.3.4/\n",
@@ -929,5 +964,68 @@ adapter-port = 41234-41250\n\
         ] {
             assert!(parse(text).is_err(), "{text:?}");
         }
+    }
+
+    /// IPv6 в файле целей: оба списка из одного файла, разделители и комментарии общие с IPv4. Каждый успешный и
+    /// ошибочный случай (кроме последних трёх) сверен с бинарником C 8e6b3b0 (`-iL FILE -p80 --echo`).
+    #[test]
+    fn includefile_takes_ipv6_like_massip_parse_file() {
+        let parse = |text: &str| -> Result<(usize, Vec<String>), String> {
+            let mut base = FullConf::default();
+            parse_include_text(text.as_bytes(), "t.txt", &mut base.scan.targets)?;
+            let t = &base.scan.targets;
+            let v6 = t.ipv6().as_slice().iter();
+            let v6 = v6.map(|r| format!("{:x}-{:x}", r.begin, r.end)).collect();
+            Ok((t.ipv4().as_slice().len(), v6))
+        };
+        let (v4, v6) = parse(
+            "198.18.0.1,2001:db8::1\t[2001:db8::]/120 # c\n; ::9\n[::5]-[::7]\r\nfe80::a\n256::1 198.18.3.7\n::/126:FD00::1",
+        )
+        .unwrap();
+        assert_eq!(v4, 2);
+        assert_eq!(
+            v6,
+            [
+                // Соседняя запись внутри предыдущей сливается с ней (`range6list_add_range`).
+                "20010db8000000000000000000000000-20010db80000000000000000000000ff",
+                "5-7",
+                "fe80000000000000000000000000000a-fe80000000000000000000000000000a",
+                "2560000000000000000000000000001-2560000000000000000000000000001",
+                "0-3",
+                "fd000000000000000000000000000001-fd000000000000000000000000000001",
+            ]
+        );
+        // Столбец это `p->char_number` C: возвращённый автоматом байт (`i--`) считается дважды.
+        for (text, line, col) in [
+            ("abc\n", 1, 5),
+            ("1234\n", 1, 6),
+            ("256.1.1.1\n", 1, 4),
+            ("::1%eth0\n", 1, 4),
+            ("198.18.0.1\n1::2::3\n", 2, 7),
+            ("::1/129\n", 1, 8),
+            ("::1/", 1, 6),
+            ("25g\n", 1, 3),
+            ("25:g\n", 1, 5),
+            ("::1 ::1 zz\n", 1, 11),
+            ("::1\n::1]\n", 2, 4),
+            ("::ffff:1.2.3.4\n", 1, 9),
+            // Уже C: перевёрнутый диапазон, девять групп (там запись за границу массива), смешанная запись.
+            ("::5-::2\n", 1, 10),
+            ("1:2:3:4:5:6:7:8:9\n", 1, 20),
+            ("1.2.3.4-abcd::\n", 1, 9),
+        ] {
+            let e = parse(text).unwrap_err();
+            assert_eq!(
+                e,
+                format!("t.txt:{line}:{col}: invalid IP address on line #{line}"),
+                "{text:?}"
+            );
+        }
+        // Ключ `includefile` файла конфигурации идёт тем же путём.
+        let mut base = FullConf::default();
+        let mut load = |_: &Path, _: bool| Ok("2001:db8::1\n198.18.0.1\n".to_string());
+        parse_conf_str("includefile = t.txt\n", &mut base, &mut load, 0).unwrap();
+        assert_eq!(base.scan.targets.ipv4().as_slice().len(), 1);
+        assert_eq!(base.scan.targets.ipv6().len(), 1);
     }
 }

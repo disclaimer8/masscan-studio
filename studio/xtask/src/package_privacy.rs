@@ -62,6 +62,46 @@ impl Counts {
 struct Finding {
     file: String,
     matches: Counts,
+    /// Covered by an exact `--reviewed-file` exception; the finding stays visible.
+    reviewed: bool,
+}
+
+/// A reviewed vendor file: exact package path, exact bytes and exact number of matches.
+#[derive(Debug, PartialEq, Eq)]
+struct Reviewed {
+    file: String,
+    sha256: String,
+    matches: usize,
+}
+
+impl Reviewed {
+    fn parse(value: &str) -> Result<Self> {
+        let invalid = "--reviewed-file requires PATH=SHA256=COUNT";
+        let mut parts = value.rsplitn(3, '=');
+        let (Some(matches), Some(sha256), Some(file)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(invalid.into());
+        };
+        let matches = matches.parse().map_err(|_| invalid)?;
+        if matches == 0
+            || file.is_empty()
+            || sha256.len() != 64
+            || !sha256
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(invalid.into());
+        }
+        Ok(Self {
+            file: file.into(),
+            sha256: sha256.into(),
+            matches,
+        })
+    }
+
+    fn covers(&self, file: &str, sha256: &str, matches: usize) -> bool {
+        self.file == file && self.sha256 == sha256 && self.matches == matches
+    }
 }
 
 #[derive(Serialize)]
@@ -71,18 +111,33 @@ struct Report {
     inventory_files_verified: usize,
     files_scanned: usize,
     findings: Vec<Finding>,
+    /// No complete home path at all, reviewed or not.
+    free_of_home_paths: bool,
+    /// No finding outside the reviewed exceptions.
     ok: bool,
 }
 
+const USAGE: &str =
+    "Usage: cargo xtask verify-package-privacy PACKAGE_DIR [--reviewed-file PATH=SHA256=COUNT]...";
+
 pub(crate) fn main_entry() -> Result<()> {
     let args = std::env::args_os().skip(2).collect::<Vec<_>>();
-    let [directory] = args.as_slice() else {
-        return Err("Usage: cargo xtask verify-package-privacy PACKAGE_DIR".into());
+    let Some((directory, options)) = args.split_first() else {
+        return Err(USAGE.into());
     };
+    let mut reviewed = Vec::new();
+    for option in options.chunks(2) {
+        match option {
+            [name, value] if name == "--reviewed-file" => {
+                reviewed.push(Reviewed::parse(value.to_str().ok_or(USAGE)?)?);
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
     if directory.is_empty() {
         return Err("Package directory is required".into());
     }
-    let report = verify(Path::new(directory))?;
+    let report = verify(Path::new(directory), &reviewed)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     if !report.ok {
         return Err("Package contains complete user-home paths; values withheld".into());
@@ -90,26 +145,28 @@ pub(crate) fn main_entry() -> Result<()> {
     Ok(())
 }
 
-fn verify(directory: &Path) -> Result<Report> {
+fn verify(directory: &Path, reviewed: &[Reviewed]) -> Result<Report> {
     let inventory_files_verified = crate::package_manifest::verify(directory)
         .map_err(|_| "Package inventory verification failed")?;
     let mut report = Report {
-        schema_version: 1,
+        schema_version: 2,
         scope: "complete home paths in uncompressed UTF-8/UTF-16LE/UTF-16BE; doubled Windows separators included; encoding counts may overlap; not arbitrary private tokens, archives or Unicode escape decoding",
         inventory_files_verified,
         files_scanned: 0,
         findings: Vec::new(),
+        free_of_home_paths: true,
         ok: true,
     };
-    visit(directory, directory, &mut report)?;
+    visit(directory, directory, reviewed, &mut report)?;
     report
         .findings
         .sort_by(|left, right| left.file.cmp(&right.file));
-    report.ok = report.findings.is_empty();
+    report.free_of_home_paths = report.findings.is_empty();
+    report.ok = report.findings.iter().all(|finding| finding.reviewed);
     Ok(report)
 }
 
-fn visit(root: &Path, directory: &Path, report: &mut Report) -> Result<()> {
+fn visit(root: &Path, directory: &Path, reviewed: &[Reviewed], report: &mut Report) -> Result<()> {
     for entry in fs::read_dir(directory).map_err(|_| "Cannot enumerate package files")? {
         let entry = entry.map_err(|_| "Cannot enumerate package entry")?;
         let path = entry.path();
@@ -117,7 +174,7 @@ fn visit(root: &Path, directory: &Path, report: &mut Report) -> Result<()> {
             .file_type()
             .map_err(|_| "Cannot inspect package entry")?;
         if kind.is_dir() {
-            visit(root, &path, report)?;
+            visit(root, &path, reviewed, report)?;
         } else if kind.is_file() {
             let bytes = fs::read(&path).map_err(|_| "Cannot read package file")?;
             let matches = count_paths(&bytes);
@@ -131,7 +188,16 @@ fn visit(root: &Path, directory: &Path, report: &mut Report) -> Result<()> {
                     .map(|part| part.as_os_str().to_str().ok_or("Package path is not UTF-8"))
                     .collect::<std::result::Result<Vec<_>, _>>()?
                     .join("/");
-                report.findings.push(Finding { file, matches });
+                // Hash the scanned bytes, not a second read of the path.
+                let sha256 = crate::sha256_hex(&bytes);
+                let reviewed = reviewed
+                    .iter()
+                    .any(|entry| entry.covers(&file, &sha256, matches.total()));
+                report.findings.push(Finding {
+                    file,
+                    matches,
+                    reviewed,
+                });
             }
         } else {
             return Err("Package entry is not a regular file or directory".into());
@@ -261,17 +327,68 @@ mod tests {
     #[test]
     fn verifies_inventory_and_scans_manifest_as_well_as_nested_files() {
         let fixture = Fixture::new(b"/Users//home/");
-        let report = verify(&fixture.0).unwrap();
+        let report = verify(&fixture.0, &[]).unwrap();
         assert!(report.ok);
         assert_eq!(report.inventory_files_verified, 1);
         assert_eq!(report.files_scanned, 2);
         assert!(report.findings.is_empty());
+        assert!(report.free_of_home_paths);
+    }
+
+    #[test]
+    fn reviewed_exception_needs_exact_path_bytes_and_match_count_and_stays_visible() {
+        let content = br"C:\Users\vendor-fixture\library.pdb";
+        let fixture = Fixture::new(content);
+        let hash = crate::sha256_hex(content);
+        let entry = |file: &str, sha256: &str, matches| Reviewed {
+            file: file.into(),
+            sha256: sha256.into(),
+            matches,
+        };
+        let report = verify(&fixture.0, &[entry("nested/app", &hash, 1)]).unwrap();
+        assert!(report.ok);
+        assert!(!report.free_of_home_paths);
+        assert!(report.findings[0].reviewed);
+        for wrong in [
+            entry("app", &hash, 1),
+            entry("nested/app", &"0".repeat(64), 1),
+            entry("nested/app", &hash, 2),
+        ] {
+            let report = verify(&fixture.0, &[wrong]).unwrap();
+            assert!(!report.ok);
+            assert!(!report.findings[0].reviewed);
+        }
+    }
+
+    #[test]
+    fn reviewed_exception_argument_is_strict() {
+        let hash = "0a".repeat(32);
+        assert_eq!(
+            Reviewed::parse(&format!("lib=x.dll={hash}=1")).unwrap(),
+            Reviewed {
+                file: "lib=x.dll".into(),
+                sha256: hash.clone(),
+                matches: 1,
+            }
+        );
+        for value in [
+            String::new(),
+            "x.dll".into(),
+            format!("x.dll={hash}"),
+            format!("={hash}=1"),
+            format!("x.dll={hash}=0"),
+            format!("x.dll={hash}=-1"),
+            format!("x.dll={}=1", hash.to_uppercase()),
+            format!("x.dll={}=1", &hash[1..]),
+        ] {
+            assert!(Reviewed::parse(&value).is_err(), "accepted {value:?}");
+        }
     }
 
     #[test]
     fn reports_relative_filename_without_account_or_absolute_directory() {
         let fixture = Fixture::new(b"/home/private-fixture-account/source");
-        let report = verify(&fixture.0).unwrap();
+        let report = verify(&fixture.0, &[]).unwrap();
         assert!(!report.ok);
         assert_eq!(report.findings[0].file, "nested/app");
         let json = serde_json::to_string(&report).unwrap();
@@ -283,7 +400,7 @@ mod tests {
     fn rejects_inventory_mismatch_before_path_audit_with_sanitized_error() {
         let fixture = Fixture::new(b"clean");
         fs::write(fixture.0.join("nested/app"), b"changed").unwrap();
-        let error = verify(&fixture.0).err().unwrap().to_string();
+        let error = verify(&fixture.0, &[]).err().unwrap().to_string();
         assert_eq!(error, "Package inventory verification failed");
     }
 

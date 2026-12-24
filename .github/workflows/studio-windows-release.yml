@@ -1,0 +1,112 @@
+# Unsigned release package for Windows x64. A CI artifact only: nothing is published or signed here.
+name: Studio Windows release
+on:
+  pull_request:
+    paths: ['studio/**', 'rmasscan/**', '.github/workflows/studio-windows-release.yml']
+  push:
+    branches: [main]
+    paths: ['studio/**', 'rmasscan/**', '.github/workflows/studio-windows-release.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: studio-windows-release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    name: windows-x64 package
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      PACKAGE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      # Executables keep build paths, so nothing may be built below the runner's home directory.
+      CARGO_HOME: C:\studio-build\cargo
+      RUSTUP_HOME: C:\studio-build\rustup
+      CARGO_TARGET_DIR: C:\studio-build\target
+      SQLITE_DIR: C:\studio-build\sqlite
+      RELEASE_DIR: C:\studio-build\release
+      RELEASE_TOOL: C:\studio-build\target\release\xtask.exe
+      # The archive whose DLL was reviewed: its one home path is the publisher's PDB path.
+      # A new SQLite version needs a new review here, not only a new pin in windows-sqlite.ps1.
+      REVIEWED_SQLITE_ARCHIVE: f436f53ad8f965af43f3817b42c99c0689e6787f6b7ace208fe38dab7ffc4971
+      REVIEWED_SQLITE_HOME_PATHS: '1'
+    defaults:
+      run:
+        working-directory: studio
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PACKAGE_COMMIT }}
+      - name: Neutral build directories and Rust toolchain
+        run: |
+          New-Item -ItemType Directory -Force C:\studio-build\tmp, "$env:RELEASE_DIR\evidence" | Out-Null
+          "TEMP=C:\studio-build\tmp" >> $env:GITHUB_ENV
+          "TMP=C:\studio-build\tmp" >> $env:GITHUB_ENV
+          rustup toolchain install --no-self-update
+      - name: Official SQLite library
+        run: |
+          . ./scripts/windows-sqlite.ps1 -Destination $env:SQLITE_DIR
+          "SQLITE3_LIB_DIR=$env:SQLITE_DIR" >> $env:GITHUB_ENV
+          $archive = (Get-FileHash -Algorithm SHA256 "$env:SQLITE_DIR\sqlite.zip").Hash.ToLowerInvariant()
+          if ($archive -ne $env:REVIEWED_SQLITE_ARCHIVE) { throw 'Review the new SQLite DLL before packaging it' }
+          # Extracted just now from the verified archive, so this hash identifies the official file.
+          $dll = (Get-FileHash -Algorithm SHA256 "$env:SQLITE_DIR\sqlite3.dll").Hash.ToLowerInvariant()
+          "REVIEWED_FILE=sqlite3.dll=$dll=$env:REVIEWED_SQLITE_HOME_PATHS" >> $env:GITHUB_ENV
+      - name: Release package
+        run: cargo xtask package --release
+      - name: Inventory, licence files, provenance and home paths
+        run: |
+          $packages = @(Get-ChildItem dist -Directory -Filter 'build-*')
+          if ($packages.Count -ne 1) { throw "Expected one package, found $($packages.Count)" }
+          $package = $packages[0].FullName
+          "PACKAGE=$package" >> $env:GITHUB_ENV
+          & $env:RELEASE_TOOL verify-package $package
+          if ($LASTEXITCODE -ne 0) { throw 'Package verification failed' }
+          $manifest = Get-Content -Raw "$package\manifest.json" | ConvertFrom-Json
+          if ($manifest.source_commit -ne $env:PACKAGE_COMMIT -or $manifest.dirty -or
+              $manifest.profile -ne 'release' -or $manifest.platform -ne 'windows' -or
+              $manifest.arch -ne 'x86_64' -or $manifest.signing -ne 'unsigned') {
+            throw 'Unexpected package provenance'
+          }
+          $report = & $env:RELEASE_TOOL verify-package-privacy $package --reviewed-file $env:REVIEWED_FILE
+          $status = $LASTEXITCODE
+          $report | Tee-Object "$env:RELEASE_DIR\evidence\package-home-paths.json"
+          if ($status -ne 0) { throw 'Package contains unreviewed home paths' }
+      - name: Archive and verify the extracted copy
+        run: |
+          $zip = "$env:RELEASE_DIR\studio-windows-x86_64.zip"
+          [IO.Compression.ZipFile]::CreateFromDirectory($env:PACKAGE, $zip)
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$zip.sha256", "$hash  studio-windows-x86_64.zip`n")
+          [IO.File]::WriteAllText("$env:RELEASE_DIR\source-commit.txt", "$env:PACKAGE_COMMIT`n")
+          $extracted = 'C:\studio-build\extracted'
+          [IO.Compression.ZipFile]::ExtractToDirectory($zip, $extracted)
+          & $env:RELEASE_TOOL verify-package $extracted
+          if ($LASTEXITCODE -ne 0) { throw 'Extracted package verification failed' }
+          $report = & $env:RELEASE_TOOL verify-package-privacy $extracted --reviewed-file $env:REVIEWED_FILE
+          $status = $LASTEXITCODE
+          $report | Out-File "$env:RELEASE_DIR\evidence\archive-home-paths.json"
+          if ($status -ne 0) { throw 'Extracted package contains unreviewed home paths' }
+      # A hosted runner may not provide a usable desktop to the restricted owner. The result is
+      # recorded and does not decide the job; it is not UAC or packet acceptance.
+      - name: Simulation smokes of the extracted package (no packets)
+        id: smoke
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          & $env:RELEASE_TOOL smoke-windows-package C:\studio-build\extracted
+          if ($LASTEXITCODE -ne 0) { throw 'Simulation smoke failed on this runner' }
+      - name: Record the smoke result
+        env:
+          SMOKE: ${{ steps.smoke.outcome }}
+        run: |
+          $result = "Simulation smokes (winit-software): $env:SMOKE"
+          [IO.File]::WriteAllText("$env:RELEASE_DIR\evidence\smoke.txt", "$result`n")
+          $result >> $env:GITHUB_STEP_SUMMARY
+          if ($env:SMOKE -ne 'success') { Write-Output "::warning::$result" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: studio-windows-release-${{ env.PACKAGE_COMMIT }}
+          if-no-files-found: error
+          path: C:\studio-build\release\

@@ -8,6 +8,7 @@ mod linux_abi;
 mod linux_acceptance;
 #[cfg(any(target_os = "macos", test))]
 mod network_acceptance;
+mod notices;
 mod package_manifest;
 mod package_privacy;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -40,10 +41,13 @@ fn text(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8(o.stdout)?.trim().into())
 }
 fn digest(path: &Path) -> Result<String> {
-    Ok(Sha256::digest(fs::read(path)?)
+    Ok(sha256_hex(&fs::read(path)?))
+}
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect())
+        .collect()
 }
 fn main() -> Result<()> {
     let task = std::env::args().nth(1).unwrap_or("build".into());
@@ -96,6 +100,8 @@ fn main() -> Result<()> {
         "probe-windows-token" => windows_acceptance::token_probe()?,
         #[cfg(windows)]
         "verify-windows-elevated-entry" => windows_acceptance::guard_probe(&root)?,
+        #[cfg(windows)]
+        "smoke-windows-package" => windows_acceptance::package_smoke()?,
         #[cfg(windows)]
         "verify-windows-uac" => windows_acceptance::verify_uac(&root)?,
         #[cfg(windows)]
@@ -176,6 +182,16 @@ fn main() -> Result<()> {
                 .as_millis();
             let dist = root.join("dist").join(format!("build-{stamp}"));
             fs::create_dir_all(&dist)?;
+            let source_commit = text(Command::new("git").args(["rev-parse", "HEAD"]))?;
+            let dirty = !text(Command::new("git").args(["status", "--porcelain"]))?.is_empty();
+            // Before any copy or signature: the macOS bundle signature must cover these files.
+            notices::install(
+                &root,
+                &notices::directory(&dist, cfg!(target_os = "macos")),
+                notices::packages(cfg!(windows)),
+                &source_commit,
+                dirty,
+            )?;
             if cfg!(target_os = "macos") {
                 let bundle = dist.join("Masscan Studio.app");
                 let macos = bundle.join("Contents/MacOS");
@@ -258,8 +274,8 @@ fn main() -> Result<()> {
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol_version": studio_protocol::VERSION,
                 "raw_profiles": studio_protocol::RAW_PROFILES,
-                "source_commit": text(Command::new("git").args(["rev-parse", "HEAD"]))?,
-                "dirty": !text(Command::new("git").args(["status", "--porcelain"]))?.is_empty(),
+                "source_commit": source_commit,
+                "dirty": dirty,
                 "cargo_lock_sha256": digest(&root.join("Cargo.lock"))?,
                 "platform": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
@@ -273,12 +289,15 @@ fn main() -> Result<()> {
                 serde_json::to_vec_pretty(&provenance)?,
             )?;
             package_manifest::verify(&dist)?;
+            notices::verify(&dist)?;
             println!("Artifacts: {}", dist.display());
         }
+        "third-party-notices" => notices::main_entry(&root)?,
         "verify-package" => {
             let dist = std::env::args_os().nth(2).map(PathBuf::from)
                 .ok_or("Usage: cargo xtask verify-package DIR")?;
             let count = package_manifest::verify(&dist)?;
+            notices::verify(&dist)?;
             #[cfg(target_os = "macos")]
             if dist.join("Masscan Studio.app").is_dir() {
                 run(Command::new("codesign")
@@ -288,7 +307,7 @@ fn main() -> Result<()> {
             }
             println!("Verified {count} package files: {}", dist.display());
         }
-        _ => return Err("Usage: cargo xtask build [--release] | package [--release] | verify-package DIR | verify-package-privacy DIR | verify-linux-abi PACKAGE_DIR --max-glibc MAJOR.MINOR[.PATCH] | test | prepare-runner [PATH] | install-runner DIR | probe-authorization PATH (macOS/Linux) | feth-acceptance --out DIR --app APP --lab LAB [--manual] [--dry-run] (macOS) | verify-installed-runner HASH (Windows; install via reviewed install.ps1)".into()),
+        _ => return Err("Usage: cargo xtask build [--release] | package [--release] | verify-package DIR | third-party-notices FILE [TARGET] | verify-package-privacy DIR [--reviewed-file PATH=SHA256=COUNT] | verify-linux-abi PACKAGE_DIR --max-glibc MAJOR.MINOR[.PATCH] | test | prepare-runner [PATH] | install-runner DIR | probe-authorization PATH (macOS/Linux) | feth-acceptance --out DIR --app APP --lab LAB [--manual] [--dry-run] (macOS) | verify-installed-runner HASH (Windows; install via reviewed install.ps1)".into()),
     }
     Ok(())
 }

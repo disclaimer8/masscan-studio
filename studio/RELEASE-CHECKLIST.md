@@ -87,6 +87,8 @@ accepted; do not generalize an isolated fixture or direct peer to routed network
   native package. Retained development authorization is not a clean-install test.
 - [x] Verify Developer ID signing, notarization, stapling and Gatekeeper on the
   extracted macOS arm64 archive for `6d64cabc`.
+- [ ] Record the owner's Slint licence choice in `NOTICE` and meet its conditions;
+  packages carry all [licence files](PACKAGING.md#licence-files) but make no choice.
 - [ ] Obtain and verify publisher signing for the Windows distribution package.
 - [ ] Complete the remaining native/distribution acceptance before publishing a
   release. Repository integration is authorized separately and does not establish

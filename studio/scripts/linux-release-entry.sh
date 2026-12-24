@@ -25,6 +25,11 @@ package=${packages[0]}
 run_logged verification-tool cargo build --locked --release -p xtask
 tool=/build/studio/release/xtask
 run_logged verify-package "$tool" verify-package "$package"
+# verify-package requires every licence file; compare the project texts with the source too.
+cmp /src/LICENSE "$package/LICENSE"
+cmp /src/studio/NOTICE "$package/NOTICE"
+cmp /src/rmasscan/NOTICE "$package/NOTICE-rmasscan"
+grep -qF "$STUDIO_SOURCE_COMMIT" "$package/SOURCE.txt"
 "$tool" verify-package-privacy "$package" > /out/evidence/package-home-paths.json
 jq -e --arg sha "$STUDIO_SOURCE_COMMIT" \
     '.source_commit == $sha and .dirty == false and .profile == "release" and .platform == "linux" and .arch == "x86_64"' \

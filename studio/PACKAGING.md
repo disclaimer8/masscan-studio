@@ -41,7 +41,8 @@ path supplied by the manifest. On macOS it also runs
 that check fails. Older manifests with only selected binaries cannot establish
 complete package coverage; rebuild those packages to use this command. A hash
 manifest establishes consistency with the accompanying manifest, not publisher
-authenticity or native scan acceptance.
+authenticity or native scan acceptance. `verify-package` also requires the
+licence files below, so it rejects packages built before they were added.
 
 ## Platform contents produced by the package command
 
@@ -55,6 +56,34 @@ The Windows build requires `SQLITE3_LIB_DIR` pointing to the verified external
 SQLite DLL/import library. See `scripts/windows-sqlite.ps1`. Building on one host
 does not validate native installation, authorization or packet delivery on the
 other platforms.
+
+## Licence files
+
+Every package contains these files, in the package root on Windows and Linux and
+in `Contents/Resources` on macOS, where they are written before code signing:
+
+| File | Content |
+| --- | --- |
+| `LICENSE` | AGPL-3.0, the licence of Studio and the engine |
+| `NOTICE` | Studio notice: masscan attribution and Slint |
+| `NOTICE-rmasscan` | Copy of `rmasscan/NOTICE` |
+| `THIRD-PARTY-NOTICES.txt` | Crates of the shipped executables with their licence texts |
+| `RUST-STANDARD-LIBRARY-NOTICES.html` | Notices of the standard library, copied from the pinned toolchain |
+| `SOURCE.txt` | Repository and exact commit; warns when the worktree was dirty |
+
+The third-party list follows the normal dependencies that `cargo tree` resolves
+for the package target. The same lockfile, toolchain and target give the same bytes.
+A crate without a licence text stops the build until its text is reviewed and added
+to [licences](licences/README.md). To review a target without packaging it:
+
+```sh
+cargo xtask third-party-notices /tmp/notices.txt x86_64-pc-windows-msvc
+```
+
+**Open:** Slint is offered under GPL-3.0-only, the Slint Royalty-free License 2.0 or
+the Slint Software License 3.0. The project owner has not recorded a choice, and
+`NOTICE` says so. All three texts are included. Record the choice, and meet the
+conditions of the chosen licence, before a public release.
 
 ## Linux baseline release
 
@@ -129,7 +158,10 @@ every kind of private data; supply known private account/host tokens directly
 to `rmasscan-lab privacy-scan` for a separate check before publishing evidence.
 Do not put those token values in recorded command lines or tracked scripts.
 
-A vendor binary can contain its publisher's build path. Keep the strict finding
+A vendor binary can contain its publisher's build path. Pass a reviewed one as
+`--reviewed-file PATH=SHA256=COUNT`: the exact package path, file hash and number of
+matches. The report still lists it, marked `reviewed`, and `free_of_home_paths`
+stays `false`; any other finding fails the command. Keep the strict finding
 visible, verify the binary against the pinned upstream artifact, and record any
 reviewed exception by exact file hash. Do not edit a vendor DLL to remove a debug
 path or describe a package with an exception as having zero home-path matches.
@@ -137,6 +169,20 @@ path or describe a package with an exception as having zero home-path matches.
 After a source-history rewrite, rebuild from the new commit. Historical
 packages retain their original provenance; editing their manifest or renaming
 them cannot establish that they were built from the rewritten commit.
+
+## Windows release package
+
+The `Studio Windows release` workflow builds the unsigned x64 package with the
+release profile in neutral directories, checks its inventory, licence files,
+provenance and home paths, and repeats the inventory and home-path checks on the
+extracted ZIP. The only exception is the DLL extracted in the same run from the
+reviewed SQLite archive. The ZIP, its checksum and the source commit are a CI
+artifact, not a published release.
+
+The workflow also tries the three Simulation smokes with the software renderer from a
+restricted token. Their result is recorded in `evidence/smoke.txt` and does not decide
+the job, because a hosted runner may not provide a usable desktop. UAC, packet delivery
+and publisher signing are outside this workflow.
 
 ## Public macOS distribution
 

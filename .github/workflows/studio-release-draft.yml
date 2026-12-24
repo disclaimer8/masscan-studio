@@ -1,0 +1,70 @@
+# Creates a DRAFT pre-release from the packages that the release workflows already built and checked on main.
+# Started by hand only. It builds nothing and publishes nothing: the owner reviews the draft and publishes it.
+name: Studio release draft
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, for example 0.1.0 (notes come from docs/releases/studio-VERSION.md)
+        required: true
+        type: string
+      commit:
+        description: Full SHA of the main commit whose packages are released
+        required: true
+        type: string
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: studio-release-draft
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ inputs.version }}
+      COMMIT: ${{ inputs.commit }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Inputs and the version in the source
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$COMMIT" HEAD
+          git show "$COMMIT:studio/Cargo.toml" | grep -Fx "version = \"$VERSION\""
+          test -s "docs/releases/studio-$VERSION.md"
+          taken=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"studio-v$VERSION\") | .id")
+          if [ -n "$taken" ]; then echo "::error::studio-v$VERSION already has a release or a draft"; exit 1; fi
+      - name: Packages of that commit from successful main runs
+        run: |
+          for os in linux windows; do
+            run=$(gh api "repos/$GH_REPO/actions/workflows/studio-$os-release.yml/runs?branch=main&event=push&status=success&head_sha=$COMMIT" --jq '.workflow_runs[0].id // empty')
+            if [ -z "$run" ]; then echo "::error::no successful $os package run on main for $COMMIT"; exit 1; fi
+            gh run download "$run" -n "studio-$os-release-$COMMIT" -D "in/$os"
+            grep -Fx "$COMMIT" "in/$os/source-commit.txt"
+          done
+          (cd in/linux && sha256sum -c studio-linux-x86_64.tar.gz.sha256)
+          (cd in/windows && sha256sum -c studio-windows-x86_64.zip.sha256)
+      - name: Release files
+        run: |
+          mkdir out
+          cp in/linux/studio-linux-x86_64.tar.gz "out/masscan-studio-$VERSION-linux-x86_64.tar.gz"
+          cp in/windows/studio-windows-x86_64.zip "out/masscan-studio-$VERSION-windows-x86_64.zip"
+          git show "$COMMIT:studio/scripts/ubuntu-24.04-x11-packages.txt" > out/ubuntu-24.04-x11-packages.txt
+          (cd out && sha256sum -- * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt out/
+          cat out/SHA256SUMS.txt
+          { cat "docs/releases/studio-$VERSION.md"; printf '\nBuilt from commit `%s`. The source code archives below hold its source; the Cargo.lock files name the exact versions of all dependencies.\n' "$COMMIT"; } > notes.md
+      - name: Draft pre-release
+        run: |
+          gh release create "studio-v$VERSION" out/* --draft --prerelease --target "$COMMIT" \
+            --title "Masscan Studio $VERSION" --notes-file notes.md

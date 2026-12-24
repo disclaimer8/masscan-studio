@@ -307,7 +307,7 @@ pub struct Cli {
         long,
         alias = "adapter-vlan",
         value_name = "ID",
-        help = "802.1Q VLAN id of the adapter (stored; a live scan with it is refused: tagged frames are not supported)"
+        help = "802.1Q VLAN id of the adapter: IPv4 probes are sent tagged; IPv6 probes stay untagged, as in masscan"
     )]
     pub vlan: Option<String>,
     // main-conf.c:2882-2884: бэкенда PF_RING нет; живой скан отказывает в validate текстом C.

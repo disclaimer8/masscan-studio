@@ -284,10 +284,8 @@ Ctrl-C выходит сразу с кодом 1, `paused.conf` к этому м
   `--exclude-ip`, `--trace-packet` и другие, в том числе имена ключей адаптера без индекса (адаптер 0): `--if`,
   `--spoof-ip`, `--src-ip`, `--src-port`, `--spoof-mac`, `--src-mac`, `--router`, `--dst-mac`, …;
   `--router-mac-ipv4 MAC` (синоним `--router-ipv4`, `:2602-2612`) задаёт MAC шлюза только для IPv4, как ключ файла.
-  Опции C, которых в rmasscan нет, неизвестны во всех написаниях; вот все синонимы таких опций: `--nmap-service-probe`,
-  `--min-pkt`, `--tcp-debug`, `--oproto`, `--tcp-port`, `--exclude-port`, `--max-hostgroup`, `--max-parallelism`,
-  `--max-rtt-timeout`, `--initial-rtt-timeout`, `--unprivileged`, `--readranges`, `--max-scan-delay`, `--sendqueue`,
-  `--self-test`, `--regress`, `--backtrace`, `--adapter-vlan`. Отличия от C:
+  Опция C `--nmap-service-probes` (синоним `--nmap-service-probe`) не перенесена из-за лицензии NPSL и неизвестна в
+  обоих написаниях. Отличия от C:
   - ошибка разбора clap (неизвестная опция, неверное значение) печатает текст clap и выходит с кодом 1, как `exit(1)` C
     на неизвестное имя (`:3036`, у C текст `CONF: unknown config option: имя=значение`); до подэтапа 4b код был 2;
   - значение, пропущенное в конце argv или перед следующей `--опцией` (`--rate` последним словом, `--rate --seed 1`),
@@ -544,6 +542,8 @@ Ctrl-C выходит сразу с кодом 1, `paused.conf` к этому м
     досылает её после возобновления.
   - Определённые автоматически `adapter-ip`, `adapter-mac` и `router-mac` в `paused.conf` не пишутся (при возобновлении
     определяются заново); заданные явно `--adapter-*` пишутся. C записывает и определённые значения.
+  - Заданный `--vlan` пишется в `paused.conf` как `adapter-vlan`, и возобновлённый скан идёт с тем же тегом. C этот ключ
+    читает, но не пишет, поэтому после `--resume` шлёт кадры без тега. В `--echo` ключа нет, как у C.
   - Ошибка записи `paused.conf` завершает процесс с кодом 1 после фазы ожидания; нечитаемый файл `--resume` — тоже
     код 1 (C молча продолжает). `paused.conf` сохраняется и на хвостовом участке повторов, где C терял недосланное.
   - `--infinite`: со второго прохода `resume-index` и `resume-count` не действуют, проход идёт по всему диапазону (в C
@@ -794,9 +794,9 @@ Ctrl-C выходит сразу с кодом 1, `paused.conf` к этому м
     только сырой баннер; для экзотических указателей (на байты id, цепочка из пяти, петля) наоборот: C печатает
     `dns-ver`, rmasscan сырой баннер. У канала без заголовка (raw IP) исход C зависит от адреса источника; Linux cooked
     capture и loopback не измерены. Списки случаев по каналам: `tests/golden/udp-banners/README.md`, раздел «What the
-    goldens show». Строки IPv6 и 802.1Q это измерения парсера: в живом скане 4a ни одна не достижима, потому что кадр с
-    тегом VLAN приём отбрасывает (`Unsupported::Vlan`, `crates/rmasscan-core/src/receive.rs`, `locate_ipv4`), а скан UDP
-    поверх IPv6 отказывает (R3).
+    goldens show». Строки IPv6 и 802.1Q это измерения парсера. Теги 802.1Q приём теперь снимает
+    (`crates/rmasscan-core/src/receive.rs`, `ethernet_inner`; QinQ `0x88a8`/`0x9100` отбрасывается как
+    `Unsupported::Vlan`), а строки IPv6 в живом скане недостижимы: скан UDP поверх IPv6 отказывает (R3).
   - ISAKMP: чтение ограничено датаграммой (C читает память захвата за ней, `src/proto-isakmp.c:49`, `:246`, и печатает из
     неё фантомные vendor id), текст обрезается ровно на 65 536 байтах и разбор на этом кончается (Р5; у C текст растёт
     квадратично от длины датаграммы, `src/proto-isakmp.c:48-50`). На четырёх видах ответа C не выходит из цикла
@@ -990,8 +990,9 @@ CI; raw-сокеты в лабораторных тестах `rmasscan-net` (н
 идёт по IPv4 (TCP SYN, UDP, ICMP Echo, SCTP INIT, ARP) и IPv6 (только TCP SYN), до 8 адаптеров с одним следующим хопом на адаптер и семейство; баннеры UDP (4a) и TCP (4b, TLS/X.509 4c, SMB/SPNEGO/NTLMSSP 4d); туннели не поддержаны, VLAN поддержан для IPv4 (см. выше).
 
 Живой скан из CLI поддержан и принят только на запечатанных лабораторных стендах (Linux netns и veth, Windows VM с Npcap
-в режиме Admin-only, пара `feth` на Mac); на физических NIC он не проверялся (NOT RUN). Вживую не проверены шлюз маршрута
-к цели за маршрутизатором (`router-ip … (route gateway)`: на стендах все цели on-link, ветка покрыта офлайн-тестами) и
+в режиме Admin-only, пара `feth` на Mac); на физических NIC он не проверялся (NOT RUN). Цель за маршрутизатором
+(`router-ip … (route gateway)`) проверена вживую на Linux
+(`../docs/experiments/2026-12-06-rmasscan-multipath-live-r1-acceptance.md`). Вживую не проверен
 маршрут к единственной цели на macOS (на одном Mac цель стенда это адрес самого хоста, проверены отказ и
 переопределения); MAC под root на macOS доказан одним кейсом. Порт источника по умолчанию один, а не два, как у
 masscan; полный вывод `--iflist` в evidence не хранится (только
@@ -1010,7 +1011,7 @@ veth, окно `protocols`, случаи `p01`–`p05`, C-оракул masscan `
 стек ядра (в ядре стенда SCTP не загружен). Живое окно не задействовало отклонения от C: дедупликацию повторов, отбрасывание
 Echo с кодом не 0 и неверных сумм, нулевую сумму UDP (на проводе стенда ни одного такого случая), эти пути покрыты
 офлайн-тестами. NOT RUN: macOS живое окно (нужен `sudo` пользователя), физические NIC; Studio проверяется в CI PR.
-Скан ARP работает только в своём сегменте и не сочетается с портами; VLAN и туннели не поддержаны.
+Скан ARP работает только в своём сегменте и не сочетается с портами; туннели не поддержаны, VLAN: см. «Отличия от masscan».
 
 IPv6 (TCP SYN поверх IPv6, NDP, смешанный скан IPv4 и IPv6, записи IPv6 в выводе и `--readscan`, автоопределение интерфейса,
 источника и следующего хопа) принят живьём только на Linux в запечатанных netns (`--suite ipv6`, случаи `v01`–`v03`, C-оракул
@@ -1040,16 +1041,20 @@ rmasscan — один (окно `banners`, кейс `t06_noreset`).
 офлайн эталонами C-оракула (`tests/golden/tls-records/`, `tests/golden/x509/`, SMB — 11 эталонов `tcp-banners`)
 и тестами на фиктивном адаптере. X.509 — нативный обход DER, а не транскрипция автомата C (~130 состояний),
 поэтому паритет заявлен только в объёме golden-корпусов; полнота веток крупных парсеров (SSL, HTTP, X.509)
-вне эталонов не доказана. Живые окна 4c (`t10_tls4`/`t11_tls6`/`t12_heartbleed`) и любые живые окна 4d/SMB
-не запускались (NOT RUN), документа приёмки 4d нет; критерий закрытия 4d «фаззинг 24 часа по всем парсерам»
-не зафиксирован выполненным. Hello из `nmap-service-probes` не переносятся никогда (лицензия NPSL, Р3) —
+вне эталонов не доказана. Живые окна на стенде Linux: 4c (`t10_tls4`/`t11_tls6`/`t12_heartbleed`,
+`../docs/experiments/2026-11-29-rmasscan-banners-live-r1-acceptance.md`) и SMB (`t13_smb4` PASS,
+`../docs/experiments/2026-12-03-rmasscan-smb-live-r1-acceptance.md`; там же закрыт прежний INVALID `t11_tls6`).
+Критерий 4d «фаззинг 24 часа по всем парсерам» выполнен
+(`../docs/experiments/2026-11-26-rmasscan-fuzz-24h-acceptance.md`). Hello из `nmap-service-probes` не переносятся никогда (лицензия NPSL, Р3) —
 это главный намеренный пробел wire-поведения против C; Lua-скрипты и versioning-парсер — не-цели.
 
 Маршрут по умолчанию читается с учётом многопутевых и scoped-записей: на Linux разбираются `RTA_MULTIPATH` (живые
 hops без `RTNH_F_DEAD`) и объекты nexthop `RTA_NH_ID` (включая группы `NHA_GROUP` через `RTM_GETNEXTHOP`, ядра 5.3+);
 на macOS к основному `RTM_GET 0.0.0.0`/`::` добавляются маршруты по умолчанию из `sysctl(NET_RT_DUMP2)`, включая
 привязанные к интерфейсу (`RTF_IFSCOPE`), так что при активном VPN на `utun` скан LAN на `en0` находит шлюз `en0`
-без `--router-ip` (покрыто юнит-тестами и read-only тестом на macOS; живые окна на реальных multipath/VPN-стендах NOT RUN).
+без `--router-ip` (покрыто юнит-тестами и read-only тестом на macOS). Multipath-маршрут Linux проверен вживую
+(`../docs/experiments/2026-12-06-rmasscan-multipath-live-r1-acceptance.md`); объекты nexthop, мёртвый первый хоп и
+VPN-маршрут macOS вживую не проверялись (NOT RUN).
 
 ## Статус
 
@@ -1060,10 +1065,12 @@ routes), perf-прохода ядра и проводного VLAN слиты; �
 macOS, SMB (4d) доказан живьём кейсом `t13_smb4`, формальный повтор TLS-фазза 90 минут закрыл критерий
 4d, VLAN доказан живым netns-окном. Карта паритета: self-тесты C — 25 ported, 1 partial
 (`pixie_time`), 1 stage2 (дедупликация), 4 not-ported; все 217 файлов `src/*.c|h` —
-133 ported, 20 partial, 40 replaced, 10 dead-in-c, 14 not-ported. Открыто: живые macOS-окна этапов
+135 ported, 20 partial, 40 replaced, 10 dead-in-c, 12 not-ported (пересчитано 2026-12-24). Открыто: живые macOS-окна этапов
 управления сканом, протоколов и IPv6 (нужен `sudo` пользователя для стенда `m1`), физические NIC на
-всех ОС, Windows IPv6 (стенд `n2` спроектирован с выключенным IPv6 на лабораторном NIC) и живые окна
-multipath/VPN-маршрутов.
+всех ОС, Windows IPv6 (стенд `n2` спроектирован с выключенным IPv6 на лабораторном NIC) и живое
+окно VPN-маршрута macOS. С тех пор (2026-12-06 и 2026-12-07) прогнаны живые окна multipath на Linux и macOS r2:
+functional, autodetect и banners PASS, в failure не выполнен `linkloss`, см.
+`../docs/experiments/2026-12-07-rmasscan-macos-live-r2-acceptance.md`.
 
 Паритет ключей и nmap-заглушек (2026-11-28, ветки поверх `origin/main` `be60919d`: `fix/rmasscan-conf-rotate`,
 `feat/rmasscan-conf-keys-parity`, `feat/rmasscan-nmap-stub-texts`, `docs/rmasscan-parity-refresh`): ключи ротации в
@@ -1164,7 +1171,7 @@ ARP-запрос к напечатанному `router-ip`. GO (stands): ито�
 полная таблица (capability / слой / реализовано / проверка / ограничение / следующий этап)
 находится в §0.2 спеки Studio. Кратко: raw I/O: Linux AF_PACKET
 (замкнутый стенд); Windows (Npcap) реализован и принят на виртуальной машине (физический NIC открыт); macOS (BPF) реализован, живая приёмка выполнена на паре `feth` (части A и C PASS, часть B с одним INVALID `linkloss`), физический NIC открыт, см. `../docs/experiments/2026-10-25-rmasscan-macos-bpf-acceptance.md`. Дедупликация живёт в engine
-(ограниченный FIFO), не в core. VLAN не поддержан (`Unsupported`). ARP: кодек в core,
+(ограниченный FIFO), не в core. VLAN на тот момент не был поддержан (`Unsupported`; сейчас поддержан для IPv4). ARP: кодек в core,
 резолвер следующего хопа (`arp_resolve`) и обнаружение шлюза (`discover`) в `rmasscan-net` (с `5682194`). Парсер paused.conf есть, пользовательского импорта нет. Engine реализует
 контроль достоверности приёма (`Rx::health`, `RxLoss`/`RxStatsUnavailable`/`RxError`,
 `Outcome.rx_health`) и watchdog TX (`EngineOptions::tx_stall_timeout`, 10 с,

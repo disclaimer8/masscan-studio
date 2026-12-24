@@ -720,6 +720,11 @@ fn is_echo_request(f: &[u8]) -> bool {
 }
 
 fn is_syn(f: &[u8]) -> bool {
+    // Кадр `--vlan`: четыре байта тега 802.1Q перед тем же содержимым.
+    let f = match f.get(12..14) {
+        Some([0x81, 0x00]) => &f[4..],
+        _ => f,
+    };
     f.get(12..14) == Some(&[0x08, 0x00][..]) && f.get(47) == Some(&0x02)
 }
 
@@ -4109,6 +4114,47 @@ fn pcap_with_two_adapters_shares_one_writer() {
     let to = |ip: Ipv4Addr| recs.iter().filter(|r| r.4[30..34] == ip.octets()).count();
     assert_eq!((to(MY_IP), to(ETH1_IP)), (4, 4));
     assert!(!recs.iter().any(|r| r.4[30..34] == [192, 0, 2, 99]));
+}
+
+/// `--vlan` переживает паузу: тег каждого адаптера попадает в `paused.conf`, и `--resume` шлёт остаток с теми же
+/// тегами 802.1Q. Без ключа (как у C, `masscan_echo_nic` его не печатает) остаток молча ушёл бы без тега, в чужую сеть.
+#[test]
+fn vlan_survives_pause_and_resume() {
+    // Каждый кадр адаптера `k` несёт свой тег; возвращает число кадров.
+    let tagged = |b: &FakeBackend| -> [usize; 2] {
+        let o = b.opened();
+        assert_eq!(o.len(), 2);
+        [(0, 42), (1, 43)].map(|(k, id)| {
+            let frames = o[k].adapter.sent_frames();
+            for f in &frames {
+                assert_eq!(f[12..16], [0x81, 0x00, 0x00, id], "nic {k}: {f:02x?}");
+            }
+            frames.len()
+        })
+    };
+    let mut b = two_nic_backend();
+    b.press_in_tx = Some(PressInTx {
+        at: 1,
+        late_first: false,
+    });
+    b.hold_for_peer = Some(2);
+    let (r, _, log) = cli(
+        &b,
+        &with(&TWO_NICS, &["--vlan[0]", "42", "--vlan[1]", "43"]),
+    );
+    r.unwrap();
+    assert!(tagged(&b).iter().all(|n| *n > 0), "{log}");
+    let writes = b.paused_writes();
+    assert_eq!(writes.len(), 1, "{log}");
+    let conf = &writes[0].1;
+
+    let dir = Scratch::new();
+    let file = dir.write("paused.conf", conf.as_bytes());
+    let b2 = two_nic_backend();
+    let (r, _, log) = cli(&b2, &["--resume", file.to_str().unwrap()]);
+    r.unwrap();
+    assert!(log.contains("finished: Completed"), "{log}");
+    assert!(tagged(&b2).iter().all(|n| *n > 0), "{log}");
 }
 
 /// T3/T4: `paused.conf` с несколькими адаптерами пишется и читается обратно (раньше возобновление отказывало

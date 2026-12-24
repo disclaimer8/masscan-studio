@@ -290,15 +290,25 @@ impl Gateway {
             out.extend(&f.body[8..18]);
         } else if f.is_syn() && f.dst == self.mac {
             let (p, open) = (f.body, f.dst_port() == OPEN_PORT);
+            // On a tagged segment the open port's answer fills the MTU: 1514 bytes and the tag.
+            let len: u16 = if open && self.vlan.is_some() {
+                1500
+            } else {
+                40
+            };
             let mut tcp = [&p[22..24], &p[20..22], &[0, 0, 0, 1]].concat();
             let ack = u32::from_be_bytes(p[24..28].try_into().unwrap()).wrapping_add(1);
             tcp.extend(ack.to_be_bytes());
             tcp.extend([0x50, if open { 0x12 } else { 0x14 }]);
             tcp.extend([0x04, 0x00, 0, 0, 0, 0]);
-            let pseudo = [&p[16..20], &p[12..16], &[0, 6, 0, 20], &tcp].concat();
+            tcp.resize(usize::from(len) - 20, 0);
+            let seg = (len - 20).to_be_bytes();
+            let pseudo = [&p[16..20], &p[12..16], &[0, 6], &seg, &tcp].concat();
             tcp[16..18].copy_from_slice(&checksum(&pseudo));
             let mut ip = [
-                &[0x45, 0, 0, 40, 0, 0, 0, 0, 64, 6, 0, 0],
+                &[0x45, 0],
+                &len.to_be_bytes()[..],
+                &[0, 0, 0, 0, 64, 6, 0, 0],
                 &p[16..20],
                 &p[12..16],
             ]

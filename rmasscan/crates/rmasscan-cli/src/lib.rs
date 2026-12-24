@@ -1968,6 +1968,16 @@ mod tests {
         }
     }
 
+    /// `--vlan` меняет кадр, но не строку трассировки: C снимает тег до печати.
+    #[test]
+    fn packet_trace_ignores_the_vlan_tag() {
+        for ports in [&[][..], &["-pI:0"], &["-pU:53"]] {
+            let plain = run_args(&trace_args(ports)).unwrap();
+            let tagged = run_args(&trace_args(&[ports, &["--vlan", "42"]].concat())).unwrap();
+            assert_eq!(plain, tagged, "{ports:?}");
+        }
+    }
+
     #[test]
     fn packet_trace_refuses_oproto_and_icmp_but_echo_and_list_accept_all_prefixes() {
         // Р1: трассировка (как и живой скан) отказывает на O:* и I:1+, текст называет порт

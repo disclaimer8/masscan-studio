@@ -1,10 +1,10 @@
 name: Studio Linux release
 on:
   pull_request:
-    paths: ['studio/**', 'rmasscan/**', '.github/workflows/studio-linux-release.yml']
+    paths: ['studio/**', 'rmasscan/**', 'LICENSE', '.github/workflows/studio-linux-release.yml']
   push:
     branches: [main]
-    paths: ['studio/**', 'rmasscan/**', '.github/workflows/studio-linux-release.yml']
+    paths: ['studio/**', 'rmasscan/**', 'LICENSE', '.github/workflows/studio-linux-release.yml']
   workflow_dispatch:
 permissions:
   contents: read

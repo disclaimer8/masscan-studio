@@ -105,7 +105,20 @@ fn the_gateway_of_a_tagged_segment_is_resolved_by_arp() {
             )
         };
 
-        let (code, list, err, frames) = run(&["--vlan", "42"]);
+        let pcap = std::env::temp_dir().join(format!("netns-vlan-{}.pcap", std::process::id()));
+        let (code, list, err, frames) = run(&["--vlan", "42", "--pcap", pcap.to_str().unwrap()]);
+        // Both answers are recorded with the tag, the full-size one of the open port too.
+        let bytes = std::fs::read(&pcap).unwrap();
+        std::fs::remove_file(&pcap).unwrap();
+        let (_, saved) = rmasscan_lab::pcap::read_pcap_records(&bytes).unwrap();
+        let mut sizes: Vec<usize> = saved.iter().map(|(_, f)| f.len()).collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [60, 1518]);
+        assert!(
+            saved
+                .iter()
+                .all(|(_, f)| Frame::parse(f).unwrap().vlan == Some(VLAN))
+        );
         assert_eq!(code, Some(0));
         assert!(
             err.contains("[+] router-mac = 02-00-00-00-00-fe (arp: "),
@@ -129,6 +142,23 @@ fn the_gateway_of_a_tagged_segment_is_resolved_by_arp() {
                 .any(|f| f.src == scanner && f.ethertype == 0x0806 && f.body[7] == 2),
             "a tagged ARP request got a reply"
         );
+
+        // An ARP scan of the tagged segment reports the host that answers there.
+        let arp = scan(&[
+            "--arp",
+            "198.18.0.254",
+            "--adapter",
+            "vs0",
+            "--vlan",
+            "42",
+            "--wait",
+            "1",
+            "-oL",
+            "-",
+        ]);
+        let hosts = String::from_utf8(arp.stdout).unwrap();
+        assert_eq!(arp.status.code(), Some(0));
+        assert!(hosts.contains(" 198.18.0.254 "), "{hosts}");
 
         let (code, list, err, frames) = run(&[]);
         assert_eq!(code, Some(1));

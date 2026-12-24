@@ -2,10 +2,10 @@
 name: Studio Windows release
 on:
   pull_request:
-    paths: ['studio/**', 'rmasscan/**', '.github/workflows/studio-windows-release.yml']
+    paths: ['studio/**', 'rmasscan/**', 'LICENSE', '.github/workflows/studio-windows-release.yml']
   push:
     branches: [main]
-    paths: ['studio/**', 'rmasscan/**', '.github/workflows/studio-windows-release.yml']
+    paths: ['studio/**', 'rmasscan/**', 'LICENSE', '.github/workflows/studio-windows-release.yml']
   workflow_dispatch:
 permissions:
   contents: read

@@ -75,7 +75,7 @@ proof of process death.
 
 The endpoint is removed when the session closes; removal checks its saved
 device/inode. The protocol has separate version, session/attempt IDs and strictly
-ordered frames. Protocol v5 retains the legacy read-only CheckNetwork command next to
+ordered frames. The protocol retains the legacy read-only CheckNetwork command next to
 job-bound physical route checks and durable preparation-report acknowledgement.
 
 ## macOS installation and launch

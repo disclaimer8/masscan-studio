@@ -10,11 +10,11 @@ The engine is a port of masscan:
   Licensed under the GNU Affero General Public License v3.0.
 NOTICE-rmasscan holds its full notice, including the MIT terms of the checksum code.
 
-The user interface uses Slint (https://slint.dev), copyright SixtyFPS GmbH. Slint is
-offered under a choice of licences: GPL-3.0-only, the Slint Royalty-free License 2.0
-or the Slint Software License 3.0. THIRD-PARTY-NOTICES.txt contains all three texts.
-OPEN: the project owner has not yet recorded which of these options applies to this
-package. This file makes no choice.
+The user interface uses Slint (https://slint.dev), copyright SixtyFPS GmbH. Of the
+licences Slint offers, this project uses it under the GNU General Public License v3.0
+only (GPL-3.0-only). Section 13 of that licence and of the AGPL-3.0 permits combining
+the two. THIRD-PARTY-NOTICES.txt contains the GPL-3.0 text, along with the texts of the
+other licences Slint offers, which do not apply here.
 
 THIRD-PARTY-NOTICES.txt lists the Rust crates used in the executables, with their
 licence texts. RUST-STANDARD-LIBRARY-NOTICES.html covers the Rust standard library.

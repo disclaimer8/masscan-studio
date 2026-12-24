@@ -588,7 +588,7 @@ fn overrides(eff: &EffectiveConfig, k: usize) -> Overrides {
             .filter(|&ip| ip != 0)
             .map(Ipv4Addr::from),
         adapter_mac: nonzero_mac(n.adapter_mac),
-        router_ip: n.router_ip.map(Ipv4Addr::from),
+        router_ip: n.router_ip.filter(|&ip| ip != 0).map(Ipv4Addr::from),
         router_mac: nonzero_mac(n.router_mac_ipv4),
         adapter_ipv6: n
             .adapter_ipv6
@@ -713,7 +713,7 @@ fn print_nic_detection(p: &Prepared, k: usize, log: &mut dyn Write) -> Result<()
     let given_router_ip = if k == 0 {
         p.eff.router_ip()
     } else {
-        p.eff.nics()[k].router_ip
+        p.eff.nics()[k].router_ip.filter(|&ip| ip != 0)
     };
     let offline = p.eff.offline();
     let iface =

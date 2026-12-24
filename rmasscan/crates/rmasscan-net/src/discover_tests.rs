@@ -426,6 +426,42 @@ fn router_ip_override_is_resolved() {
     );
 }
 
+/// Роутер вне unicast отказывает вместо ARP-запроса о нём; `--router-mac` главнее, и тогда адрес не нужен.
+#[test]
+fn router_ip_override_must_be_unicast() {
+    let (routes, ifs) = eth0_world();
+    let t = targets(ip(8, 8, 8, 8), ip(8, 8, 8, 8));
+    for bad in [
+        ip(0, 0, 0, 1),
+        ip(127, 0, 0, 1),
+        ip(224, 0, 0, 1),
+        ip(239, 255, 255, 255),
+        ip(255, 255, 255, 255),
+    ] {
+        let mut ov = Overrides {
+            router_ip: Some(bad),
+            ..Default::default()
+        };
+        let e = detect(&t, &ov, &routes, &ifs).unwrap_err();
+        assert_eq!(e, DetectError::BadRouterIp(bad));
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "FAIL: router IP {bad} is not a unicast address\n    [hint] try \"--router-ip 192.0.2.1\" to specify different router\n    [hint] try \"--router-mac 66-55-44-33-22-11\" instead to bypass ARP\n    [hint] try \"--interface eth0\" to change interface"
+            )
+        );
+        ov.router_mac = Some(MAC_B);
+        assert!(detect(&t, &ov, &routes, &ifs).is_ok(), "{bad}");
+    }
+    for good in [ip(1, 0, 0, 0), ip(126, 0, 0, 1), ip(223, 255, 255, 254)] {
+        let ov = Overrides {
+            router_ip: Some(good),
+            ..Default::default()
+        };
+        assert!(detect(&t, &ov, &routes, &ifs).is_ok(), "{good}");
+    }
+}
+
 #[test]
 fn gateway_route_resolves_the_gateway() {
     let (routes, ifs) = eth0_world();

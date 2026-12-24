@@ -399,6 +399,21 @@ fn ipv6_next_hop_from_route_given_mac_or_given_router() {
             why: NextHopWhy::Given
         }
     );
+    // Multicast и loopback как роутер: отказ, а не NS о них.
+    for bad in ["ff02::2", "::1"] {
+        let router = Overrides {
+            router_ipv6: Some(v6(bad)),
+            ..Default::default()
+        };
+        let e = detect_v6(&several, &router, &w, &w).unwrap_err();
+        assert_eq!(e, DetectError::BadRouterIp6(v6(bad)));
+        assert!(
+            e.to_string().starts_with(&format!(
+                "FAIL: router IP [{bad}] is not a unicast address\n    [hint] try"
+            )),
+            "{e}"
+        );
+    }
     // `--router-mac` IPv4 не трогает IPv6 (C `main-conf.c:2599-2600` ставит оба только для `--router-mac`; здесь
     // Overrides уже разведены по семьям вызывающим).
     let v4_only = Overrides {

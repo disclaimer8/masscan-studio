@@ -160,6 +160,7 @@ pub fn format_paused_conf(conf: &FullConf, resume_index: u64) -> String {
         pcap_filename: conf.pcap_filename.as_deref(),
         ndjson_status: conf.ndjson_status,
         output_section: &section,
+        nic_vlan: true,
     };
     let mut out = String::new();
     echo_with(&scan, false, &extras, &mut out);
@@ -784,6 +785,26 @@ range = 198.18.0.0\nrange = 198.18.0.2-198.18.0.255\n";
         assert_eq!(back.output.format, Some(Format::Json));
         assert_eq!(back.scan.nics, conf.scan.nics);
         assert_eq!(format_paused_conf(&back, 420), text);
+    }
+
+    /// `adapter-vlan` есть в `paused.conf`, когда задан, и читается обратно; `--echo`, как у C, его не печатает.
+    #[test]
+    fn paused_conf_keeps_vlan_and_echo_does_not() {
+        let mut conf = sample();
+        conf.scan.nics[1].vlan_id = Some(42);
+        let text = format_paused_conf(&conf, 420);
+        assert!(text.contains("\nadapter-vlan[1] = 42\n"), "{text}");
+        assert!(!text.contains("adapter-vlan[0]"), "{text}");
+        let mut back = FullConf::default();
+        parse_conf_str(&text, &mut back, &mut no_include, 0).unwrap();
+        assert_eq!(back.scan.nics, conf.scan.nics);
+
+        conf.scan.nics.remove(0);
+        let text = format_paused_conf(&conf, 420);
+        assert!(text.contains("\nadapter-vlan = 42\n"), "{text}");
+        let mut echo = String::new();
+        echo_with(&conf.scan, false, &EchoExtras::default(), &mut echo);
+        assert!(!echo.contains("vlan"), "{echo}");
     }
 
     /// Review Focus 2: C сам пишет `adapter-port` из 17 портов (main.c:1318);

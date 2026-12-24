@@ -934,6 +934,9 @@ pub struct EchoExtras<'a> {
     /// Готовые строки `output-filename`, `output-format`, ... с `\n` на
     /// конце каждой.
     pub output_section: &'a str,
+    /// Печатать `adapter-vlan` адаптеров, у которых он задан. Только для `paused.conf`: C ключ читает
+    /// (main-conf.c:3025-3027), но не печатает, и возобновлённый им скан идёт без тега; `--echo` остаётся как у C.
+    pub nic_vlan: bool,
 }
 
 /// [`echo`] с дополнениями. С `EchoExtras::default()` и конфигурацией без
@@ -1075,7 +1078,12 @@ pub fn echo_with(cfg: &ScanConfig, echo_all: bool, extras: &EchoExtras<'_>, out:
         &cfg.nics
     };
     for (i, nic) in nics.iter().enumerate() {
-        echo_nic(out, nic, (nics.len() > 1).then_some(i));
+        let idx = (nics.len() > 1).then_some(i);
+        echo_nic(out, nic, idx);
+        if let Some(id) = nic.vlan_id.filter(|_| extras.nic_vlan) {
+            let sfx = idx.map(|i| format!("[{i}]")).unwrap_or_default();
+            let _ = writeln!(out, "adapter-vlan{sfx} = {id}");
+        }
     }
     // adapter-port (main-conf.c:3666-3676): только nic[0].
     if let Some((first, last)) = nics[0].source_port.filter(|&(f, _)| f != 0) {
@@ -3406,6 +3414,7 @@ mod tests {
                 pcap_filename: Some("/tmp/z.pcap"),
                 ndjson_status: true,
                 output_section: "",
+                nic_vlan: false,
             },
             &mut s,
         );

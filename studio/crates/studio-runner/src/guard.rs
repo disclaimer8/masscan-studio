@@ -11,9 +11,6 @@ use std::{
 
 const FRESHNESS: Duration = Duration::from_secs(3);
 const SUSPENSION: Duration = Duration::from_secs(5);
-// Only macOS currently has a production raw observer. Other platforms exercise
-// these variants through test inspectors until their raw profiles exist.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum Observation {
     Valid,
     Cancelled,

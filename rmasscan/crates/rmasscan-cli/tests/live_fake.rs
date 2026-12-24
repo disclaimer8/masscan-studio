@@ -1070,6 +1070,43 @@ fn detection_failure_opens_nothing() {
     }
 }
 
+/// Отличие от C: роутер вне unicast (argv, файл, адаптер `[1]`, IPv6) отказывает до открытия адаптера и без единого
+/// кадра; `0.0.0.0` остаётся «не задан», в том числе у адаптера `[1]`.
+#[test]
+fn non_unicast_router_ip_opens_nothing() {
+    let refusal = |b: &FakeBackend, args: &[&str]| {
+        let (r, out, log) = cli(b, args);
+        assert!(out.is_empty() && log.is_empty(), "{args:?}: {log}");
+        r.unwrap_err()
+    };
+    let dir = Scratch::new();
+    let conf = dir.write("router.conf", b"router-ip = 224.0.0.1\n");
+    let mut b = FakeBackend::new();
+    b.panic_on_open = true;
+    for (extra, ip) in [
+        (&["--router-ip", "255.255.255.255"][..], "255.255.255.255"),
+        (&["--router-ip", "127.0.0.1"][..], "127.0.0.1"),
+        (&["-c", conf.to_str().unwrap()][..], "224.0.0.1"),
+    ] {
+        let e = refusal(&b, &with(&LIVE, extra));
+        let want = format!("[-] FAIL: router IP {ip} is not a unicast address\n    [hint] try");
+        assert!(e.starts_with(&want), "{extra:?}: {e}");
+    }
+    let mut b = two_nic_backend();
+    b.panic_on_open = true;
+    let second = |ip| {
+        let mut a = TWO_NICS.to_vec();
+        a.pop();
+        a.extend(["--router-ip[1]", ip]);
+        a
+    };
+    let e = refusal(&b, &second("224.0.0.1"));
+    assert!(e.contains("router IP 224.0.0.1 is not a unicast"), "{e}");
+    let e = refusal(&b, &second("0.0.0.0"));
+    assert!(!e.contains("router IP"), "0.0.0.0 is not given: {e}");
+    assert!(e.contains("route doesn't match interface"), "{e}");
+}
+
 /// Ограничения плана и конфигурации (rounds 0 и shard 4/3 отвергает `validate`/разбор, `resume-index` за
 /// `(retries + 1) * range` отвергает курсор плана `new_cli`) проверяются до ARP: отказ не стоит ни одного кадра. `--retries`, `--shard`, `--resume-index` и
 /// `--blackrock-rounds` в допустимых пределах скан запускают (Задача 3).

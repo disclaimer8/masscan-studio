@@ -2956,25 +2956,30 @@ mod tests {
         assert!(e.contains("scan range too large"), "{e}");
     }
 
-    /// `-iL` still takes IPv4 only (its own grammar, main-conf.c:2825-2836): an IPv6 entry is
-    /// an error, not a skipped line.
+    /// `-iL` takes IPv6 and IPv4 entries from one file (main-conf.c:2825-2836, `massip_parse_file`); a bad entry is an
+    /// error with the file, line and column of C, not a skipped line.
     #[test]
-    fn includefile_with_ipv6_is_still_an_error() {
+    fn includefile_mixes_ipv6_and_ipv4_targets() {
         let scratch = Scratch::new();
-        let f = scratch.write("inc.txt", b"2001:db8::1\n");
-        let e = run_args(&[
-            "rmasscan",
-            "-sL",
-            "-iL",
-            f.to_str().unwrap(),
-            "-p80",
-            "--seed",
-            "1",
-        ])
-        .unwrap_err();
-        // main-conf.c:2825-2836: `-iL` keeps its IPv4-only grammar; the error names the file, line and column.
+        let list = |name: &str, text: &[u8]| {
+            let f = scratch.write(name, text);
+            run_args(&[
+                "rmasscan",
+                "-sL",
+                "-iL",
+                f.to_str().unwrap(),
+                "-p80",
+                "--seed",
+                "1",
+            ])
+        };
+        let out = list("inc.txt", b"2001:db8::1\n198.18.0.1 [::5]-[::6]\n").unwrap();
+        let mut lines: Vec<&str> = out.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["198.18.0.1", "2001:db8::1", "::5", "::6"]);
+        let e = list("bad.txt", b"198.18.0.1\n2001:db8::1x\n").unwrap_err();
         assert!(
-            e.ends_with("inc.txt:1:4: invalid IP address on line #1"),
+            e.ends_with("bad.txt:2:12: invalid IP address on line #2"),
             "{e}"
         );
     }

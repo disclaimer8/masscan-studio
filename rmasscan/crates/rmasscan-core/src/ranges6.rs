@@ -456,6 +456,17 @@ impl P6 {
 /// проекта; (2) девять слов (`1:2:3:4:5:6:7:8:`), где C пишет за пределы
 /// `tmp[8]` (неопределённое поведение, на практике SIGSEGV), отвергаются.
 pub(crate) fn parse_ipv6_range_at(buf: &[u8], offset: &mut usize) -> Result<Ipv6Range, ParseError> {
+    parse_ipv6_record_at(buf, offset, &mut 0)
+}
+
+/// Автомат [`parse_ipv6_range_at`] для файла целей: `chars` растёт и при успехе, и при ошибке на столько, на
+/// сколько C увеличивает `p->char_number` (massip-parse.c:293). Байт, который автомат возвращает и читает заново
+/// (`i--`, :471-475, :669, :745), C считает дважды, поэтому номер столбца не равен числу прочитанных байт.
+pub fn parse_ipv6_record_at(
+    buf: &[u8],
+    offset: &mut usize,
+    chars: &mut u64,
+) -> Result<Ipv6Range, ParseError> {
     let bad = ParseError::BadIpv6;
     let mut p = P6 {
         tmp: 0,
@@ -481,6 +492,7 @@ pub(crate) fn parse_ipv6_range_at(buf: &[u8], offset: &mut usize) -> Result<Ipv6
             std::cmp::Ordering::Greater => return Err(bad),
         };
         i += 1;
+        *chars += 1;
         let consumed = i.min(buf.len());
 
         match st {

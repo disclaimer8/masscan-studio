@@ -143,6 +143,16 @@ pub(crate) trait PairPlan {
     -> Vec<(Self::Rec, f64)>;
     /// A document's record as its own wire is judged against it (time aside, and what the plan masks).
     fn doc_record(x: &Self::Rec, who: Who) -> Self::Rec;
+    /// The document without the records a named deviation of the plan explains by the step's own wire (none unless the
+    /// plan says so); every later check and comparison reads the result. What was left out goes to `r.notes`.
+    fn without_explained(
+        _r: &mut Run,
+        _c: &Self::Case,
+        _s: &Side<Self::View>,
+        d: Doc<Self::Rec>,
+    ) -> Doc<Self::Rec> {
+        d
+    }
     /// The records of a document that its own wire is judged against, in document order: every record through
     /// [`Self::doc_record`] unless the plan judges some kinds of record elsewhere (the banners plan: its banner
     /// records, which no wire reply predicts without a parser; it judges them against the stand's replies and C).
@@ -505,7 +515,7 @@ fn judge<P: PairPlan>(r: &mut Run, c: &P::Case, sides: &[Side<P::View>]) {
             let counts = P::step_wire(r, c, s, v);
             scanner_notes.insert(s.spec.name.into(), Value::Object(counts));
         }
-        let d = doc_of::<P>(r, s);
+        let d = doc_of::<P>(r, s).map(|d| P::without_explained(r, c, s, d));
         match s.spec.who {
             Who::Rmasscan => P::rmasscan_step(r, c, s, d.as_ref()),
             Who::Oracle => {

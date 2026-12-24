@@ -2664,7 +2664,7 @@ pub fn seed_policy(cli: &Cli) -> SeedPolicy {
 /// [`crate::conf::parse_include_text`].
 fn read_include_file(cfg: &mut ScanConfig, path: &str) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    crate::conf::parse_include_text(&bytes, path, cfg.targets.ipv4_mut())
+    crate::conf::parse_include_text(&bytes, path, &mut cfg.targets)
 }
 
 fn read_exclude_file(cfg: &mut ScanConfig, path: &str) -> Result<(), String> {
@@ -3216,6 +3216,25 @@ mod tests {
             seed_policy(&parse(&["--readscan", "f"]).unwrap()),
             SeedPolicy::Entropy
         );
+    }
+
+    /// Векторы `mainconf_selftest` (main-conf.c:3946-3975). `trim(" test 1 ")` это `"test 1"`; `--readscan` находится
+    /// среди слов `argv`, а `--nothing` нет (`masscan_conf_contains`, по нему `main.c:1615` включает чтение файла). В
+    /// векторе C последнее слово `--something`; здесь неизвестная опция это ошибка, поэтому вместо него `--open`.
+    #[test]
+    fn mainconf_selftest_vectors() {
+        assert_eq!(
+            rmasscan_core::config::conf_line_kv("name = test 1 "),
+            Some(("name", "test 1"))
+        );
+        let argv = ["foo", "bar", "-ddd", "--readscan", "xxx", "--open"];
+        assert_eq!(parse(&argv).unwrap().readscan, ["xxx"]);
+        let without: Vec<&str> = argv.into_iter().filter(|a| *a != "--readscan").collect();
+        assert!(parse(&without).unwrap().readscan.is_empty());
+        // Совпадает только слово целиком, а не его часть (`strcmp`).
+        assert!(parse(&["foo", "readscan"]).unwrap().readscan.is_empty());
+        assert!(parse(&["foo", "--nothing"]).is_err());
+        assert!(parse(&["foo", "--something"]).is_err());
     }
 
     /// main-conf.c:3321-3324: `-6` (any single-dash word starting `-6`) is

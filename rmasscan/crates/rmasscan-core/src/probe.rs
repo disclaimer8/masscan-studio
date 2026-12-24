@@ -951,8 +951,9 @@ pub struct ProbeCursor {
     /// пропущенный индекс не сдвинул последовательность.
     ended: bool,
     /// Probe не построился: конец не естественный, `--infinite` не перезапускает проход, а движок обязан
-    /// объявить отказ ([`ProbeCursor::build_error`]).
-    failed: Option<PlanError>,
+    /// объявить отказ ([`ProbeCursor::build_error`]). Вместе с причиной хранится индекс `i` отказавшего probe: поток
+    /// его уже отдал, а возобновление обязано начать с него.
+    failed: Option<(u64, PlanError)>,
     /// Счётчик `--infinite` (`repeats` в C): номер прохода, входит в `(unsigned)(i + repeats)` (`main.c:379`).
     repeats: u64,
     /// Внешний индекс `i` следующего неподтверждённого probe (main.c:431
@@ -984,15 +985,18 @@ impl ProbeCursor {
             .saturating_sub(self.plan.nic_offset(self.nic_index as u32))
     }
 
-    /// Ставит `position` по внешнему индексу: голова загруженных, иначе
-    /// следующий `i` потока (с упреждением), иначе `end` потока (`effective_end`: позиция после последнего кадра).
+    /// Ставит `position` по внешнему индексу: голова загруженных, иначе индекс отказавшего probe (при любом размере
+    /// пачки `preload`), иначе следующий `i` потока (с упреждением), иначе `end` потока (`effective_end`: позиция после последнего кадра).
     fn refresh_position(&mut self) {
         self.position = match self.loaded.get(self.head) {
             Some(p) => p.index,
-            None => self
-                .stream
-                .peek_index()
-                .unwrap_or_else(|| self.stream.end()),
+            None => match &self.failed {
+                Some((i, _)) => *i,
+                None => self
+                    .stream
+                    .peek_index()
+                    .unwrap_or_else(|| self.stream.end()),
+            },
         };
     }
 
@@ -1036,7 +1040,7 @@ impl ProbeCursor {
             Err(e) => {
                 self.spare.push(p);
                 self.ended = true;
-                self.failed = Some(e);
+                self.failed = Some((i, e));
                 false
             }
         }
@@ -1045,8 +1049,8 @@ impl ProbeCursor {
     /// Причина, по которой probe не построился. `Some` означает, что конец курсора не естественный.
     pub fn build_error(&self) -> Option<PlanError> {
         self.failed
-            .clone()
-            .map(|e| PlanError::ProbeBuild(Box::new(e)))
+            .as_ref()
+            .map(|(_, e)| PlanError::ProbeBuild(Box::new(e.clone())))
     }
 
     /// Номер прохода `--infinite` (0 для первого).
